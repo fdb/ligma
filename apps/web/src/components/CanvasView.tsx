@@ -37,6 +37,12 @@ const toolKeys: Record<string, Tool> = {
 
 type Overlay = { id: number; kind: "text" | "name" } | null;
 
+// CSS has no rotate cursor; the engine returns the "rotate" sentinel and
+// we substitute a small circular-arrow image.
+const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  `<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18'><path d='M14.5 9a5.5 5.5 0 1 1-2.4-4.55' fill='none' stroke='white' stroke-width='4.5' stroke-linecap='round'/><path d='M14.5 9a5.5 5.5 0 1 1-2.4-4.55' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'/><path d='M12.5 0.5l1.2 5-4.7-1.2z' fill='black' stroke='white' stroke-width='1'/></svg>`,
+)}") 9 9, auto`;
+
 export function CanvasView({
   engine,
   scene,
@@ -258,7 +264,9 @@ export function CanvasView({
     if (hit?.kind === "text") {
       engine.set_editing_node(hit.id);
       setOverlay({ id: hit.id, kind: "text" });
-    } else if (hit?.kind === "path") {
+    } else if (hit?.kind === "path" || hit?.kind === "rect" || hit?.kind === "ellipse") {
+      // Rects and ellipses convert to paths on edit (engine-side), like
+      // Figma's shape-to-vector conversion.
       engine.enter_path_edit(hit.id);
     }
   };
@@ -421,7 +429,7 @@ export function CanvasView({
           if (e.button !== 0) return;
           e.currentTarget.setPointerCapture(e.pointerId);
           const { x, y } = pos(e);
-          engine.pointer_down(x, y, e.shiftKey, e.altKey);
+          engine.pointer_down(x, y, e.shiftKey, e.altKey, e.metaKey || e.ctrlKey);
         }}
         onPointerMove={(e) => {
           if (mmbPan.current) {
@@ -431,8 +439,9 @@ export function CanvasView({
             return;
           }
           const { x, y } = pos(e);
-          engine.pointer_move(x, y, e.shiftKey);
-          e.currentTarget.style.cursor = engine.cursor(x, y);
+          engine.pointer_move(x, y, e.shiftKey, e.metaKey || e.ctrlKey);
+          const cur = engine.cursor(x, y);
+          e.currentTarget.style.cursor = cur === "rotate" ? ROTATE_CURSOR : cur;
           const s = sceneRef.current;
           reportCursor((x - s.panX) / s.zoom, (y - s.panY) / s.zoom);
         }}

@@ -56,6 +56,17 @@ pub(crate) fn svg_fill(p: &Paint, uid: &str, out: &mut String, x: f64, y: f64, w
     format!("url(#{uid})")
 }
 
+/// ` transform="rotate(…)"` for a rotated node's own elements. Children
+/// are emitted without it — stored geometry is world-true, rotation never
+/// cascades.
+fn rotate_attr(n: &Node, ox: f64, oy: f64) -> String {
+    if n.rotation == 0.0 {
+        return String::new();
+    }
+    let (cx, cy) = n.center();
+    format!(r#" transform="rotate({} {} {})""#, n.rotation, cx + ox, cy + oy)
+}
+
 pub(crate) fn path_d(points: &[Anchor], closed: bool, ox: f64, oy: f64) -> String {
     if points.is_empty() {
         return String::new();
@@ -113,8 +124,14 @@ pub(crate) fn svg_node(
             {
                 let fx = if m.w > 0.0 { n.w / m.w } else { 1.0 };
                 let fy = if m.h > 0.0 { n.h / m.h } else { 1.0 };
+                let rot = if n.rotation != 0.0 {
+                    let (cx, cy) = n.center();
+                    format!("rotate({} {} {}) ", n.rotation, cx + ox, cy + oy)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    r#"<g transform="translate({} {}) scale({fx} {fy})">"#,
+                    r#"<g transform="{rot}translate({} {}) scale({fx} {fy})">"#,
                     x - m.x * fx,
                     y - m.y * fy
                 ));
@@ -125,22 +142,23 @@ pub(crate) fn svg_node(
         NodeKind::Component | NodeKind::Frame | NodeKind::Rect => {
             let rx = n.corner_radius.min(n.w / 2.0).min(n.h / 2.0);
             let rx_attr = if rx > 0.0 { format!(r#" rx="{rx}""#) } else { String::new() };
+            let rot = rotate_attr(n, ox, oy);
             for (pi, p) in n.fills.iter().enumerate() {
                 let fill = svg_fill(p, &format!("g{}f{}", n.id, pi), out, x, y, n.w, n.h);
                 out.push_str(&format!(
-                    r#"<rect x="{x}" y="{y}" width="{}" height="{}"{rx_attr} fill="{fill}" fill-opacity="{}"/>"#,
+                    r#"<rect x="{x}" y="{y}" width="{}" height="{}"{rx_attr}{rot} fill="{fill}" fill-opacity="{}"/>"#,
                     n.w, n.h, p.opacity
                 ));
             }
             for p in &n.strokes {
                 out.push_str(&format!(
-                    r#"<rect x="{x}" y="{y}" width="{}" height="{}"{rx_attr} fill="none" stroke="{}" stroke-opacity="{}" stroke-width="{}"/>"#,
+                    r#"<rect x="{x}" y="{y}" width="{}" height="{}"{rx_attr}{rot} fill="none" stroke="{}" stroke-opacity="{}" stroke-width="{}"/>"#,
                     n.w, n.h, xml_escape(&p.color), p.opacity, n.stroke_weight
                 ));
             }
             if matches!(n.kind, NodeKind::Frame | NodeKind::Component) && !n.children.is_empty() {
                 out.push_str(&format!(
-                    r#"<clipPath id="clip{id}"><rect x="{x}" y="{y}" width="{}" height="{}"{rx_attr}/></clipPath><g clip-path="url(#clip{id})">"#,
+                    r#"<clipPath id="clip{id}"><rect x="{x}" y="{y}" width="{}" height="{}"{rx_attr}{rot}/></clipPath><g clip-path="url(#clip{id})">"#,
                     n.w, n.h, id = n.id
                 ));
                 for c in &n.children {
@@ -155,16 +173,17 @@ pub(crate) fn svg_node(
         }
         NodeKind::Ellipse => {
             let (cx, cy, rx, ry) = (x + n.w / 2.0, y + n.h / 2.0, n.w / 2.0, n.h / 2.0);
+            let rot = rotate_attr(n, ox, oy);
             for (pi, p) in n.fills.iter().enumerate() {
                 let fill = svg_fill(p, &format!("g{}f{}", n.id, pi), out, x, y, n.w, n.h);
                 out.push_str(&format!(
-                    r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="{fill}" fill-opacity="{}"/>"#,
+                    r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}"{rot} fill="{fill}" fill-opacity="{}"/>"#,
                     p.opacity
                 ));
             }
             for p in &n.strokes {
                 out.push_str(&format!(
-                    r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}" fill="none" stroke="{}" stroke-opacity="{}" stroke-width="{}"/>"#,
+                    r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}"{rot} fill="none" stroke="{}" stroke-opacity="{}" stroke-width="{}"/>"#,
                     xml_escape(&p.color), p.opacity, n.stroke_weight
                 ));
             }
@@ -238,8 +257,9 @@ pub(crate) fn svg_node(
                         }
                     }
                     out.push_str(&format!(
-                        r#"<text x="{tx}" y="{ty}" text-anchor="{anchor}" font-family="{}, sans-serif" font-size="{}" fill="{}" fill-opacity="{}">{}</text>"#,
-                        xml_escape(&n.font_family), n.font_size, xml_escape(&p.color), p.opacity, body
+                        r#"<text x="{tx}" y="{ty}"{rot} text-anchor="{anchor}" font-family="{}, sans-serif" font-size="{}" fill="{}" fill-opacity="{}">{}</text>"#,
+                        xml_escape(&n.font_family), n.font_size, xml_escape(&p.color), p.opacity, body,
+                        rot = rotate_attr(n, ox, oy)
                     ));
                     y_cur += lh;
                 }
@@ -294,13 +314,14 @@ pub(crate) fn svg_node(
             }
         }
         NodeKind::Image => {
+            let rot = rotate_attr(n, ox, oy);
             out.push_str(&format!(
-                r#"<image x="{x}" y="{y}" width="{}" height="{}" href="/api/assets/{}" preserveAspectRatio="xMidYMid slice"/>"#,
+                r#"<image x="{x}" y="{y}" width="{}" height="{}"{rot} href="/api/assets/{}" preserveAspectRatio="xMidYMid slice"/>"#,
                 n.w, n.h, xml_escape(&n.image)
             ));
             for p in &n.strokes {
                 out.push_str(&format!(
-                    r#"<rect x="{x}" y="{y}" width="{}" height="{}" fill="none" stroke="{}" stroke-opacity="{}" stroke-width="{}"/>"#,
+                    r#"<rect x="{x}" y="{y}" width="{}" height="{}"{rot} fill="none" stroke="{}" stroke-opacity="{}" stroke-width="{}"/>"#,
                     n.w, n.h, xml_escape(&p.color), p.opacity, n.stroke_weight
                 ));
             }

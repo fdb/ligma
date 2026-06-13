@@ -97,6 +97,68 @@ pub(crate) fn dist_sq_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by
     (px - cx) * (px - cx) + (py - cy) * (py - cy)
 }
 
+/// The number of bezier segments a contour draws.
+pub(crate) fn segment_count(points: &[Anchor], closed: bool) -> usize {
+    match points.len() {
+        0 | 1 => 0,
+        len => if closed { len } else { len - 1 },
+    }
+}
+
+/// The closest segment of the contour within `tol` of the point, by
+/// flattened-polyline distance.
+pub(crate) fn nearest_segment(points: &[Anchor], closed: bool, x: f64, y: f64, tol: f64) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for i in 0..segment_count(points, closed) {
+        let a = &points[i];
+        let b = &points[(i + 1) % points.len()];
+        let mut prev = (a.x, a.y);
+        for s in 1..=FLATTEN_STEPS {
+            let t = s as f64 / FLATTEN_STEPS as f64;
+            let p = cubic_point((a.x, a.y), (a.hx_out, a.hy_out), (b.hx_in, b.hy_in), (b.x, b.y), t);
+            let d = dist_sq_to_segment(x, y, prev.0, prev.1, p.0, p.1);
+            if d <= tol * tol && best.map_or(true, |(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+            prev = p;
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// The on-curve midpoint (t = 0.5) of segment `i`.
+pub(crate) fn segment_midpoint(points: &[Anchor], i: usize) -> (f64, f64) {
+    let a = &points[i];
+    let b = &points[(i + 1) % points.len()];
+    cubic_point((a.x, a.y), (a.hx_out, a.hy_out), (b.hx_in, b.hy_in), (b.x, b.y), 0.5)
+}
+
+/// Splits segment `i` at parameter `t` (de Casteljau), inserting the new
+/// anchor at `i + 1` without changing the curve's shape. A straight
+/// segment gets a plain corner anchor so it stays line-like.
+pub(crate) fn split_segment(points: &mut Vec<Anchor>, i: usize, t: f64) {
+    let j = (i + 1) % points.len();
+    let (a, b) = (points[i].clone(), points[j].clone());
+    let straight = a.hx_out == a.x && a.hy_out == a.y && b.hx_in == b.x && b.hy_in == b.y;
+    let new = if straight {
+        let p = cubic_point((a.x, a.y), (a.hx_out, a.hy_out), (b.hx_in, b.hy_in), (b.x, b.y), t);
+        corner_anchor(p.0, p.1)
+    } else {
+        let lerp = |p: (f64, f64), q: (f64, f64)| (p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t);
+        let (p0, c0) = ((a.x, a.y), (a.hx_out, a.hy_out));
+        let (c1, p1) = ((b.hx_in, b.hy_in), (b.x, b.y));
+        let (q0, q1, q2) = (lerp(p0, c0), lerp(c0, c1), lerp(c1, p1));
+        let (r0, r1) = (lerp(q0, q1), lerp(q1, q2));
+        let s = lerp(r0, r1);
+        points[i].hx_out = q0.0;
+        points[i].hy_out = q0.1;
+        points[j].hx_in = q2.0;
+        points[j].hy_in = q2.1;
+        Anchor { x: s.0, y: s.1, hx_in: r0.0, hy_in: r0.1, hx_out: r1.0, hy_out: r1.1 }
+    };
+    points.insert(i + 1, new);
+}
+
 /// Precise hit test for a path node: within `tol` of the (flattened)
 /// outline, or inside the fill when one is painted.
 pub(crate) fn path_hit(n: &Node, x: f64, y: f64, tol: f64) -> bool {
@@ -170,14 +232,29 @@ pub(crate) fn ellipse_contour(x: f64, y: f64, w: f64, h: f64) -> Vec<Anchor> {
     ]
 }
 
+/// Applies a node's rotation to a contour built from its local box, so
+/// boolean ops and flattening see the on-screen geometry.
+fn rotate_contour(mut c: Vec<Anchor>, n: &Node) -> Vec<Anchor> {
+    if n.rotation != 0.0 {
+        let (cx, cy) = n.center();
+        for a in &mut c {
+            (a.x, a.y) = crate::model::rotate_point(a.x, a.y, cx, cy, n.rotation);
+            (a.hx_in, a.hy_in) = crate::model::rotate_point(a.hx_in, a.hy_in, cx, cy, n.rotation);
+            (a.hx_out, a.hy_out) =
+                crate::model::rotate_point(a.hx_out, a.hy_out, cx, cy, n.rotation);
+        }
+    }
+    c
+}
+
 /// Collects a node's outline contours for flattening (groups recurse;
 /// text and images have no vector outline and contribute nothing).
 pub(crate) fn collect_contours(n: &Node, out: &mut Vec<Vec<Anchor>>) {
     match n.kind {
         NodeKind::Rect | NodeKind::Frame | NodeKind::Component | NodeKind::Instance => {
-            out.push(rect_contour(n.x, n.y, n.w, n.h, n.corner_radius))
+            out.push(rotate_contour(rect_contour(n.x, n.y, n.w, n.h, n.corner_radius), n))
         }
-        NodeKind::Ellipse => out.push(ellipse_contour(n.x, n.y, n.w, n.h)),
+        NodeKind::Ellipse => out.push(rotate_contour(ellipse_contour(n.x, n.y, n.w, n.h), n)),
         NodeKind::Path => {
             out.push(n.points.clone());
             out.extend(n.inner.iter().cloned());

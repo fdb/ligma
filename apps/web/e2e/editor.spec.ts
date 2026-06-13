@@ -2133,3 +2133,141 @@ test("frame children use parent-relative X/Y in the panel and SVG", async ({ pag
     .toBe(2); // parented before pointer-up
   await page.mouse.up();
 });
+
+test("pen snapping: anchors align to placed anchors, cmd/ctrl bypasses", async ({ page }) => {
+  await openNewDocument(page);
+
+  await page.keyboard.press("p");
+  await clickCanvas(page, 300, 300);
+  // 4px off the first anchor's y line: snaps onto it.
+  await clickCanvas(page, 400, 304);
+  // Same offset with the snap modifier held: stays where clicked.
+  await page.keyboard.down(process.platform === "darwin" ? "Meta" : "Control");
+  await clickCanvas(page, 500, 304);
+  await page.keyboard.up(process.platform === "darwin" ? "Meta" : "Control");
+  await page.keyboard.press("Enter");
+
+  const pts = (await sceneOf(page)).nodes[0].points;
+  expect(pts[1].y).toBe(pts[0].y);
+  expect(pts[2].y).toBeCloseTo(pts[0].y + 4, 5);
+});
+
+test("vector edit: midpoint insert, segment drag, transform box", async ({ page }) => {
+  await openNewDocument(page);
+
+  // An L of corner anchors.
+  await page.keyboard.press("p");
+  await clickCanvas(page, 200, 200);
+  await clickCanvas(page, 300, 200);
+  await clickCanvas(page, 300, 300);
+  await page.keyboard.press("Enter");
+  const pathId = (await sceneOf(page)).nodes[0].id;
+
+  const box = await canvasBox(page);
+  await page.mouse.dblclick(box.x + 250, box.y + 200);
+  await expect.poll(async () => (await sceneOf(page)).pathEdit).toBe(pathId);
+
+  // Hover the first segment, then click its midpoint dot: a new anchor
+  // appears halfway, already selected.
+  await hoverSweep(page, 240, 190, 250, 200);
+  await clickCanvas(page, 250, 200);
+  let pts = (await sceneOf(page)).nodes[0].points;
+  expect(pts.length).toBe(4);
+  expect(pts[1].x).toBeCloseTo((pts[0].x + pts[2].x) / 2, 5);
+
+  // Drag the vertical segment body (away from its midpoint dot, which
+  // would insert): both endpoint anchors move together.
+  const before = (await sceneOf(page)).nodes[0].points;
+  await drag(page, 300, 225, 340, 225);
+  pts = (await sceneOf(page)).nodes[0].points;
+  expect(pts[2].x).toBeCloseTo(before[2].x + 40, 5);
+  expect(pts[3].x).toBeCloseTo(before[3].x + 40, 5);
+  expect(pts[3].y).toBeCloseTo(before[3].y, 5);
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+
+  // Marquee all anchors: the transform box appears. Hovering the ring
+  // outside a corner shows the custom rotate cursor.
+  await drag(page, 150, 150, 350, 350);
+  const cursorAt = async (x: number, y: number) => {
+    await page.mouse.move(box.x + x, box.y + y);
+    return page.evaluate(() => document.querySelector("canvas")!.style.cursor);
+  };
+  expect(await cursorAt(188, 312)).toContain("url(");
+  expect(await cursorAt(200, 300)).toBe("nesw-resize"); // anchor-free corner
+
+  // Drag that corner: anchors scale about the opposite corner (300,200).
+  const b4 = (await sceneOf(page)).nodes[0].points;
+  await drag(page, 200, 300, 100, 400); // 2x both axes
+  pts = (await sceneOf(page)).nodes[0].points;
+  const bx2 = Math.max(...b4.map((p: any) => p.x));
+  const by = Math.min(...b4.map((p: any) => p.y));
+  expect(pts[0].x).toBeCloseTo(bx2 + (b4[0].x - bx2) * 2, 5);
+  expect(pts[3].y).toBeCloseTo(by + (b4[3].y - by) * 2, 5);
+});
+
+test("rotation: corner ring rotates, renders, hit-tests, persists", async ({ page }) => {
+  const id = await openNewDocument(page);
+
+  const pixelAt = (x: number, y: number) =>
+    page.evaluate(([px, py]) => {
+      const canvas = document.querySelector("canvas")!;
+      const r = canvas.getBoundingClientRect();
+      const dpr = canvas.width / r.width;
+      const d = canvas.getContext("2d")!.getImageData(px * dpr, py * dpr, 1, 1).data;
+      return [d[0], d[1], d[2]];
+    }, [x, y]);
+
+  await page.keyboard.press("r");
+  await drag(page, 200, 150, 400, 250);
+
+  // Grab the ring outside the bottom-right corner and turn a quarter
+  // around the center (300,200); shift snaps to 15° steps.
+  await page.keyboard.down("Shift");
+  await drag(page, 412, 262, 238, 312); // (112,62) -> (-62,112): +90°
+  await page.keyboard.up("Shift");
+  await expect.poll(async () => (await sceneOf(page)).nodes[0].rotation).toBeCloseTo(90, 5);
+
+  // The fill now renders in the rotated footprint (spans 250..350 x 100..300)
+  // and is gone from the original corner.
+  await expect.poll(() => pixelAt(300, 110)).toEqual([212, 212, 216]);
+  await expect.poll(() => pixelAt(210, 160)).toEqual([233, 233, 236]);
+
+  // Hit-testing follows: a click in the rotated footprint selects, the
+  // old corner doesn't.
+  await clickCanvas(page, 700, 450); // deselect
+  await clickCanvas(page, 300, 110);
+  expect((await sceneOf(page)).selection.length).toBe(1);
+  await clickCanvas(page, 210, 160);
+  expect((await sceneOf(page)).selection.length).toBe(0);
+
+  // The panel field drives rotation too, and it persists through reload.
+  await clickCanvas(page, 300, 200);
+  const rotField = page.locator("label", { hasText: "∠" }).locator("input");
+  await rotField.fill("45");
+  await rotField.press("Enter");
+  await expect.poll(async () => (await sceneOf(page)).nodes[0].rotation).toBeCloseTo(45, 5);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved ✓")).toBeVisible();
+  await page.goto(`/d/${id}`);
+  await expect(layers(page).getByText("Rectangle 1")).toBeVisible();
+  await expect.poll(async () => (await sceneOf(page)).nodes[0]?.rotation).toBeCloseTo(45, 5);
+});
+
+test("double-click converts a rect to an editable path", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("r");
+  await drag(page, 200, 200, 350, 300);
+
+  const box = await canvasBox(page);
+  await page.mouse.dblclick(box.x + 275, box.y + 250);
+  const s = await sceneOf(page);
+  expect(s.pathEdit).toBe(s.nodes[0].id);
+  expect(s.nodes[0].kind).toBe("path");
+  expect(s.nodes[0].points.length).toBe(4);
+  expect(s.nodes[0].closed).toBe(true);
+
+  // Undo (after leaving edit mode) restores the primitive.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
+  await expect.poll(async () => (await sceneOf(page)).nodes[0].kind).toBe("rect");
+});

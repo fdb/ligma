@@ -1731,6 +1731,135 @@ eadopt.undo();
   );
 }
 
+// Pen-tool coordinate snapping (fresh engine: screen == world).
+const epen = new Engine();
+epen.set_tool("pen");
+epen.pointer_down(100, 100, false, false, false);
+epen.pointer_up();
+// 4px off the first anchor's y: snaps to y=100.
+epen.pointer_down(200, 104, false, false, false);
+epen.pointer_up();
+// ctrl bypasses the snap.
+epen.pointer_down(300, 104, false, false, true);
+epen.pointer_up();
+epen.pen_commit();
+{
+  const s = JSON.parse(epen.scene());
+  const path = s.nodes.find((n) => n.kind === "path");
+  assert(path.points[1].y === 100, "pen anchor snaps to a placed anchor's y line");
+  assert(path.points[2].y === 104, "ctrl disables pen snapping");
+}
+
+// Vector edit: midpoint insert, segment drag, transform box.
+const eedit = new Engine();
+eedit.set_tool("pen");
+for (const [x, y] of [[100, 100], [300, 100], [300, 300]]) {
+  eedit.pointer_down(x, y, false, false, true);
+  eedit.pointer_up();
+}
+eedit.pen_commit();
+{
+  const id = JSON.parse(eedit.scene()).nodes[0].id;
+  eedit.enter_path_edit(id);
+  // Click the midpoint dot of the first segment (100,100)-(300,100).
+  eedit.pointer_down(200, 100, false, false, false);
+  eedit.pointer_up();
+  let path = JSON.parse(eedit.scene()).nodes[0];
+  assert(path.points.length === 4, "clicking a segment midpoint inserts an anchor");
+  assert(
+    path.points[1].x === 200 && path.points[1].y === 100,
+    "the inserted anchor sits on the curve midpoint",
+  );
+  eedit.undo();
+  path = JSON.parse(eedit.scene()).nodes[0];
+  assert(path.points.length === 3, "midpoint insert undoes in one step");
+
+  // Drag the segment body: both endpoints move together (ctrl: no snap).
+  eedit.pointer_down(150, 100, false, false, true);
+  eedit.pointer_move(150, 140, false, true);
+  eedit.pointer_up();
+  path = JSON.parse(eedit.scene()).nodes[0];
+  assert(
+    path.points[0].y === 140 && path.points[1].y === 140 && path.points[2].y === 300,
+    "dragging a segment moves both endpoint anchors",
+  );
+  eedit.undo();
+
+  // Marquee all anchors, then scale via the transform box corner.
+  eedit.pointer_down(50, 50, false, false, false);
+  eedit.pointer_move(350, 350, false, false);
+  eedit.pointer_up();
+  // Drag the bottom-left corner (100,300) — the only bbox corner with no
+  // anchor on it (anchors win over coinciding handles) — to (-100,500):
+  // scale 2x anchored at the opposite corner (300,100).
+  eedit.pointer_down(100, 300, false, false, true);
+  eedit.pointer_move(-100, 500, false, true);
+  eedit.pointer_up();
+  path = JSON.parse(eedit.scene()).nodes[0];
+  assert(
+    path.points[0].x === -100 && path.points[0].y === 100 && path.points[2].y === 500,
+    "transform-box corner drag scales the selected anchors",
+  );
+  eedit.undo();
+
+  // Rotate ring: just outside the bbox corner, 90° around the center.
+  eedit.pointer_down(312, 312, false, false, true);
+  eedit.pointer_move(88, 312, false, true); // opposite side of center (200,200)
+  eedit.pointer_up();
+  path = JSON.parse(eedit.scene()).nodes[0];
+  const p0 = path.points[0];
+  assert(
+    Math.abs(p0.x - 300) < 1e-6 && Math.abs(p0.y - 100) < 1e-6,
+    "transform-box ring drag rotates the selected anchors",
+  );
+}
+
+// Shape rotation: rotate gesture, hit-testing, persistence.
+const erot = new Engine();
+erot.set_tool("rect");
+erot.pointer_down(100, 100, false, false, false);
+erot.pointer_move(300, 200, false, false);
+erot.pointer_up();
+{
+  // Rotate ring outside the bottom-right corner; drag a quarter turn
+  // around the center (200,150).
+  erot.pointer_down(312, 212, false, false, false);
+  // (312,212) is (112,62) from the center (200,150); a quarter turn maps
+  // it to (-62,112) → (138,262). Shift snaps to 15° steps.
+  erot.pointer_move(138, 262, true, false);
+  erot.pointer_up();
+  const s = JSON.parse(erot.scene());
+  const n = s.nodes[0];
+  assert(Math.abs(Math.abs(n.rotation) - 90) < 1e-6, "corner ring drag rotates the node (15° snapped)");
+  // A 200x100 rect rotated 90° about (200,150) now spans 150..250 x 50..250.
+  assert(erot.node_at(200, 60) === n.id, "hit-testing follows the rotated geometry");
+  assert(erot.node_at(110, 110) === undefined, "the unrotated corner no longer hits");
+  const json = erot.to_json();
+  const e2 = new Engine();
+  assert(e2.load_json(json), "v3 documents load");
+  assert(JSON.parse(e2.scene()).nodes[0].rotation === n.rotation, "rotation persists");
+}
+
+// Double-clicking a rect converts it to an editable path.
+const econv = new Engine();
+econv.set_tool("rect");
+econv.pointer_down(0, 0, false, false, false);
+econv.pointer_move(100, 100, false, false);
+econv.pointer_up();
+{
+  const id = JSON.parse(econv.scene()).nodes[0].id;
+  econv.enter_path_edit(id);
+  const s = JSON.parse(econv.scene());
+  assert(s.pathEdit === id, "entering point edit on a rect activates vector mode");
+  assert(
+    s.nodes[0].kind === "path" && s.nodes[0].points.length === 4 && s.nodes[0].closed,
+    "the rect converts to a closed 4-anchor path",
+  );
+  econv.exit_path_edit();
+  econv.undo();
+  assert(JSON.parse(econv.scene()).nodes[0].kind === "rect", "shape conversion undoes");
+}
+
 // Camera.
 e.wheel(0, -100, true, 400, 300);
 assert(scene().zoom > 1, "ctrl+wheel zooms in");

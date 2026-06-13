@@ -169,6 +169,12 @@ pub struct Node {
     pub y: f64,
     pub w: f64,
     pub h: f64,
+    /// Rotation in degrees, clockwise, about the node's center; x/y/w/h
+    /// stay the unrotated local box. Containers (groups, bools) and paths
+    /// never store one — rotating them cascades to children or bakes into
+    /// anchors, so all stored geometry remains world-true.
+    #[serde(default)]
+    pub rotation: f64,
     #[serde(default = "default_true")]
     pub visible: bool,
     #[serde(default)]
@@ -220,13 +226,61 @@ pub struct Node {
     pub children: Vec<Node>,
 }
 
+/// Rotates a point around a pivot by `deg` degrees (clockwise, matching
+/// canvas y-down coordinates).
+pub(crate) fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) {
+    let (sin, cos) = deg.to_radians().sin_cos();
+    (cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos)
+}
+
 impl Node {
+    pub(crate) fn center(&self) -> (f64, f64) {
+        (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    /// The node's corners in world space (rotation applied), clockwise
+    /// from the local top-left.
+    pub(crate) fn world_corners(&self) -> [(f64, f64); 4] {
+        let (cx, cy) = self.center();
+        [
+            (self.x, self.y),
+            (self.x + self.w, self.y),
+            (self.x + self.w, self.y + self.h),
+            (self.x, self.y + self.h),
+        ]
+        .map(|(px, py)| rotate_point(px, py, cx, cy, self.rotation))
+    }
+
+    /// World axis-aligned bounding box (x, y, x2, y2) of the rotated box.
+    pub(crate) fn world_aabb(&self) -> (f64, f64, f64, f64) {
+        if self.rotation == 0.0 {
+            return (self.x, self.y, self.x + self.w, self.y + self.h);
+        }
+        let c = self.world_corners();
+        (
+            c.iter().map(|p| p.0).fold(f64::MAX, f64::min),
+            c.iter().map(|p| p.1).fold(f64::MAX, f64::min),
+            c.iter().map(|p| p.0).fold(f64::MIN, f64::max),
+            c.iter().map(|p| p.1).fold(f64::MIN, f64::max),
+        )
+    }
+
+    /// Whether a world point falls inside the (rotated) box.
     pub(crate) fn contains(&self, px: f64, py: f64) -> bool {
+        let (px, py) = if self.rotation != 0.0 {
+            let (cx, cy) = self.center();
+            rotate_point(px, py, cx, cy, -self.rotation)
+        } else {
+            (px, py)
+        };
         px >= self.x && px <= self.x + self.w && py >= self.y && py <= self.y + self.h
     }
 
+    /// AABB overlap against the node's world bounding box (a rotated
+    /// node tests by its visual extents, not its local box).
     pub(crate) fn intersects(&self, x: f64, y: f64, w: f64, h: f64) -> bool {
-        self.x < x + w && self.x + self.w > x && self.y < y + h && self.y + self.h > y
+        let (bx, by, bx2, by2) = self.world_aabb();
+        bx < x + w && bx2 > x && by < y + h && by2 > y
     }
 }
 

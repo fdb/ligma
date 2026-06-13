@@ -398,6 +398,16 @@ export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scen
           <NumberField label="Y" title="Y position" value={n.y - oy} field="y" {...common} />
           <NumberField label="W" title="Width" value={n.w} field="w" min={1} {...common} />
           <NumberField label="H" title="Height" value={n.h} field="h" min={1} {...common} />
+          {!["group", "bool", "path"].includes(n.kind) && (
+            <NumberField
+              label="∠"
+              title="Rotation"
+              suffix="°"
+              value={n.rotation}
+              field="rotation"
+              {...common}
+            />
+          )}
         </div>
       </Section>
 

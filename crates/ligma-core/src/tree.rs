@@ -1,7 +1,8 @@
 //! Node-tree helpers: lookup, paths, subtree transforms, and
 //! derived bounds maintenance.
 
-use crate::geometry::bool_rings;
+use crate::geometry::{bool_rings, sync_path_bounds};
+use crate::model::rotate_point;
 use crate::{Node, NodeKind};
 
 pub(crate) fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
@@ -116,6 +117,41 @@ pub(crate) fn resize_subtree(n: &mut Node, bx: f64, by: f64, nx: f64, ny: f64, f
     }
 }
 
+/// Rigidly rotates a subtree by `deg` degrees around a world pivot.
+/// Leaf nodes accumulate the rotation and their center orbits the pivot;
+/// containers cascade to children (their own box is derived); paths bake
+/// the turn into their anchors. Stored geometry stays world-true.
+pub(crate) fn rotate_subtree(n: &mut Node, cx: f64, cy: f64, deg: f64) {
+    match n.kind {
+        NodeKind::Path => {
+            for a in n.points.iter_mut().chain(n.inner.iter_mut().flatten()) {
+                (a.x, a.y) = rotate_point(a.x, a.y, cx, cy, deg);
+                (a.hx_in, a.hy_in) = rotate_point(a.hx_in, a.hy_in, cx, cy, deg);
+                (a.hx_out, a.hy_out) = rotate_point(a.hx_out, a.hy_out, cx, cy, deg);
+            }
+            sync_path_bounds(n);
+        }
+        NodeKind::Group | NodeKind::Bool => {
+            for c in &mut n.children {
+                rotate_subtree(c, cx, cy, deg);
+            }
+        }
+        _ => {
+            let (ncx, ncy) = {
+                let (ocx, ocy) = n.center();
+                rotate_point(ocx, ocy, cx, cy, deg)
+            };
+            n.x = ncx - n.w / 2.0;
+            n.y = ncy - n.h / 2.0;
+            // Normalized into (-180, 180], the range the panel shows.
+            n.rotation = (n.rotation + deg + 180.0).rem_euclid(360.0) - 180.0;
+            for c in &mut n.children {
+                rotate_subtree(c, cx, cy, deg);
+            }
+        }
+    }
+}
+
 pub(crate) fn round_subtree(n: &mut Node) {
     // Rounding a path's box without its anchors would desync them, and
     // rounding anchors would warp curves — leave paths exact.
@@ -151,10 +187,13 @@ pub(crate) fn recompute_group_bounds(nodes: &mut [Node]) {
     for n in nodes {
         recompute_group_bounds(&mut n.children);
         if n.kind == NodeKind::Group && !n.children.is_empty() {
-            let min_x = n.children.iter().map(|c| c.x).fold(f64::MAX, f64::min);
-            let min_y = n.children.iter().map(|c| c.y).fold(f64::MAX, f64::min);
-            let max_x = n.children.iter().map(|c| c.x + c.w).fold(f64::MIN, f64::max);
-            let max_y = n.children.iter().map(|c| c.y + c.h).fold(f64::MIN, f64::max);
+            // Rotated children count by their world (visual) extents.
+            let boxes: Vec<(f64, f64, f64, f64)> =
+                n.children.iter().map(|c| c.world_aabb()).collect();
+            let min_x = boxes.iter().map(|b| b.0).fold(f64::MAX, f64::min);
+            let min_y = boxes.iter().map(|b| b.1).fold(f64::MAX, f64::min);
+            let max_x = boxes.iter().map(|b| b.2).fold(f64::MIN, f64::max);
+            let max_y = boxes.iter().map(|b| b.3).fold(f64::MIN, f64::max);
             n.x = min_x;
             n.y = min_y;
             n.w = max_x - min_x;

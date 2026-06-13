@@ -4,6 +4,8 @@
 
 # DONE (things are moved here once they are done)
 
+- Path tool niceties + general rotation (see HANDOFF.md): pen anchors snap to the in-progress path's x/y lines with red guides (Ctrl/Cmd bypasses snapping everywhere — pen, anchor drags, moves, resize); vector edit gained a segment-hover highlight with a midpoint insert dot (true de Casteljau split), segment-body drag (moves both endpoints), and a transform box around a multi-anchor selection (corner scales, outer ring rotates; Shift = proportional / 15°); general rotation via a new `rotation` Node field (doc v2→v3) with rotate rings outside every selection's corners and a `∠` panel field — rendering/hit-testing/snapping/bounds/labels/zoom-fit/booleans/SVG all follow the rotated geometry while stored coordinates stay world-true (rotation cascades to children and bakes into path anchors); double-clicking a rect/ellipse converts it to an editable path
+
 - Frame/group children show parent-relative X/Y in the panel (typing 0,0 puts a child at its frame's top-left); geometry stays absolute internally and SVG export was already frame-relative
 - Drawing a shape inside a frame parents it at pointer-down, so the outliner shows it inside the frame from the first drag frame instead of snapping it in at release
 - A non-empty frame's body is click-transparent: hovering or clicking inside selects nothing (children, the label, the outliner, or an empty frame select instead); a frame that's already selected still drags by its body, and the interior rubber band still scopes to the frame's children

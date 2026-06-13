@@ -33,6 +33,13 @@ pub(crate) fn draw_node(
     if blended {
         let _ = ctx.set_global_composite_operation(&n.blend_mode);
     }
+    // Rotation applies to this node's own geometry only — children keep
+    // world-true coordinates (frames un-rotate before drawing theirs).
+    let rotated = n.rotation != 0.0;
+    if rotated {
+        ctx.save();
+        rotate_ctx(ctx, n, n.rotation);
+    }
     match n.kind {
         NodeKind::Group => {
             for c in &n.children {
@@ -87,10 +94,15 @@ pub(crate) fn draw_node(
             stroke_paints(ctx, n, alpha, |ctx| {
                 rounded_rect_path(ctx, n.x, n.y, n.w, n.h, n.corner_radius);
             });
-            // Children clip to the frame, Figma-style.
+            // Children clip to the frame, Figma-style. The clip is set in
+            // the frame's rotated space, then the rotation is undone so
+            // children draw at their stored world coordinates.
             ctx.save();
             rounded_rect_path(ctx, n.x, n.y, n.w, n.h, n.corner_radius);
             ctx.clip();
+            if rotated {
+                rotate_ctx(ctx, n, -n.rotation);
+            }
             for c in &n.children {
                 draw_node(ctx, c, alpha, zoom, layouts, root, depth, skip_text);
             }
@@ -259,10 +271,37 @@ pub(crate) fn draw_node(
             });
         }
     }
+    if rotated {
+        ctx.restore();
+    }
     ctx.set_global_alpha(1.0);
     if blended {
         let _ = ctx.set_global_composite_operation("source-over");
     }
+}
+
+/// Strokes a node's outline along its (possibly rotated) box.
+pub(crate) fn stroke_node_outline(ctx: &CanvasRenderingContext2d, n: &Node) {
+    if n.rotation == 0.0 {
+        ctx.stroke_rect(n.x, n.y, n.w, n.h);
+        return;
+    }
+    let c = n.world_corners();
+    ctx.begin_path();
+    ctx.move_to(c[0].0, c[0].1);
+    for &(px, py) in &c[1..] {
+        ctx.line_to(px, py);
+    }
+    ctx.close_path();
+    ctx.stroke();
+}
+
+/// Rotates the canvas by `deg` degrees around the node's center.
+pub(crate) fn rotate_ctx(ctx: &CanvasRenderingContext2d, n: &Node, deg: f64) {
+    let (cx, cy) = n.center();
+    let _ = ctx.translate(cx, cy);
+    let _ = ctx.rotate(deg.to_radians());
+    let _ = ctx.translate(-cx, -cy);
 }
 
 /// Greedy word wrap against real canvas metrics. Explicit newlines are

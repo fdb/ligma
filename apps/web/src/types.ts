@@ -48,6 +48,8 @@ export interface SceneNode {
   y: number;
   w: number;
   h: number;
+  /** Degrees clockwise about the node's center (0 for groups/bools/paths). */
+  rotation: number;
   visible: boolean;
   locked: boolean;
   fills: Paint[];

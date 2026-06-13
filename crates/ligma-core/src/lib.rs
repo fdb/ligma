@@ -30,7 +30,9 @@ use render::*;
 mod svg;
 use svg::*;
 
-const DOC_VERSION: u32 = 2;
+// v3 adds the optional `rotation` field; v2 documents load through the
+// same serde path (the field defaults to 0).
+const DOC_VERSION: u32 = 3;
 // ----- tools & interaction -----
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -117,6 +119,17 @@ enum Drag {
         ox: f64,
         oy: f64,
     },
+    /// Rotating the selection around its bounding box center (drag starts
+    /// in the ring just outside a corner handle).
+    Rotate {
+        /// Clones at drag start; live values recompute from these so the
+        /// angle never accumulates error.
+        starts: Vec<Node>,
+        cx: f64,
+        cy: f64,
+        a0: f64,
+        moved: bool,
+    },
     Marquee {
         ox: f64,
         oy: f64,
@@ -134,6 +147,9 @@ struct PathEdit {
     id: u32,
     selected: Vec<usize>,
     drag: PathDrag,
+    /// Segment under the cursor (index of its leading anchor); shows the
+    /// highlight and the midpoint insert dot.
+    hover_seg: Option<usize>,
 }
 
 enum PathDrag {
@@ -144,12 +160,45 @@ enum PathDrag {
     /// Dragging one control handle; `broken` (alt) frees it from its
     /// mirror, otherwise the opposite handle stays collinear.
     Handle { idx: usize, out: bool, broken: bool, moved: bool },
+    /// Scaling the selected anchors by a corner of their bounding box;
+    /// the opposite corner stays fixed.
+    BoxScale {
+        starts: Vec<(usize, Anchor)>,
+        bx: f64,
+        by: f64,
+        bx2: f64,
+        by2: f64,
+        handle: usize,
+        moved: bool,
+    },
+    /// Rotating the selected anchors around their bounding box center.
+    BoxRotate { starts: Vec<(usize, Anchor)>, cx: f64, cy: f64, a0: f64, moved: bool },
     /// Rubber-band selecting anchors.
     Marquee { ox: f64, oy: f64, cx: f64, cy: f64 },
 }
 
 /// Screen-space grab radius for anchors and handle dots.
 const ANCHOR_GRAB: f64 = 8.0;
+
+/// Bounding box of the selected anchor points (handles excluded).
+/// None unless at least two distinct anchors are selected.
+fn anchors_bbox(n: &Node, selected: &[usize]) -> Option<(f64, f64, f64, f64)> {
+    if selected.len() < 2 {
+        return None;
+    }
+    let mut bbox: Option<(f64, f64, f64, f64)> = None;
+    for &i in selected {
+        if let Some(a) = n.points.get(i) {
+            bbox = Some(match bbox {
+                None => (a.x, a.y, a.x, a.y),
+                Some((bx, by, bx2, by2)) => {
+                    (bx.min(a.x), by.min(a.y), bx2.max(a.x), by2.max(a.y))
+                }
+            });
+        }
+    }
+    bbox.filter(|(bx, by, bx2, by2)| bx2 > bx || by2 > by)
+}
 
 fn nearest_anchor(points: &[Anchor], x: f64, y: f64, grab: f64) -> Option<usize> {
     points
@@ -225,6 +274,7 @@ fn migrate_v1(doc: v1::Document) -> Document {
             y: n.y,
             w: n.w,
             h: n.h,
+            rotation: 0.0,
             visible: true,
             locked: false,
             fills: vec![Paint::solid(&n.fill, 1.0)],
@@ -431,6 +481,7 @@ impl Engine {
     /// Turns the accumulated pen anchors into a path node (one undo step)
     /// and returns to the select tool. Fewer than two anchors = discard.
     fn finish_pen(&mut self, closed: bool) {
+        self.guides.clear();
         let Some(pen) = self.pen.take() else {
             return;
         };
@@ -480,13 +531,65 @@ impl Engine {
         self.touch();
     }
 
+    /// Snaps a pen-tool point to the in-progress path's anchors, axis by
+    /// axis (Figma's red alignment lines). Returns the snapped point and
+    /// the guides to display.
+    fn pen_snap(&self, x: f64, y: f64) -> (f64, f64, Vec<Guide>) {
+        let mut guides = Vec::new();
+        let (mut px, mut py) = (x, y);
+        let Some(pen) = &self.pen else {
+            return (x, y, guides);
+        };
+        let threshold = 6.0 / self.zoom;
+        let (mut bx, mut by) = (threshold, threshold);
+        // Cross-axis coordinate of the matched anchor, for the guide span.
+        let (mut gx, mut gy): (Option<f64>, Option<f64>) = (None, None);
+        for a in &pen.anchors {
+            let d = (a.x - x).abs();
+            if d < bx {
+                bx = d;
+                px = a.x;
+                gx = Some(a.y);
+            }
+            let d = (a.y - y).abs();
+            if d < by {
+                by = d;
+                py = a.y;
+                gy = Some(a.x);
+            }
+        }
+        if let Some(ay) = gx {
+            guides.push(Guide { vertical: true, pos: px, from: ay.min(py), to: ay.max(py) });
+        }
+        if let Some(ax) = gy {
+            guides.push(Guide { vertical: false, pos: py, from: ax.min(px), to: ax.max(px) });
+        }
+        (px, py, guides)
+    }
+
     // ----- path editing (double-click a path) -----
 
     pub fn enter_path_edit(&mut self, id: u32) {
-        let is_path =
-            find_node(&self.nodes, id).map(|n| n.kind == NodeKind::Path).unwrap_or(false);
-        if is_path {
-            self.path_edit = Some(PathEdit { id, selected: Vec::new(), drag: PathDrag::None });
+        let kind = find_node(&self.nodes, id).map(|n| n.kind);
+        let convertible = matches!(kind, Some(NodeKind::Rect | NodeKind::Ellipse));
+        if convertible {
+            // Editing a primitive's points converts it to a real path
+            // (Figma turns shapes into vectors on edit, too) — one undo
+            // step restores the primitive.
+            self.snapshot_now();
+            if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                n.points = match n.kind {
+                    NodeKind::Ellipse => ellipse_contour(n.x, n.y, n.w, n.h),
+                    _ => rect_contour(n.x, n.y, n.w, n.h, n.corner_radius),
+                };
+                n.corner_radius = 0.0;
+                n.closed = true;
+                n.kind = NodeKind::Path;
+            }
+        }
+        if convertible || kind == Some(NodeKind::Path) {
+            self.path_edit =
+                Some(PathEdit { id, selected: Vec::new(), drag: PathDrag::None, hover_seg: None });
             self.selection = vec![id];
             self.hovered = None;
             self.touch();
@@ -557,6 +660,33 @@ impl Engine {
         true
     }
 
+    /// The anchor-selection transform box zone under a world point:
+    /// `(corner, rotate)` for a corner handle or the rotate ring just
+    /// outside it. Anchors win over coinciding handles.
+    fn path_box_hit(&self, x: f64, y: f64) -> Option<(usize, bool)> {
+        let pe = self.path_edit.as_ref()?;
+        let n = find_node(&self.nodes, pe.id)?;
+        let grab = ANCHOR_GRAB / self.zoom;
+        if nearest_anchor(&n.points, x, y, grab).is_some() {
+            return None;
+        }
+        let (bx, by, bx2, by2) = anchors_bbox(n, &pe.selected)?;
+        let corners = [(bx, by), (bx2, by), (bx2, by2), (bx, by2)];
+        for (i, &(cx, cy)) in corners.iter().enumerate() {
+            if (cx - x).hypot(cy - y) <= grab {
+                return Some((i, false));
+            }
+        }
+        if x < bx || x > bx2 || y < by || y > by2 {
+            for (i, &(cx, cy)) in corners.iter().enumerate() {
+                if (cx - x).hypot(cy - y) <= 20.0 / self.zoom {
+                    return Some((i, true));
+                }
+            }
+        }
+        None
+    }
+
     fn path_edit_pointer_down(&mut self, x: f64, y: f64, shift: bool, alt: bool) {
         let grab = ANCHOR_GRAB / self.zoom;
         let Some(pe) = &self.path_edit else {
@@ -584,6 +714,25 @@ impl Engine {
                 }
             }
         }
+        // Transform box around a multi-anchor selection: corner handles
+        // scale the points, the ring just outside them rotates.
+        if let Some((handle, rotate)) = self.path_box_hit(x, y) {
+            let n = find_node(&self.nodes, id).unwrap();
+            let (bx, by, bx2, by2) = anchors_bbox(n, &selected).unwrap();
+            let starts: Vec<(usize, Anchor)> = selected
+                .iter()
+                .filter_map(|&i| n.points.get(i).map(|a| (i, a.clone())))
+                .collect();
+            self.begin_mutation();
+            let pe = self.path_edit.as_mut().unwrap();
+            pe.drag = if rotate {
+                let (cx, cy) = ((bx + bx2) / 2.0, (by + by2) / 2.0);
+                PathDrag::BoxRotate { starts, cx, cy, a0: (y - cy).atan2(x - cx), moved: false }
+            } else {
+                PathDrag::BoxScale { starts, bx, by, bx2, by2, handle, moved: false }
+            };
+            return;
+        }
         if let Some(i) = nearest_anchor(&n.points, x, y, grab) {
             let pe = self.path_edit.as_mut().unwrap();
             if shift {
@@ -608,6 +757,41 @@ impl Engine {
             pe.drag = PathDrag::Anchors { starts, ox: x, oy: y, moved: false };
             return;
         }
+        // Midpoint dot on a segment: clicking inserts a new anchor there
+        // (a true bezier split, so the curve keeps its shape) and starts
+        // dragging it, so click-drag places and positions in one gesture.
+        let mid_hit = (0..segment_count(&n.points, n.closed)).find(|&i| {
+            let (mx, my) = segment_midpoint(&n.points, i);
+            (mx - x).hypot(my - y) <= grab
+        });
+        if let Some(i) = mid_hit {
+            self.begin_mutation();
+            if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                split_segment(&mut n.points, i, 0.5);
+                sync_path_bounds(n);
+            }
+            let start = find_node(&self.nodes, id)
+                .and_then(|n| n.points.get(i + 1).cloned())
+                .map(|a| (i + 1, a));
+            let pe = self.path_edit.as_mut().unwrap();
+            pe.selected = vec![i + 1];
+            // moved starts true: the insert itself must commit on release
+            // even if the pointer never travels.
+            pe.drag =
+                PathDrag::Anchors { starts: start.into_iter().collect(), ox: x, oy: y, moved: true };
+            return;
+        }
+        // Segment body: drag the segment by moving both endpoint anchors.
+        if let Some(i) = nearest_segment(&n.points, n.closed, x, y, grab) {
+            let j = (i + 1) % n.points.len();
+            let starts = vec![(i, n.points[i].clone()), (j, n.points[j].clone())];
+            let pe = self.path_edit.as_mut().unwrap();
+            pe.selected = vec![i, j];
+            self.begin_mutation();
+            let pe = self.path_edit.as_mut().unwrap();
+            pe.drag = PathDrag::Anchors { starts, ox: x, oy: y, moved: false };
+            return;
+        }
         // Empty space: rubber-band anchors.
         let pe = self.path_edit.as_mut().unwrap();
         if !shift {
@@ -616,13 +800,25 @@ impl Engine {
         pe.drag = PathDrag::Marquee { ox: x, oy: y, cx: x, cy: y };
     }
 
-    fn path_edit_pointer_move(&mut self, x: f64, y: f64) {
+    fn path_edit_pointer_move(&mut self, x: f64, y: f64, shift: bool, ctrl: bool) {
         let Some(pe) = &mut self.path_edit else {
             return;
         };
         let id = pe.id;
         match &mut pe.drag {
-            PathDrag::None => {}
+            PathDrag::None => {
+                // Track the hovered segment for the highlight + insert dot,
+                // unless the pointer is over an anchor.
+                let grab = ANCHOR_GRAB / self.zoom;
+                let hover = find_node(&self.nodes, id).and_then(|n| {
+                    if nearest_anchor(&n.points, x, y, grab).is_some() {
+                        None
+                    } else {
+                        nearest_segment(&n.points, n.closed, x, y, grab)
+                    }
+                });
+                pe.hover_seg = hover;
+            }
             PathDrag::Anchors { starts, ox, oy, moved } => {
                 let (mut dx, mut dy) = (x - *ox, y - *oy);
                 *moved = *moved || dx != 0.0 || dy != 0.0;
@@ -636,7 +832,7 @@ impl Engine {
                 // (delta, snapped pos, other point's cross-axis, own cross-axis)
                 let mut best_x: Option<(f64, f64, f64, f64)> = None;
                 let mut best_y: Option<(f64, f64, f64, f64)> = None;
-                if let Some(n) = find_node(&self.nodes, id) {
+                if let Some(n) = find_node(&self.nodes, id).filter(|_| !ctrl) {
                     for (j, c) in n.points.iter().enumerate() {
                         if moved_idx.contains(&j) {
                             continue;
@@ -702,7 +898,7 @@ impl Engine {
                 let (mut hx, mut hy) = (x, y);
                 let mut gx: Option<(f64, f64)> = None; // pos, other cross-axis
                 let mut gy: Option<(f64, f64)> = None;
-                if let Some(n) = find_node(&self.nodes, id) {
+                if let Some(n) = find_node(&self.nodes, id).filter(|_| !ctrl) {
                     let (mut bx, mut by) = (threshold, threshold);
                     for c in &n.points {
                         let d = (c.x - x).abs();
@@ -768,6 +964,62 @@ impl Engine {
                     });
                 }
             }
+            PathDrag::BoxScale { starts, bx, by, bx2, by2, handle, moved } => {
+                let (bx, by, bx2, by2, handle) = (*bx, *by, *bx2, *by2, *handle);
+                *moved = true;
+                let starts = starts.clone();
+                // The dragged corner follows the pointer; the opposite one
+                // anchors the scale. Shift keeps the proportions.
+                let corners = [(bx, by), (bx2, by), (bx2, by2), (bx, by2)];
+                let (hx, hy) = corners[handle];
+                let (ax, ay) = corners[(handle + 2) % 4];
+                let mut fx = if hx != ax { (x - ax) / (hx - ax) } else { 1.0 };
+                let mut fy = if hy != ay { (y - ay) / (hy - ay) } else { 1.0 };
+                if shift {
+                    let f = if (fx - 1.0).abs() >= (fy - 1.0).abs() { fx } else { fy };
+                    fx = f;
+                    fy = f;
+                }
+                if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                    for (i, s) in &starts {
+                        if let Some(a) = n.points.get_mut(*i) {
+                            a.x = ax + (s.x - ax) * fx;
+                            a.y = ay + (s.y - ay) * fy;
+                            a.hx_in = ax + (s.hx_in - ax) * fx;
+                            a.hy_in = ay + (s.hy_in - ay) * fy;
+                            a.hx_out = ax + (s.hx_out - ax) * fx;
+                            a.hy_out = ay + (s.hy_out - ay) * fy;
+                        }
+                    }
+                    sync_path_bounds(n);
+                }
+                recompute_group_bounds(&mut self.nodes);
+            }
+            PathDrag::BoxRotate { starts, cx, cy, a0, moved } => {
+                let (cx, cy, a0) = (*cx, *cy, *a0);
+                *moved = true;
+                let starts = starts.clone();
+                let mut deg = ((y - cy).atan2(x - cx) - a0).to_degrees();
+                // Shift snaps the rotation to 15° steps.
+                if shift {
+                    deg = (deg / 15.0).round() * 15.0;
+                }
+                let (sin, cos) = deg.to_radians().sin_cos();
+                let rot = |px: f64, py: f64| {
+                    (cx + (px - cx) * cos - (py - cy) * sin, cy + (px - cx) * sin + (py - cy) * cos)
+                };
+                if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                    for (i, s) in &starts {
+                        if let Some(a) = n.points.get_mut(*i) {
+                            (a.x, a.y) = rot(s.x, s.y);
+                            (a.hx_in, a.hy_in) = rot(s.hx_in, s.hy_in);
+                            (a.hx_out, a.hy_out) = rot(s.hx_out, s.hy_out);
+                        }
+                    }
+                    sync_path_bounds(n);
+                }
+                recompute_group_bounds(&mut self.nodes);
+            }
             PathDrag::Marquee { ox, oy, cx, cy } => {
                 *cx = x;
                 *cy = y;
@@ -793,8 +1045,10 @@ impl Engine {
             return;
         };
         let commit = match std::mem::replace(&mut pe.drag, PathDrag::None) {
-            PathDrag::Anchors { moved, .. } => moved,
-            PathDrag::Handle { moved, .. } => moved,
+            PathDrag::Anchors { moved, .. }
+            | PathDrag::Handle { moved, .. }
+            | PathDrag::BoxScale { moved, .. }
+            | PathDrag::BoxRotate { moved, .. } => moved,
             _ => false,
         };
         if commit {
@@ -814,6 +1068,7 @@ impl Engine {
                     let len = n.points.len();
                     if let Some(pe) = &mut self.path_edit {
                         pe.selected.retain(|&i| i < len);
+                        pe.hover_seg = None;
                     }
                 }
                 _ => self.path_edit = None,
@@ -823,7 +1078,8 @@ impl Engine {
 
     // ----- pointer input (screen coordinates) -----
 
-    pub fn pointer_down(&mut self, sx: f64, sy: f64, shift: bool, alt: bool) {
+    /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect placement.
+    pub fn pointer_down(&mut self, sx: f64, sy: f64, shift: bool, alt: bool, ctrl: bool) {
         let (x, y) = self.to_world(sx, sy);
         match self.tool {
             Tool::Hand => {
@@ -852,6 +1108,20 @@ impl Engine {
                         handle,
                         ox: x,
                         oy: y,
+                    };
+                } else if self.rotate_zone_at(sx, sy) {
+                    let ids = self.selection.clone();
+                    let (bx, by, bx2, by2) = self.selection_bbox(&ids).unwrap();
+                    let starts: Vec<Node> =
+                        ids.iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
+                    self.begin_mutation();
+                    let (cx, cy) = ((bx + bx2) / 2.0, (by + by2) / 2.0);
+                    self.drag = Drag::Rotate {
+                        starts,
+                        cx,
+                        cy,
+                        a0: (y - cy).atan2(x - cx),
+                        moved: false,
                     };
                 } else if let Some(id) = self.hit_test(x, y).or_else(|| self.frame_label_hit(sx, sy)) {
                     // A deep-selected child stays the drag target while the
@@ -960,6 +1230,10 @@ impl Engine {
                 self.touch();
             }
             Tool::Pen => {
+                // Anchors land on the snapped position so clicks line up
+                // with the guides shown during the preceding move.
+                let (x, y) =
+                    if ctrl { (x, y) } else { let (px, py, _) = self.pen_snap(x, y); (px, py) };
                 // Clicking the first anchor again closes the path.
                 let close_tol = 6.0 / self.zoom;
                 if let Some(pen) = &self.pen {
@@ -1029,12 +1303,17 @@ impl Engine {
         }
     }
 
-    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool) {
+    /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect movement.
+    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool) {
         let (x, y) = self.to_world(sx, sy);
         if self.tool == Tool::Pen {
+            // The rubber-band cursor snaps to placed anchors' x/y lines
+            // (Figma's red alignment guides) unless ctrl bypasses it.
+            let (px, py, guides) = if ctrl { (x, y, Vec::new()) } else { self.pen_snap(x, y) };
             if let Some(pen) = &mut self.pen {
-                pen.cur = (x, y);
                 if pen.dragging {
+                    pen.cur = (x, y);
+                    self.guides.clear();
                     // Drag out symmetric handles: a smooth anchor.
                     if let Some(a) = pen.anchors.last_mut() {
                         a.hx_out = x;
@@ -1042,13 +1321,16 @@ impl Engine {
                         a.hx_in = 2.0 * a.x - x;
                         a.hy_in = 2.0 * a.y - y;
                     }
+                } else {
+                    pen.cur = (px, py);
+                    self.guides = guides;
                 }
                 self.touch();
             }
             return;
         }
         if self.path_edit.is_some() {
-            self.path_edit_pointer_move(x, y);
+            self.path_edit_pointer_move(x, y, shift, ctrl);
             self.touch();
             return;
         }
@@ -1097,7 +1379,11 @@ impl Engine {
                     }
                 }
                 recompute_group_bounds(&mut self.nodes);
-                self.apply_snapping(&ids);
+                if ctrl {
+                    self.guides.clear();
+                } else {
+                    self.apply_snapping(&ids);
+                }
             }
             Drag::Resize { starts, bx, by, bw, bh, handle, ox, oy } => {
                 let (bx, by, bw, bh, handle, ox, oy) =
@@ -1132,7 +1418,7 @@ impl Engine {
                 // usefully the parent frame's — unless proportions are
                 // constrained (snapping one edge would break the ratio).
                 self.guides.clear();
-                if !constrain {
+                if !constrain && !ctrl {
                     if hx != 0.5 {
                         let edge = if hx == 0.0 { nx } else { nx + nw };
                         if let Some((pos, from, to)) = self.snap_edge(edge, true, &ids) {
@@ -1201,6 +1487,24 @@ impl Engine {
                     })
                     .collect();
                 for c in scaled {
+                    if let Some(slot) = find_node_mut(&mut self.nodes, c.id) {
+                        *slot = c;
+                    }
+                }
+                recompute_group_bounds(&mut self.nodes);
+            }
+            Drag::Rotate { starts, cx, cy, a0, moved } => {
+                let (cx, cy, a0) = (*cx, *cy, *a0);
+                *moved = true;
+                let starts = starts.clone();
+                let mut deg = ((y - cy).atan2(x - cx) - a0).to_degrees();
+                // Shift snaps the rotation to 15° steps.
+                if shift {
+                    deg = (deg / 15.0).round() * 15.0;
+                }
+                for s in starts {
+                    let mut c = s.clone();
+                    rotate_subtree(&mut c, cx, cy, deg);
                     if let Some(slot) = find_node_mut(&mut self.nodes, c.id) {
                         *slot = c;
                     }
@@ -1338,6 +1642,13 @@ impl Engine {
                 recompute_group_bounds(&mut self.nodes);
                 self.commit_mutation();
             }
+            Drag::Rotate { moved, .. } => {
+                if moved {
+                    self.commit_mutation();
+                } else {
+                    self.pending_undo = None;
+                }
+            }
             Drag::Marquee { .. } => {
                 self.pending_undo = None;
             }
@@ -1356,13 +1667,28 @@ impl Engine {
                 if matches!(self.drag, Drag::Pan { .. }) { "grabbing" } else { "grab" }
             }
             Tool::Text => "text",
-            Tool::Select => match self.handle_at(sx, sy) {
-                Some(0) | Some(2) => "nwse-resize",
-                Some(1) | Some(3) => "nesw-resize",
-                Some(4) | Some(6) => "ns-resize",
-                Some(_) => "ew-resize",
-                None => "default",
-            },
+            Tool::Select => {
+                if self.path_edit.is_some() {
+                    // "rotate" is a sentinel the JS side maps to a custom
+                    // cursor image (CSS has no rotate cursor).
+                    let (x, y) = self.to_world(sx, sy);
+                    match self.path_box_hit(x, y) {
+                        Some((_, true)) => "rotate",
+                        Some((0 | 2, false)) => "nwse-resize",
+                        Some((_, false)) => "nesw-resize",
+                        None => "default",
+                    }
+                } else {
+                    match self.handle_at(sx, sy) {
+                        Some(0) | Some(2) => "nwse-resize",
+                        Some(1) | Some(3) => "nesw-resize",
+                        Some(4) | Some(6) => "ns-resize",
+                        Some(_) => "ew-resize",
+                        None if self.rotate_zone_at(sx, sy) => "rotate",
+                        None => "default",
+                    }
+                }
+            }
             _ => "crosshair",
         }
         .to_string()
@@ -1396,10 +1722,12 @@ impl Engine {
             self.pan_y = vh / 2.0;
             self.zoom = 1.0;
         } else {
-            let min_x = self.nodes.iter().map(|n| n.x).fold(f64::MAX, f64::min);
-            let min_y = self.nodes.iter().map(|n| n.y).fold(f64::MAX, f64::min);
-            let max_x = self.nodes.iter().map(|n| n.x + n.w).fold(f64::MIN, f64::max);
-            let max_y = self.nodes.iter().map(|n| n.y + n.h).fold(f64::MIN, f64::max);
+            let boxes: Vec<(f64, f64, f64, f64)> =
+                self.nodes.iter().map(|n| n.world_aabb()).collect();
+            let min_x = boxes.iter().map(|b| b.0).fold(f64::MAX, f64::min);
+            let min_y = boxes.iter().map(|b| b.1).fold(f64::MAX, f64::min);
+            let max_x = boxes.iter().map(|b| b.2).fold(f64::MIN, f64::max);
+            let max_y = boxes.iter().map(|b| b.3).fold(f64::MIN, f64::max);
             let (bw, bh) = ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
             let margin = 64.0;
             self.zoom = ((vw - margin * 2.0) / bw)
@@ -1495,6 +1823,14 @@ impl Engine {
                     resize_subtree(n, bx, by, bx, by, 1.0, f);
                     n.h = value.max(1.0);
                     sync_path_bounds(n);
+                }
+                // Rotation pivots on the node's own center; the rigid
+                // cascade keeps frame/group children world-true and bakes
+                // into path anchors.
+                "rotation" => {
+                    let (cx, cy) = n.center();
+                    let delta = value - n.rotation;
+                    rotate_subtree(n, cx, cy, delta);
                 }
                 "opacity" => n.opacity = value.clamp(0.0, 1.0),
                 "cornerRadius" => n.corner_radius = value.max(0.0),
@@ -1865,6 +2201,7 @@ impl Engine {
             y: 0.0,
             w: 0.0,
             h: 0.0,
+            rotation: 0.0,
             visible: true,
             locked: false,
             fills: Vec::new(),
@@ -1969,6 +2306,7 @@ impl Engine {
             y: 0.0,
             w: 0.0,
             h: 0.0,
+            rotation: 0.0,
             visible: true,
             locked: false,
             fills: if style.fills.is_empty() && style.kind != NodeKind::Path {
@@ -2073,6 +2411,7 @@ impl Engine {
             y: 0.0,
             w: 0.0,
             h: 0.0,
+            rotation: 0.0,
             visible: true,
             locked: false,
             fills: if style.fills.is_empty() {
@@ -2179,6 +2518,7 @@ impl Engine {
                 y: 0.0,
                 w: 0.0,
                 h: 0.0,
+                rotation: 0.0,
                 visible: style.visible,
                 locked: false,
                 fills: vec![paint],
@@ -2309,6 +2649,7 @@ impl Engine {
             y: by,
             w: bx2 - bx,
             h: by2 - by,
+            rotation: 0.0,
             visible: true,
             locked: false,
             fills: vec![Paint::solid("#ffffff", 1.0)],
@@ -2894,7 +3235,7 @@ impl Engine {
                 if let Some(n) = find_node(&self.nodes, id) {
                     ctx.set_stroke_style_str("#38bdf8");
                     ctx.set_line_width(1.5 / self.zoom);
-                    ctx.stroke_rect(n.x, n.y, n.w, n.h);
+                    stroke_node_outline(ctx, n);
                 }
             }
         }
@@ -2906,7 +3247,7 @@ impl Engine {
                 if let Some(n) = find_node(&self.nodes, id) {
                     ctx.set_stroke_style_str("#0ea5e9");
                     ctx.set_line_width(1.5 / self.zoom);
-                    ctx.stroke_rect(n.x, n.y, n.w, n.h);
+                    stroke_node_outline(ctx, n);
                 }
             }
             if let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) {
@@ -2935,6 +3276,28 @@ impl Engine {
                 ctx.set_line_width(1.0 / self.zoom);
                 trace_path(ctx, &n.points, n.closed);
                 ctx.stroke();
+                // Hovered segment: a brighter stroke plus the midpoint dot
+                // that inserts a new anchor when clicked.
+                if let (PathDrag::None, Some(i)) = (&pe.drag, pe.hover_seg) {
+                    if i < segment_count(&n.points, n.closed) {
+                        let a = &n.points[i];
+                        let b = &n.points[(i + 1) % n.points.len()];
+                        ctx.set_stroke_style_str("#7dd3fc");
+                        ctx.set_line_width(2.0 / self.zoom);
+                        ctx.begin_path();
+                        ctx.move_to(a.x, a.y);
+                        ctx.bezier_curve_to(a.hx_out, a.hy_out, b.hx_in, b.hy_in, b.x, b.y);
+                        ctx.stroke();
+                        let (mx, my) = segment_midpoint(&n.points, i);
+                        ctx.set_fill_style_str("#ffffff");
+                        ctx.set_stroke_style_str("#0ea5e9");
+                        ctx.set_line_width(1.0 / self.zoom);
+                        ctx.begin_path();
+                        let _ = ctx.arc(mx, my, 4.0 / self.zoom, 0.0, TAU);
+                        ctx.fill();
+                        ctx.stroke();
+                    }
+                }
                 for &i in &pe.selected {
                     if let Some(a) = n.points.get(i) {
                         for (hx, hy) in [(a.hx_in, a.hy_in), (a.hx_out, a.hy_out)] {
@@ -2972,6 +3335,19 @@ impl Engine {
                     let (mw, mh) = ((cx - ox).abs(), (cy - oy).abs());
                     ctx.fill_rect(mx, my, mw, mh);
                     ctx.stroke_rect(mx, my, mw, mh);
+                }
+                // Transform box around a multi-anchor selection: corner
+                // handles scale; the ring outside them rotates.
+                if let Some((bx, by, bx2, by2)) = anchors_bbox(n, &pe.selected) {
+                    ctx.set_stroke_style_str("#0ea5e9");
+                    ctx.set_line_width(1.0 / self.zoom);
+                    ctx.stroke_rect(bx, by, bx2 - bx, by2 - by);
+                    let hs = 7.0 / self.zoom;
+                    for (cx, cy) in [(bx, by), (bx2, by), (bx2, by2), (bx, by2)] {
+                        ctx.set_fill_style_str("#ffffff");
+                        ctx.fill_rect(cx - hs / 2.0, cy - hs / 2.0, hs, hs);
+                        ctx.stroke_rect(cx - hs / 2.0, cy - hs / 2.0, hs, hs);
+                    }
                 }
             }
         }
@@ -3046,10 +3422,12 @@ impl Engine {
             if n.kind == NodeKind::Frame && n.visible && self.editing != Some(n.id) {
                 let selected = self.selection.contains(&n.id);
                 ctx.set_fill_style_str(if selected { "#0284c7" } else { "#71717a" });
+                // Above the visual (rotated) box, not the local one.
+                let (nx, ny, _, _) = n.world_aabb();
                 let _ = ctx.fill_text(
                     &n.name,
-                    n.x * self.zoom + self.pan_x,
-                    n.y * self.zoom + self.pan_y - 6.0,
+                    nx * self.zoom + self.pan_x,
+                    ny * self.zoom + self.pan_y - 6.0,
                 );
             }
         }
@@ -3162,14 +3540,34 @@ impl Engine {
         None
     }
 
+    /// Whether a screen-space point sits in the rotate ring just outside
+    /// one of the selection bbox corners (beyond the resize grab).
+    fn rotate_zone_at(&self, sx: f64, sy: f64) -> bool {
+        if self.selection.is_empty() {
+            return false;
+        }
+        let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) else {
+            return false;
+        };
+        let (x0, y0) = (bx * self.zoom + self.pan_x, by * self.zoom + self.pan_y);
+        let (x1, y1) = (bx2 * self.zoom + self.pan_x, by2 * self.zoom + self.pan_y);
+        let outside = sx < x0 || sx > x1 || sy < y0 || sy > y1;
+        outside
+            && [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].iter().any(|&(cx, cy)| {
+                let d = (sx - cx).hypot(sy - cy);
+                d > 6.0 && d <= 22.0
+            })
+    }
+
     fn selection_bbox(&self, ids: &[u32]) -> Option<(f64, f64, f64, f64)> {
         let mut bbox: Option<(f64, f64, f64, f64)> = None;
         for &id in ids {
             if let Some(n) = find_node(&self.nodes, id) {
+                let (nx, ny, nx2, ny2) = n.world_aabb();
                 bbox = Some(match bbox {
-                    None => (n.x, n.y, n.x + n.w, n.y + n.h),
+                    None => (nx, ny, nx2, ny2),
                     Some((bx, by, bx2, by2)) => {
-                        (bx.min(n.x), by.min(n.y), bx2.max(n.x + n.w), by2.max(n.y + n.h))
+                        (bx.min(nx), by.min(ny), bx2.max(nx2), by2.max(ny2))
                     }
                 });
             }
@@ -3186,12 +3584,13 @@ impl Engine {
         let threshold = 6.0 / self.zoom;
         let mut best: Option<(f64, f64, f64, f64)> = None;
         let mut consider = |n: &Node| {
+            let (nx, ny, nx2, ny2) = n.world_aabb();
             let cands = if vertical {
-                [n.x, n.x + n.w / 2.0, n.x + n.w]
+                [nx, (nx + nx2) / 2.0, nx2]
             } else {
-                [n.y, n.y + n.h / 2.0, n.y + n.h]
+                [ny, (ny + ny2) / 2.0, ny2]
             };
-            let (from, to) = if vertical { (n.y, n.y + n.h) } else { (n.x, n.x + n.w) };
+            let (from, to) = if vertical { (ny, ny2) } else { (nx, nx2) };
             for cand in cands {
                 let d = cand - v;
                 if d.abs() < threshold && best.map_or(true, |(bd, ..)| d.abs() < bd.abs()) {
@@ -3230,23 +3629,24 @@ impl Engine {
             if !n.visible || moved_ids.contains(&n.id) {
                 continue;
             }
-            for cand in [n.x, n.x + n.w / 2.0, n.x + n.w] {
+            let (nx, ny, nx2, ny2) = n.world_aabb();
+            for cand in [nx, (nx + nx2) / 2.0, nx2] {
                 for own in [bx, (bx + bx2) / 2.0, bx2] {
                     let d = cand - own;
                     if d.abs() < threshold
                         && best_x.map_or(true, |(bd, ..)| d.abs() < bd.abs())
                     {
-                        best_x = Some((d, cand, n.y, n.y + n.h));
+                        best_x = Some((d, cand, ny, ny2));
                     }
                 }
             }
-            for cand in [n.y, n.y + n.h / 2.0, n.y + n.h] {
+            for cand in [ny, (ny + ny2) / 2.0, ny2] {
                 for own in [by, (by + by2) / 2.0, by2] {
                     let d = cand - own;
                     if d.abs() < threshold
                         && best_y.map_or(true, |(bd, ..)| d.abs() < bd.abs())
                     {
-                        best_y = Some((d, cand, n.x, n.x + n.w));
+                        best_y = Some((d, cand, nx, nx2));
                     }
                 }
             }
@@ -3286,8 +3686,9 @@ impl Engine {
             if n.kind != NodeKind::Frame || !n.visible || n.locked {
                 continue;
             }
-            let lx = n.x * self.zoom + self.pan_x;
-            let ly = n.y * self.zoom + self.pan_y - 18.0;
+            let (nx, ny, _, _) = n.world_aabb();
+            let lx = nx * self.zoom + self.pan_x;
+            let ly = ny * self.zoom + self.pan_y - 18.0;
             let lw = (n.name.chars().count() as f64) * 6.5 + 6.0;
             if sx >= lx && sx <= lx + lw && sy >= ly && sy <= ly + 16.0 {
                 return Some(n.id);
@@ -3320,6 +3721,7 @@ impl Engine {
             y,
             w,
             h,
+            rotation: 0.0,
             visible: true,
             locked: false,
             fills: vec![Paint::solid(fill, 1.0)],
