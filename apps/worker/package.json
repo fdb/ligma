@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "dev:e2e": "rm -rf .wrangler/e2e-state && wrangler d1 execute ligma --local --persist-to .wrangler/e2e-state --file=./schema.sql && wrangler dev --persist-to .wrangler/e2e-state",
+    "dev:e2e": "rm -rf .wrangler/e2e-state && wrangler d1 execute ligma --local --persist-to .wrangler/e2e-state --file=./schema.sql && wrangler dev --persist-to .wrangler/e2e-state --var GOOGLE_CLIENT_ID:e2e-client --var GOOGLE_CLIENT_SECRET:e2e-secret --var GOOGLE_AUTH_URL:http://localhost:8799/auth --var GOOGLE_TOKEN_URL:http://localhost:8799/token",
     "deploy": "npm run build --prefix ../web && wrangler deploy",
     "typecheck": "tsc --noEmit",
     "db:local": "wrangler d1 execute ligma --local --file=./schema.sql",

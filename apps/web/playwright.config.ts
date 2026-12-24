@@ -10,6 +10,11 @@ export default defineConfig({
   },
   webServer: [
     {
+      command: "node e2e/fake-google.mjs",
+      url: "http://localhost:8799/",
+      reuseExistingServer: false,
+    },
+    {
       command: "npm run dev:e2e --prefix ../worker",
       url: "http://127.0.0.1:8787/api/health",
       reuseExistingServer: false,

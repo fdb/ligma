@@ -1,0 +1,46 @@
+# Accounts and cloud files API
+
+What a native app needs to sign in and work on cloud files. The web app uses
+the same routes with a cookie instead of a bearer token. The API treats file
+content as opaque JSON.
+
+## Sign in
+
+1. Listen on `127.0.0.1` on a free port. Make a random `code_verifier`
+   (43+ URL-safe characters) and a random `state`.
+2. Open the system browser at
+   `/api/auth/google/start?native_port=PORT&state=STATE&code_challenge=CHALLENGE`,
+   where `CHALLENGE` is `base64url(sha256(code_verifier))` without padding.
+3. The browser ends at `http://127.0.0.1:PORT/callback?code=…&state=…`, or
+   `?error=cancelled|failed&state=…`. Check `state`.
+4. Within two minutes, `POST /api/auth/token` with
+   `{"code": …, "code_verifier": …}`. The answer is `{token, expires_at, user}`.
+   A code works once.
+
+Send `Authorization: Bearer TOKEN` from then on, and keep the token in the
+system keychain. It lasts 90 days from last use. A 401 saying
+`invalid or expired token` means signing in again.
+`POST /api/auth/logout` ends the session.
+
+The app needs no Google client id of its own.
+
+## Files
+
+| | |
+|---|---|
+| `GET /api/me` | `{accounts, user}` |
+| `GET /api/documents` | Files you own or were invited to |
+| `POST /api/documents` | New file: `{name?}` → `{id, name}`. Private to you |
+| `GET /api/documents/:id/meta` | Name, dates, `current_version`, and your `role`: `view`, `edit` or `owner` |
+| `PATCH /api/documents/:id` | Rename: `{name}` |
+| `GET /api/documents/:id` | Content. The `ETag` header names its version |
+| `PUT /api/documents/:id` | Save. Creates the file if the id is free. Returns the new `ETag` |
+| `GET` / `PUT /api/documents/:id/sharing` | Owner only: `{link_role, members}` / `{link_role: none\|view\|edit}` |
+| `PUT` / `DELETE /api/documents/:id/members/:email` | Owner only: `{role: view\|edit}` / remove |
+
+Send `If-Match: ETAG` with every save, using the ETag you last loaded or
+saved. If someone saved in between, the answer is 412 and nothing is
+overwritten: load the new version and decide what to do. Without `If-Match`
+the last writer wins, which is what the web editor does.
+
+401 means signing in could help. 403 means this account has no access.

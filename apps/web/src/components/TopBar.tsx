@@ -3,6 +3,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { placementSize, uploadImage } from "../lib/images";
 import type { Scene, Tool } from "../types";
+import { createDocument } from "../lib/documents";
+import { AccountMenu } from "./AccountMenu";
 import { Icon } from "./Icon";
 import { MenuBar, type Menu } from "./MenuBar";
 
@@ -21,6 +23,10 @@ export type SaveState = "idle" | "saving" | "saved" | "error";
 interface Props {
   engine: Engine;
   scene: Scene;
+  readOnly: boolean;
+  /** Whether this person may add comments. */
+  canComment: boolean;
+  onShare: () => void;
   docName: string;
   onRename: (name: string) => void;
   saveState: SaveState;
@@ -34,6 +40,9 @@ interface Props {
 export function TopBar({
   engine,
   scene,
+  readOnly,
+  canComment,
+  onShare,
   docName,
   onRename,
   saveState,
@@ -75,9 +84,7 @@ export function TopBar({
         {
           label: "New design file",
           action: async () => {
-            const res = await fetch("/api/documents", { method: "POST" });
-            const { id } = (await res.json()) as { id: string };
-            navigate({ to: "/d/$docId", params: { docId: id } });
+            navigate({ to: "/d/$docId", params: { docId: await createDocument() } });
           },
         },
         { label: "Place image…", action: () => fileInput.current?.click() },
@@ -273,6 +280,7 @@ export function TopBar({
             key={docName}
             data-testid="doc-name"
             defaultValue={docName}
+            readOnly={readOnly}
             placeholder="Untitled"
             onFocus={(e) => e.currentTarget.select()}
             onBlur={(e) => {
@@ -291,39 +299,45 @@ export function TopBar({
             className="-mx-1 w-36 truncate rounded-sm px-1 text-[11px] text-zinc-400 outline-none hover:bg-zinc-100 focus:bg-white focus:text-zinc-700 focus:ring-1 focus:ring-sky-400"
           />
         </div>
-        <div className="ml-2 border-l border-zinc-200 pl-2">
-          <MenuBar menus={menus} />
-        </div>
+        {!readOnly && (
+          <div className="ml-2 border-l border-zinc-200 pl-2">
+            <MenuBar menus={menus} />
+          </div>
+        )}
       </div>
 
       <div className="absolute left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-zinc-200 bg-white p-0.5 shadow-sm">
-        <button
-          title="Comment (C)"
-          data-testid="comment-tool"
-          onClick={onToggleCommentMode}
-          className={`flex size-8 items-center justify-center rounded-md transition-colors ${
-            commentMode
-              ? "bg-sky-500 text-white"
-              : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
-          }`}
-        >
-          <Icon name="comment" />
-        </button>
-        <div className="mx-0.5 h-5 border-l border-zinc-200" />
-        {tools.map((t) => (
+        {canComment && (
           <button
-            key={t.id}
-            title={`${t.label} (${t.key})`}
-            onClick={() => engine.set_tool(t.id)}
+            title="Comment (C)"
+            data-testid="comment-tool"
+            onClick={onToggleCommentMode}
             className={`flex size-8 items-center justify-center rounded-md transition-colors ${
-              scene.tool === t.id
+              commentMode
                 ? "bg-sky-500 text-white"
                 : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
             }`}
           >
-            <Icon name={t.icon} />
+            <Icon name="comment" />
           </button>
-        ))}
+        )}
+        {readOnly && <span className="px-2 text-[12px] text-zinc-500">View only</span>}
+        {!readOnly && <div className="mx-0.5 h-5 border-l border-zinc-200" />}
+        {!readOnly &&
+          tools.map((t) => (
+            <button
+              key={t.id}
+              title={`${t.label} (${t.key})`}
+              onClick={() => engine.set_tool(t.id)}
+              className={`flex size-8 items-center justify-center rounded-md transition-colors ${
+                scene.tool === t.id
+                  ? "bg-sky-500 text-white"
+                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
+              }`}
+            >
+              <Icon name={t.icon} />
+            </button>
+          ))}
       </div>
 
       <div className="flex items-center gap-2">
@@ -357,20 +371,29 @@ export function TopBar({
           </button>
         </div>
         <button
-          onClick={onSave}
-          disabled={saveState === "saving"}
-          className="h-7 rounded-md bg-sky-500 px-3 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-sky-600 disabled:opacity-60"
+          onClick={onShare}
+          className="h-7 rounded-md border border-zinc-200 px-3 text-[12px] font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
         >
-          {saveState === "saving"
-            ? "Saving…"
-            : saveState === "saved"
-              ? "Saved ✓"
-              : saveState === "error"
-                ? "Retry save"
-                : dirty
-                  ? "Save"
-                  : "Saved"}
+          Share
         </button>
+        {!readOnly && (
+          <button
+            onClick={onSave}
+            disabled={saveState === "saving"}
+            className="h-7 rounded-md bg-sky-500 px-3 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-sky-600 disabled:opacity-60"
+          >
+            {saveState === "saving"
+              ? "Saving…"
+              : saveState === "saved"
+                ? "Saved ✓"
+                : saveState === "error"
+                  ? "Retry save"
+                  : dirty
+                    ? "Save"
+                    : "Saved"}
+          </button>
+        )}
+        <AccountMenu />
       </div>
     </header>
   );

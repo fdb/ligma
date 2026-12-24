@@ -16,7 +16,7 @@ apps/worker            Hono on Cloudflare Workers — document API + static asse
 apps/web               React + Vite + TypeScript + Tailwind frontend
 ```
 
-`/` is the file browser (anonymous create, recent files); the editor lives at
+`/` is the file browser (your files, plus the ones this browser opened); the editor lives at
 `/d/:id` (TanStack Router). Creating a file mints an 80-bit random id and a D1
 row. All content reads/writes route through a **Durable Object per document**
 — the single-writer authority that serializes version bumps and hosts the
@@ -61,6 +61,39 @@ wrangler d1 create ligma          # paste database_id into wrangler.toml
 wrangler r2 bucket create ligma-docs
 cd apps/worker && npm run db:remote && npm run deploy
 ```
+
+### Google sign-in
+
+Without the two secrets below there is no sign-in, and the app works by link
+only. To turn accounts on:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/auth/clients)
+   create an OAuth client of type **Web application** with the redirect URI
+   `https://ligma.enigmeta.com/api/auth/google/callback` (and
+   `http://localhost:5173/api/auth/google/callback` for local use). Publish
+   the consent screen, or only listed test users can sign in.
+2. `cd apps/worker && npm run db:remote` adds the account tables. It only
+   creates what is missing.
+3. `npx wrangler secret put GOOGLE_CLIENT_ID`, then the same for
+   `GOOGLE_CLIENT_SECRET`. Locally they go in `apps/worker/.dev.vars`.
+
+Files from before accounts belong to nobody and stay editable by link. To
+give them all to one person as private files, let that person sign in once
+and run this against the database:
+
+```sql
+INSERT INTO document_access (doc_id, owner_id, link_role)
+SELECT d.id, u.id, 'none' FROM documents d JOIN users u ON u.email = 'you@example.com'
+WHERE NOT EXISTS (SELECT 1 FROM document_access a WHERE a.doc_id = d.id);
+```
+
+### Who can open a file
+
+A file made while signed in is private. Its owner can invite people by email
+(view or edit) and set what the bare link allows. A file made while signed out
+is editable by anyone with the link, and moves into the account when that
+browser signs in. Native apps use the same API: see
+[docs/cloud-api.md](docs/cloud-api.md).
 
 ## Editor
 

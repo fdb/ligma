@@ -14,33 +14,30 @@ let wasmReady: Promise<unknown> | undefined;
  * Boots the WASM engine, loads the document, and keeps a React snapshot of
  * the scene in sync. The engine is the source of truth; `scene` is a
  * read-only mirror refreshed whenever the engine's generation counter
- * changes. `notFound` is set when the server has no such document.
+ * changes. `failed` is set when the content could not be loaded: opening an
+ * empty canvas instead would let autosave overwrite the real file.
  */
 export function useEngine(docId: string) {
   const [engine, setEngine] = useState<Engine | null>(null);
   const [scene, setScene] = useState<Scene | null>(null);
-  const [notFound, setNotFound] = useState(false);
+  const [failed, setFailed] = useState(false);
   const generation = useRef(-1);
 
   useEffect(() => {
     let cancelled = false;
     setEngine(null);
     setScene(null);
-    setNotFound(false);
+    setFailed(false);
     generation.current = -1;
     (async () => {
       await (wasmReady ??= init());
       const e = new Engine();
       try {
         const res = await fetch(`/api/documents/${docId}`);
-        if (res.ok) {
-          e.load_json(await res.text());
-        } else if (res.status === 404 || res.status === 400) {
-          if (!cancelled) setNotFound(true);
-          return;
-        }
+        if (!res.ok || !e.load_json(await res.text())) throw new Error(`load: ${res.status}`);
       } catch {
-        // Server unreachable — start with an empty document.
+        if (!cancelled) setFailed(true);
+        return;
       }
       // Ground-truth access for E2E tests and console debugging.
       if (import.meta.env.DEV) (window as unknown as { __engine?: Engine }).__engine = e;
@@ -69,5 +66,5 @@ export function useEngine(docId: string) {
     return () => cancelAnimationFrame(raf);
   }, [engine]);
 
-  return { engine, scene, notFound };
+  return { engine, scene, failed };
 }

@@ -4,26 +4,143 @@ import { CanvasView } from "../components/CanvasView";
 import { ChatPanel } from "../components/ChatPanel";
 import { LayersPanel } from "../components/LayersPanel";
 import { PropertiesPanel } from "../components/PropertiesPanel";
+import { ShareDialog } from "../components/ShareDialog";
+import { SignInButton } from "../components/AccountMenu";
 import { TopBar, type SaveState } from "../components/TopBar";
 import { useEngine } from "../engine/useEngine";
+import type { DocMeta } from "../lib/documents";
+import { forgetFile, rememberFile } from "../lib/recents";
+import { loadSession, useSession } from "../lib/session";
 import { useComments } from "../lib/useComments";
 import { usePresence } from "../lib/usePresence";
 
 const route = getRouteApi("/d/$docId");
 
+type Access =
+  | { state: "loading" | "missing" | "signin" | "denied" | "error" }
+  | { state: "open"; doc: DocMeta };
+
+/** Finds out what this person may do with the file, then opens it. */
 export function Editor() {
   const { docId } = route.useParams();
-  const { engine, scene, notFound } = useEngine(docId);
-  const [saveState, setSaveState] = useState<SaveState>("idle");
-  const [docName, setDocName] = useState("");
-  const canvasWrapRef = useRef<HTMLDivElement>(null);
+  const [access, setAccess] = useState<Access>({ state: "loading" });
+  const session = useSession();
+
+  // Also runs when the owner changes sharing while the file is open. If
+  // that check fails for lack of a connection, the open file stays open.
+  const check = useCallback(async (): Promise<Access> => {
+    try {
+      await loadSession();
+      const res = await fetch(`/api/documents/${docId}/meta`);
+      if (res.ok) {
+        rememberFile(docId);
+        return { state: "open", doc: await res.json() };
+      }
+      if (res.status >= 500) return { state: "error" };
+      forgetFile(docId);
+      if (res.status === 401) return { state: "signin" };
+      return { state: res.status === 403 ? "denied" : "missing" };
+    } catch {
+      return { state: "error" };
+    }
+  }, [docId]);
 
   useEffect(() => {
-    fetch(`/api/documents/${docId}/meta`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((meta) => meta && setDocName(meta.name))
-      .catch(() => {});
-  }, [docId]);
+    let cancelled = false;
+    setAccess({ state: "loading" });
+    check().then((a) => !cancelled && setAccess(a));
+    return () => {
+      cancelled = true;
+    };
+  }, [check]);
+
+  const recheck = useCallback(async () => {
+    const next = await check();
+    setAccess((prev) => (next.state === "error" && prev.state === "open" ? prev : next));
+  }, [check]);
+
+  if (access.state === "loading") return <Loading />;
+  if (access.state === "open") {
+    return <Workspace key={docId} docId={docId} doc={access.doc} onAccessChanged={recheck} />;
+  }
+  return (
+    <Message>
+      {access.state === "missing" && (
+        <p>
+          No document at <span className="font-mono text-[12px]">{docId}</span>.
+        </p>
+      )}
+      {access.state === "signin" && (
+        <>
+          <p>This file is private. Sign in to open it.</p>
+          <SignInButton />
+        </>
+      )}
+      {access.state === "denied" && (
+        <p>
+          {session?.user?.email ?? "Your account"} doesn't have access to this file. Ask its owner
+          to share it with you.
+        </p>
+      )}
+      {access.state === "error" && <LoadError />}
+    </Message>
+  );
+}
+
+function Message({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex h-full flex-col items-center justify-center gap-3 bg-zinc-50 font-sans text-[13px] text-zinc-500">
+      {children}
+      <Link to="/" className="font-semibold text-sky-600 hover:text-sky-700">
+        Back to your files
+      </Link>
+    </div>
+  );
+}
+
+function LoadError() {
+  return (
+    <>
+      <p>This file couldn't be loaded. Nothing in it was changed.</p>
+      <button
+        onClick={() => location.reload()}
+        className="font-semibold text-sky-600 hover:text-sky-700"
+      >
+        Try again
+      </button>
+    </>
+  );
+}
+
+function Loading() {
+  return (
+    <div className="flex h-full items-center justify-center bg-zinc-50 font-sans text-zinc-400">
+      <div className="flex items-center gap-3">
+        <div className="size-2 animate-pulse rounded-full bg-sky-500" />
+        Loading Ligma…
+      </div>
+    </div>
+  );
+}
+
+interface WorkspaceProps {
+  docId: string;
+  doc: DocMeta;
+  onAccessChanged: () => void;
+}
+
+function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
+  const session = useSession();
+  const readOnly = doc.role === "view";
+  const canComment = !readOnly || Boolean(session?.user);
+  const { engine, scene, failed } = useEngine(docId);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [docName, setDocName] = useState(doc.name);
+  const [sharing, setSharing] = useState(false);
+  const closeSharing = useCallback(() => setSharing(false), []);
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => setDocName(doc.name), [doc.name]);
 
   useEffect(() => {
     document.title = docName ? `${docName} – Ligma` : "Ligma";
@@ -67,12 +184,16 @@ export function Editor() {
     docId,
     onRemoteVersion,
     refetch,
+    onAccessChanged,
   );
-  const toggleCommentMode = useCallback(() => setCommentMode((m) => !m), []);
+  const toggleCommentMode = useCallback(
+    () => setCommentMode((m) => canComment && !m),
+    [canComment],
+  );
   const exitCommentMode = useCallback(() => setCommentMode(false), []);
 
   const onSave = useCallback(async () => {
-    if (!engine) return;
+    if (!engine || readOnly) return;
     const gen = engine.doc_generation();
     // Nothing changed since the last save — don't write another version.
     if (savedGen.current !== null && gen === savedGen.current) {
@@ -82,21 +203,18 @@ export function Editor() {
     }
     setSaveState("saving");
     try {
-      const res = await fetch(
-        `/api/documents/${docId}?session=${sessionId.current ?? ""}`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: engine.to_json(),
-        },
-      );
+      const res = await fetch(`/api/documents/${docId}?session=${sessionId.current ?? ""}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: engine.to_json(),
+      });
       if (res.ok) savedGen.current = gen;
       setSaveState(res.ok ? "saved" : "error");
     } catch {
       setSaveState("error");
     }
     setTimeout(() => setSaveState("idle"), 1500);
-  }, [engine, docId, sessionId]);
+  }, [engine, docId, sessionId, readOnly]);
 
   // Autosave: any document mutation (doc_generation, which ignores
   // hover/selection/camera) schedules a debounced save.
@@ -115,7 +233,7 @@ export function Editor() {
   // Flush unsaved changes when leaving — closing the tab or navigating
   // back to the file browser (SPA unmount).
   useEffect(() => {
-    if (!engine) return;
+    if (!engine || readOnly) return;
     const flush = () => {
       if (savedGen.current !== null && engine.doc_generation() !== savedGen.current) {
         savedGen.current = engine.doc_generation();
@@ -132,40 +250,28 @@ export function Editor() {
       window.removeEventListener("pagehide", flush);
       flush();
     };
-  }, [engine, docId]);
+  }, [engine, docId, readOnly]);
 
   const dirty =
     scene !== null && savedGen.current !== null && scene.docGeneration !== savedGen.current;
 
-  if (notFound) {
+  if (failed) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-3 bg-zinc-50 font-sans text-zinc-500">
-        <p>
-          No document at <span className="font-mono text-[12px]">{docId}</span>.
-        </p>
-        <Link to="/" className="font-semibold text-sky-600 hover:text-sky-700">
-          Back to your files
-        </Link>
-      </div>
+      <Message>
+        <LoadError />
+      </Message>
     );
   }
-
-  if (!engine || !scene) {
-    return (
-      <div className="flex h-full items-center justify-center bg-zinc-50 font-sans text-zinc-400">
-        <div className="flex items-center gap-3">
-          <div className="size-2 animate-pulse rounded-full bg-sky-500" />
-          Loading Ligma…
-        </div>
-      </div>
-    );
-  }
+  if (!engine || !scene) return <Loading />;
 
   return (
     <div className="relative flex h-full flex-col bg-white font-sans text-[13px] text-zinc-800">
       <TopBar
         engine={engine}
         scene={scene}
+        readOnly={readOnly}
+        canComment={canComment}
+        onShare={() => setSharing(true)}
         commentMode={commentMode}
         onToggleCommentMode={toggleCommentMode}
         docName={docName}
@@ -179,10 +285,11 @@ export function Editor() {
         })}
       />
       <div className="flex min-h-0 flex-1">
-        <LayersPanel engine={engine} scene={scene} />
+        {!readOnly && <LayersPanel engine={engine} scene={scene} />}
         <CanvasView
           engine={engine}
           scene={scene}
+          readOnly={readOnly}
           onSave={onSave}
           wrapRef={canvasWrapRef}
           peers={peers}
@@ -192,11 +299,12 @@ export function Editor() {
           onToggleCommentMode={toggleCommentMode}
           onExitCommentMode={exitCommentMode}
           onAddComment={addComment}
-          onResolveComment={resolveComment}
+          onResolveComment={readOnly ? undefined : resolveComment}
         />
-        <PropertiesPanel engine={engine} scene={scene} />
+        {!readOnly && <PropertiesPanel engine={engine} scene={scene} />}
       </div>
       <ChatPanel chat={chat} onSend={sendChat} />
+      {sharing && <ShareDialog doc={{ ...doc, name: docName }} onClose={closeSharing} />}
     </div>
   );
 }
