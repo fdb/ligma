@@ -14,6 +14,12 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   content reads/writes go through one Durable Object per document (the
   future multiplayer authority); routes are `/` (file browser) and
   `/d/:id` (editor, TanStack Router).
+- Every `/api/documents/:id…` route goes through `requireDocument` (role check
+  in `apps/worker/src/access.ts`). A document without a `document_access` row
+  predates accounts and is editable by link. `docs/cloud-api.md` is the
+  contract for native apps: keep it current.
+- `schema.sql` is re-run on the live database, so only add to it with
+  `CREATE … IF NOT EXISTS`.
 - After changing `ligma-core`, rebuild WASM: `cd apps/web && npm run wasm`.
 - Documents are versioned (`version` field); changing the format means
   bumping DOC_VERSION and adding a migration in `load_json` (see `mod v1`).

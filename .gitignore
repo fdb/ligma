@@ -7,3 +7,4 @@ apps/web/src/engine/pkg/
 test-results/
 playwright-report/
 *.tsbuildinfo
+.dev.vars
