@@ -26,12 +26,18 @@ pub struct Typing {
 
 impl State {
     pub fn start_typing(&mut self, id: u32, tx: &mut Tx) {
+        self.open_text(id);
+        if self.typing.is_some() {
+            tx.focus(KEY, false);
+        }
+    }
+
+    pub fn open_text(&mut self, id: u32) {
         let Some(n) = self.engine.node(id).filter(|n| n.kind == NodeKind::Text && !n.locked) else { return };
         let mut edit = TextEdit::new(n.text.clone());
         edit.set_selection(0, edit.text.len());
         self.engine.select(id, false);
         self.typing = Some(Typing { id, edit, changed: false, grab: 0, column: None });
-        tx.focus(KEY, false);
     }
 
     /// Ends the session as one undo step. A text left empty is removed, as

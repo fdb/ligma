@@ -5,16 +5,18 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use ligma_render::typeset::{BundledFonts, FaceId, FontSource, Typesetter, map_el};
 use ligma_render::{
     Affine, Baseline, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, StrokeCap,
     StrokeJoin, StrokeStyle, TextMeasure, TextRun, gradient_axis,
 };
+use rune_text_raster::outline::compile_diagram_path;
 use rune::{BlendMode, Color, El, Shape, SurfaceFit, canvas, el};
 use rune::shape::{
-    Area, DiagramPathSpec, FillRule as RuneRule, Gradient, LineCap, LineJoin, Path, PathBudget, PathCommand,
-    StrokeStyle as RuneStroke,
+    Area, DiagramPathSpec, DiagramPathTransform, FillRule as RuneRule, Gradient, LineCap, LineJoin, Path, PathBudget,
+    PathCommand, StrokeStyle as RuneStroke,
 };
 
 use crate::images::Images;
@@ -23,8 +25,24 @@ use crate::images::Images;
 /// glyph is prepared once for every zoom level.
 const GLYPH_UNITS: f64 = 100.0;
 
-/// Curves cost the same however large the glyph is on screen, so allow any size.
-const GLYPH_BUDGET: PathBudget = PathBudget { max_projected_area_px: f32::MAX, ..PathBudget::DEFAULT };
+/// Room for the most intricate letters, at any size on screen.
+const GLYPH_BUDGET: PathBudget = PathBudget {
+    max_curves_per_band: 256,
+    max_total_curves: 1024,
+    max_projected_area_px: f32::MAX,
+    max_record_texels: 32_768,
+    ..PathBudget::DEFAULT
+};
+
+/// How a letter reaches the screen.
+#[derive(Clone)]
+enum Letter {
+    /// From its curves, in the shader.
+    Curves(DiagramPathSpec),
+    /// As triangles, for the few the shader can't take.
+    Area(Rc<[PathEl]>),
+    Blank,
+}
 
 /// Triangulated fills kept per generation; two generations are alive at once.
 const AREA_CACHE: usize = 8192;
@@ -33,7 +51,7 @@ const AREA_CACHE: usize = 8192;
 pub struct DrawCache {
     pub type_: Typesetter,
     pub images: Images,
-    glyphs: HashMap<(FaceId, u32), DiagramPathSpec>,
+    glyphs: HashMap<(FaceId, u32), Letter>,
     areas: HashMap<AreaKey, Area>,
     older_areas: HashMap<AreaKey, Area>,
 }
@@ -51,27 +69,14 @@ impl DrawCache {
         }
     }
 
-    fn glyph(&mut self, face: FaceId, id: u32) -> DiagramPathSpec {
-        if let Some(spec) = self.glyphs.get(&(face, id)) {
-            return spec.clone();
+    fn glyph(&mut self, face: FaceId, id: u32) -> Letter {
+        if let Some(letter) = self.glyphs.get(&(face, id)) {
+            return letter.clone();
         }
-        let at = |x: f64, y: f64| (x * GLYPH_UNITS, y * GLYPH_UNITS);
-        let p = |x: f64, y: f64| [x as f32, y as f32];
-        let commands = self
-            .type_
-            .outline(face, id)
-            .iter()
-            .map(|e| match map_el(*e, at) {
-                PathEl::Move(x, y) => PathCommand::MoveTo(p(x, y)),
-                PathEl::Line(x, y) => PathCommand::LineTo(p(x, y)),
-                PathEl::Quad(cx, cy, x, y) => PathCommand::QuadTo(p(cx, cy), p(x, y)),
-                PathEl::Cubic(ax, ay, bx, by, x, y) => PathCommand::CubicTo(p(ax, ay), p(bx, by), p(x, y)),
-                PathEl::Close => PathCommand::Close,
-            })
-            .collect();
-        let spec = DiagramPathSpec::new(commands);
-        self.glyphs.insert((face, id), spec.clone());
-        spec
+        let outline = self.type_.outline(face, id);
+        let letter = if outline.is_empty() { Letter::Blank } else { letter(outline) };
+        self.glyphs.insert((face, id), letter.clone());
+        letter
     }
 
     /// The triangles of a path under `m`. They are built once per path and
@@ -109,6 +114,65 @@ impl DrawCache {
         let (x, y) = m.apply(ox, oy);
         area.transformed([m.a / k, m.b / k, m.c / k, m.d / k, x, y].map(|v| v as f32))
     }
+}
+
+/// Prepares an outline in ems for drawing.
+fn letter(outline: Rc<[PathEl]>) -> Letter {
+    let fits = |spec: &DiagramPathSpec| {
+        compile_diagram_path(spec, DiagramPathTransform::from_scale_and_turn([1.0, 1.0], false), &GLYPH_BUDGET).is_ok()
+    };
+    let spec = DiagramPathSpec::new(commands(&outline));
+    if fits(&spec) {
+        return Letter::Curves(spec);
+    }
+    // Variable fonts build letters from overlapping parts, which the shader
+    // refuses. Joined into one shape they pass.
+    let joined = join_parts(&outline).map(|path| DiagramPathSpec::new(commands(&path)));
+    joined.filter(fits).map_or(Letter::Area(outline), Letter::Curves)
+}
+
+fn commands(outline: &[PathEl]) -> Vec<PathCommand> {
+    let at = |x: f64, y: f64| (x * GLYPH_UNITS, y * GLYPH_UNITS);
+    let p = |x: f64, y: f64| [x as f32, y as f32];
+    outline
+        .iter()
+        .map(|e| match map_el(*e, at) {
+            PathEl::Move(x, y) => PathCommand::MoveTo(p(x, y)),
+            PathEl::Line(x, y) => PathCommand::LineTo(p(x, y)),
+            PathEl::Quad(cx, cy, x, y) => PathCommand::QuadTo(p(cx, cy), p(x, y)),
+            PathEl::Cubic(ax, ay, bx, by, x, y) => PathCommand::CubicTo(p(ax, ay), p(bx, by), p(x, y)),
+            PathEl::Close => PathCommand::Close,
+        })
+        .collect()
+}
+
+/// The outer edge of everything a path covers, with its curves kept.
+fn join_parts(outline: &[PathEl]) -> Option<Vec<PathEl>> {
+    let path: kurbo::BezPath = outline
+        .iter()
+        .map(|e| match *e {
+            PathEl::Move(x, y) => kurbo::PathEl::MoveTo((x, y).into()),
+            PathEl::Line(x, y) => kurbo::PathEl::LineTo((x, y).into()),
+            PathEl::Quad(cx, cy, x, y) => kurbo::PathEl::QuadTo((cx, cy).into(), (x, y).into()),
+            PathEl::Cubic(ax, ay, bx, by, x, y) => {
+                kurbo::PathEl::CurveTo((ax, ay).into(), (bx, by).into(), (x, y).into())
+            }
+            PathEl::Close => kurbo::PathEl::ClosePath,
+        })
+        .collect();
+    let joined = linesweeper::topology::Topology::from_path(&path, 1e-6).ok()?.contours(|winding| *winding != 0);
+    let elements = joined.contours().flat_map(|c| c.path.elements());
+    Some(
+        elements
+            .map(|e| match *e {
+                kurbo::PathEl::MoveTo(p) => PathEl::Move(p.x, p.y),
+                kurbo::PathEl::LineTo(p) => PathEl::Line(p.x, p.y),
+                kurbo::PathEl::QuadTo(c, p) => PathEl::Quad(c.x, c.y, p.x, p.y),
+                kurbo::PathEl::CurveTo(a, b, p) => PathEl::Cubic(a.x, a.y, b.x, b.y, p.x, p.y),
+                kurbo::PathEl::ClosePath => PathEl::Close,
+            })
+            .collect(),
+    )
 }
 
 fn hash_el(e: &PathEl, h: &mut DefaultHasher) {
@@ -487,9 +551,19 @@ impl Painter for RunePainter<'_> {
         let ink = color(css, alpha);
         let mut shape = self.layer().glyphs.take().map(|(_, s)| s).unwrap_or_default();
         for g in &shaped.glyphs {
-            let spec = self.cache.glyph(g.face, g.id);
-            let at = [(x / em + g.x) * GLYPH_UNITS, (y / em + g.y) * GLYPH_UNITS].map(|v| v as f32);
-            shape = shape.fill_diagram_path_at(spec, at, ink, GLYPH_BUDGET);
+            let at = [(x / em + g.x) * GLYPH_UNITS, (y / em + g.y) * GLYPH_UNITS];
+            match self.cache.glyph(g.face, g.id) {
+                Letter::Curves(spec) => {
+                    shape = shape.fill_diagram_path_at(spec, at.map(|v| v as f32), ink, GLYPH_BUDGET);
+                }
+                Letter::Area(outline) => {
+                    let to = Affine { a: GLYPH_UNITS, d: GLYPH_UNITS, e: at[0], f: at[1], ..Affine::IDENTITY };
+                    // One set of triangles for all sizes, fine enough for large ones.
+                    let area = self.cache.area(&outline, FillRule::NonZero, to);
+                    shape = shape.fill_area(&area, ink);
+                }
+                Letter::Blank => {}
+            }
         }
         self.layer().glyphs = Some((scale, shape));
     }
@@ -539,5 +613,31 @@ pub struct Measure<'a>(pub &'a mut Typesetter);
 impl TextMeasure for Measure<'_> {
     fn text_width(&mut self, text: &str, font: &Font) -> f64 {
         self.0.width(text, font)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ligma_render::typeset::DEFAULT_FAMILY;
+
+    /// Text has to reach the curve shader. The fallback cuts every glyph into
+    /// triangles again on every frame.
+    #[test]
+    fn letters_are_drawn_from_their_curves() {
+        let mut cache = DrawCache::new(Box::new(BundledFonts));
+        let mut bad: Vec<char> = Vec::new();
+        for bold in [false, true] {
+            let font = Font { size: 16.0, bold, italic: false, family: DEFAULT_FAMILY };
+            let text: String = ('!'..='~').chain("éßŁ€&@§ﬁ".chars()).collect();
+            let run = cache.type_.shape(&text, &font);
+            for g in &run.glyphs {
+                let letter = cache.glyph(g.face, g.id);
+                if matches!(letter, Letter::Area(_)) {
+                    bad.push(text[g.cluster..].chars().next().unwrap());
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 }

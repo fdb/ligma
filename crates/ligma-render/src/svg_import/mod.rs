@@ -36,8 +36,8 @@ const MAX_NODES: usize = 100_000;
 /// Coordinates beyond this are garbage, and could overflow to infinity
 /// once edited, which a saved document can't hold.
 const MAX_COORD: f64 = 1e9;
-/// Layers inside layers in the result. Saved documents can't be opened past
-/// about 60, and the artwork may land inside other frames.
+/// Layers inside layers in the result: more than any real artwork has, and
+/// well within what a document can hold wherever it lands.
 const MAX_NESTING: usize = 40;
 
 pub struct SvgImport {

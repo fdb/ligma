@@ -168,11 +168,17 @@ pub fn draw_node(
 /// Whether any of a node's ink can fall inside the visible region.
 fn on_screen(n: &Node, v: Bounds) -> bool {
     // Groups and booleans draw children that carry their own strokes, so
-    // each child decides for itself. Text can overflow its box.
-    if matches!(n.kind, NodeKind::Group | NodeKind::Text) {
+    // each child decides for itself.
+    if n.kind == NodeKind::Group {
         return true;
     }
-    let pad = n.stroke_weight.max(0.0) * n.miter_limit.clamp(2.0, 12.0) / 2.0 + 8.0; // miter joins reach past the edge
+    let mut pad = n.stroke_weight.max(0.0) * n.miter_limit.clamp(2.0, 12.0) / 2.0 + 8.0; // miter joins reach past the edge
+    if n.kind == NodeKind::Text {
+        // Text can overflow its box, at most by all of it on one line or
+        // with every character on a line of its own.
+        let size = n.spans.iter().map(|s| s.size).fold(n.font_size, f64::max);
+        pad += n.text.chars().count() as f64 * size * 2.0;
+    }
     n.intersects(v.x - pad, v.y - pad, v.w + pad * 2.0, v.h + pad * 2.0)
 }
 

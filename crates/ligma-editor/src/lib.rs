@@ -252,9 +252,35 @@ mod v1 {
     }
 }
 
+/// Parses JSON nested deeper than serde_json allows by default, which layers
+/// grouped some 60 times over already are. The limit here is far past any
+/// real document, and stops input that would exhaust the stack.
+fn parse_deep(json: &str) -> Option<serde_json::Value> {
+    const MAX_DEPTH: usize = 400;
+    let (mut depth, mut in_text, mut escaped) = (0_usize, false, false);
+    for b in json.bytes() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if in_text => escaped = true,
+            b'"' => in_text = !in_text,
+            b'[' | b'{' if !in_text => depth += 1,
+            b']' | b'}' if !in_text => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > MAX_DEPTH {
+            return None;
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(json);
+    de.disable_recursion_limit();
+    let value = serde::Deserialize::deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(value)
+}
+
 /// Reads a document, migrating older formats forward as needed.
 fn read_document(json: &str) -> Option<Document> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let value = parse_deep(json)?;
     let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
     if version >= 2 {
         serde_json::from_value(value).ok()

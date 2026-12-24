@@ -11,6 +11,9 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   (tools, selection, undo, persistence) and `ligma-web` (wasm-bindgen
   wrapper). The first two contain no platform code: drawing goes through the
   `Painter` trait, which each platform implements.
+- `apps/desktop` is the native app on Rune, in its own cargo workspace so the
+  web build never fetches Rune. Every menu item, shortcut and button goes
+  through `run` in `src/app.rs`. Rune is pre-release: it is pinned to a rev.
 - The engine owns all document state, tools, camera, hit-testing, undo, and
   rendering. React forwards input events and reads scene snapshots (generation
   counter); it never mutates document data itself.
@@ -34,4 +37,6 @@ Only hand off code that has been tested. "It compiles" is not tested.
 - Core unit tests: `cargo test`.
 - Engine smoke tests (fast, headless): `cd apps/web && node smoke.mjs`
   (requires `wrangler dev` running in `apps/worker`).
+- Desktop app: `cd apps/desktop && cargo test`. For anything visible, also look
+  at a picture: `cargo run -- --snap out.png --scene demo`.
 - Worker typecheck: `cd apps/worker && npm run typecheck`.
