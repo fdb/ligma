@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
+mod clipboard;
 mod file;
 mod fonts;
 mod icons;
@@ -23,10 +24,10 @@ use std::time::Duration;
 
 use ligma_render::typeset::DEFAULT_FAMILY;
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, MenuItem, QuitResponse, Titlebar, Tx, col, el, icon,
+    App, AppHandle, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, MenuItem, PopupItem, PopupMenu, QuitResponse, Titlebar, Tx, col, el, icon,
     row, text,
 };
-use rune_kit::{Kit, PaletteSeed};
+use rune_kit::{Kit, Menu, PaletteSeed};
 
 use app::{COMMANDS, Cmd, GROUP_STARTS, Needs, Next, State, available, run};
 use fonts::SystemFonts;
@@ -73,6 +74,15 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(picker) = inspector::picker(s, &kit, cx) {
         root = root.child(picker);
     }
+    if let Some(open) = &s.popup {
+        let mut layer = Vec::new();
+        let _ = Menu::from_popup_menu("popup", open, |s: &mut State, picked, tx: &mut Tx| {
+            s.popup = None;
+            tx.resolve_popup_menu(picked);
+        })
+        .build(&kit, &mut layer);
+        root = root.children(layer);
+    }
     if let Some(prompt) = &s.prompt {
         root = root.child(unsaved(s, &prompt.0));
     }
@@ -100,9 +110,17 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
     }
     let name = row()
         .key("title")
+        .h(28.0)
+        .px(8.0)
         .gap(6.0)
         .center_y()
-        .child(text(s.title()).font(BODY).color(ui::zinc_800()).max_w(200.0).truncate());
+        .radius(6.0)
+        .hover_fill(ui::zinc_100())
+        .label("Document")
+        .keyboard_focus_only()
+        .on_press(document_menu)
+        .child(text(s.title()).font(BODY).color(ui::zinc_800()).max_w(180.0).truncate())
+        .child(icon(&icons::CHEVRON_DOWN, 10.0).color(ui::zinc_400()));
     let name = if s.dirty() { name.child(text("Edited").font(ui::SMALL).color(ui::zinc_500())) } else { name };
     let zoom = |key: &str, i, help: &str, cmd| {
         ui::icon_button(key, i, help, false, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
@@ -142,6 +160,37 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
                 .child(zoom("zoom-in", &icons::PLUS, "Zoom in", Cmd::ZoomIn))
                 .child(zoom("fit", &icons::FIT, "Zoom to fit", Cmd::ZoomFit)),
         )
+}
+
+/// The menu under the document's name: file commands and recent documents.
+fn document_menu(s: &mut State, tx: &mut Tx) {
+    s.settle();
+    let recent: Vec<PathBuf> = s.data.as_deref().map(file::recent).unwrap_or_default();
+    let recent: Vec<PathBuf> = recent.into_iter().filter(|p| s.path.as_ref() != Some(p)).collect();
+    let cmds = [Cmd::New, Cmd::Open, Cmd::Save, Cmd::SaveAs, Cmd::PlaceImage, Cmd::Export];
+    let mut menu = PopupMenu::new();
+    for cmd in cmds {
+        if cmd == Cmd::Save {
+            if !recent.is_empty() {
+                menu = menu.separator();
+            }
+            for (i, path) in recent.iter().enumerate() {
+                menu = menu.item(PopupItem::new(format!("recent-{i}"), file::name(path)));
+            }
+        }
+        if matches!(cmd, Cmd::Save | Cmd::PlaceImage) {
+            menu = menu.separator();
+        }
+        menu = menu.item(app::menu_item(s, cmd));
+    }
+    tx.popup_menu(menu, "title", move |s: &mut State, picked, tx| {
+        let Some(picked) = picked else { return };
+        if let Some(i) = picked.strip_prefix("recent-").and_then(|i| i.parse::<usize>().ok()) {
+            app::leave(s, Next::Open(Some(recent[i].clone())), tx);
+        } else if let Some(&cmd) = cmds.iter().find(|&&c| app::command(c).title == picked) {
+            run(s, cmd, tx);
+        }
+    });
 }
 
 fn notice(message: &str, window: f32) -> El {
@@ -404,7 +453,8 @@ fn open_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
 
 fn setup(s: &mut State, _: rune::Waker) {
     let named = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e == "ligma"));
-    if let Some(dir) = file::data_dir().map(|d| d.join("Backups")) {
+    s.data = file::data_dir();
+    if let Some(dir) = s.data.as_ref().map(|d| d.join("Backups")) {
         if let Some(lost) = file::orphan(&dir) {
             let recovered = s.recover(lost);
             app::report(s, recovered);
@@ -447,7 +497,8 @@ fn build() -> App<State> {
         .on_focus(on_focus)
         .on_close_request(on_close)
         .on_quit_request(on_quit)
-        .on_open_files(open_files);
+        .on_open_files(open_files)
+        .on_popup_menu(|s, request, _| s.popup = Some(request));
     menus(app)
 }
 

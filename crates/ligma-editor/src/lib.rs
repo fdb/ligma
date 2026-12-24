@@ -252,6 +252,17 @@ mod v1 {
     }
 }
 
+/// Reads a document, migrating older formats forward as needed.
+fn read_document(json: &str) -> Option<Document> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+    if version >= 2 {
+        serde_json::from_value(value).ok()
+    } else {
+        serde_json::from_value(value).ok().map(migrate_v1)
+    }
+}
+
 fn migrate_v1(doc: v1::Document) -> Document {
     let nodes = doc
         .nodes
@@ -424,22 +435,7 @@ impl Engine {
 
     /// Loads a document, migrating older formats forward as needed.
     pub fn load_json(&mut self, json: &str) -> bool {
-        let value: serde_json::Value = match serde_json::from_str(json) {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
-        let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
-        let doc = if version >= 2 {
-            match serde_json::from_value::<Document>(value) {
-                Ok(d) => d,
-                Err(_) => return false,
-            }
-        } else {
-            match serde_json::from_value::<v1::Document>(value) {
-                Ok(d) => migrate_v1(d),
-                Err(_) => return false,
-            }
-        };
+        let Some(doc) = read_document(json) else { return false };
         self.nodes = doc.nodes;
         self.next_id = doc.next_id;
         recompute_group_bounds(&mut self.nodes);
@@ -2645,13 +2641,14 @@ impl Engine {
         self.snapshot_now();
         for id in self.selection.clone() {
             if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                let (x, y, x2, y2) = n.world_aabb();
                 let (dx, dy) = match mode {
-                    "left" => (bx - n.x, 0.0),
-                    "hcenter" => ((bx + bx2) / 2.0 - (n.x + n.w / 2.0), 0.0),
-                    "right" => (bx2 - (n.x + n.w), 0.0),
-                    "top" => (0.0, by - n.y),
-                    "vcenter" => (0.0, (by + by2) / 2.0 - (n.y + n.h / 2.0)),
-                    "bottom" => (0.0, by2 - (n.y + n.h)),
+                    "left" => (bx - x, 0.0),
+                    "hcenter" => ((bx + bx2 - x - x2) / 2.0, 0.0),
+                    "right" => (bx2 - x2, 0.0),
+                    "top" => (0.0, by - y),
+                    "vcenter" => (0.0, (by + by2 - y - y2) / 2.0),
+                    "bottom" => (0.0, by2 - y2),
                     _ => (0.0, 0.0),
                 };
                 shift_subtree(n, dx, dy);
@@ -2672,7 +2669,8 @@ impl Engine {
             .iter()
             .filter_map(|&id| {
                 find_node(&self.nodes, id).map(|n| {
-                    if horizontal { (id, n.x, n.w) } else { (id, n.y, n.h) }
+                    let (x, y, x2, y2) = n.world_aabb();
+                    if horizontal { (id, x, x2 - x) } else { (id, y, y2 - y) }
                 })
             })
             .collect();
@@ -2845,6 +2843,19 @@ impl Engine {
         id
     }
 
+    /// Adds a text with its box at (x, y).
+    pub fn add_text(&mut self, text: &str, x: f64, y: f64, w: f64, h: f64) -> u32 {
+        self.snapshot_now();
+        let id = self.add_node(NodeKind::Text, x, y, w.max(1.0), h.max(1.0));
+        if let Some(n) = find_node_mut(&mut self.nodes, id) {
+            n.text = text.to_string();
+            round_subtree(n);
+        }
+        self.selection = vec![id];
+        self.touch();
+        id
+    }
+
     /// Moves a node to a new parent (0 = the root list), inserted before
     /// the sibling `before` in that parent's child list (0 = append, i.e.
     /// topmost). Children keep absolute coordinates, so nothing shifts.
@@ -2988,6 +2999,23 @@ impl Engine {
         }
         self.selection = new_ids;
         self.touch();
+    }
+
+    /// The copied nodes as a document, for other windows and programs.
+    pub fn clipboard_json(&self) -> String {
+        serde_json::to_string(&Document {
+            version: DOC_VERSION,
+            nodes: self.clipboard.clone(),
+            next_id: self.next_id,
+        })
+        .unwrap_or_else(|_| EMPTY_DOC.to_string())
+    }
+
+    /// Takes nodes copied elsewhere, to be pasted with `paste_clipboard`.
+    pub fn set_clipboard_json(&mut self, json: &str) -> bool {
+        let Some(doc) = read_document(json).filter(|d| !d.nodes.is_empty()) else { return false };
+        self.clipboard = doc.nodes;
+        true
     }
 
     pub fn clipboard_len(&self) -> usize {

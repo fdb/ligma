@@ -10,9 +10,15 @@ const SHIFT: Mods = Mods { shift: true, ..Mods::NONE };
 
 struct Rig(Runtime<State>);
 
+thread_local! {
+    /// Shared by the windows of one test, like the system's.
+    static CLIPBOARD: rune::clipboard::MemoryClipboard = rune::clipboard::memory();
+}
+
 impl Rig {
     fn new() -> Rig {
         let mut rt = build().headless_runtime((1280.0, 820.0), Env::default());
+        CLIPBOARD.with(|c| rt.use_clipboard(c));
         rt.frame(0.0);
         rt.frame(0.1);
         let mut rig = Rig(rt);
@@ -345,6 +351,46 @@ fn copy_paste_and_delete_work_from_the_keyboard() {
     assert_eq!(r.s().engine.nodes().len(), 1);
 }
 
+#[test]
+fn layers_pictures_and_text_paste_from_the_clipboard() {
+    let mut a = Rig::new();
+    a.rect((100.0, 100.0), (200.0, 200.0));
+    a.cmd('c');
+    let mut b = Rig::new();
+    b.cmd('v');
+    b.cmd('v');
+    let at: Vec<f64> = b.s().engine.nodes().iter().map(|n| n.x).collect();
+    assert_eq!(at, [116.0, 132.0], "in another window, each a step further");
+
+    let red = rune::clipboard::ClipboardImage::from_rgba(2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
+    CLIPBOARD.with(|c| c.set_content(rune::ClipboardContent::new("").with_image(red)));
+    b.cmd('v');
+    b.settle();
+    assert!(b.only().kind == ligma_render::NodeKind::Image);
+    CLIPBOARD.with(|c| c.set_text("two\nlines"));
+    b.cmd('v');
+    b.settle();
+    assert_eq!((b.only().text.as_str(), b.only().h), ("two\nlines", 48.0));
+}
+
+#[test]
+fn recent_documents_open_from_the_title() {
+    let d = temp("recent");
+    for name in ["one", "two"] {
+        let mut r = Rig::new();
+        r.s().data = Some(d.clone());
+        r.rect((100.0, 100.0), (200.0, 200.0));
+        r.s().save_to(d.join(format!("{name}.ligma"))).unwrap();
+    }
+    let mut r = Rig::new();
+    r.s().data = Some(d.clone());
+    r.click("title");
+    r.0.resolve_popup(Some("recent-1")).unwrap();
+    r.settle();
+    assert_eq!(r.s().title(), "one");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
 fn temp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("ligma-app-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -488,4 +534,46 @@ fn every_shortcut_belongs_to_one_command() {
     keys.sort_unstable();
     keys.dedup();
     assert_eq!(keys.len(), count);
+}
+
+/// Run with `cargo test --release -- --ignored --nocapture` to see how long
+/// the app takes to prepare a frame of a large document.
+#[test]
+#[ignore = "prints timings"]
+fn time_a_large_document() {
+    let mut r = Rig::new();
+    let kinds = ["rect", "ellipse", "text"];
+    for i in 0..5000_u32 {
+        let (x, y) = (f64::from(i % 100) * 110.0, f64::from(i / 100) * 110.0);
+        let e = &mut r.s().engine;
+        e.set_tool(kinds[i as usize % 3]);
+        e.pointer_down(x, y, false, false, false);
+        e.pointer_move(x + 100.0, y + 100.0, false, false);
+        e.pointer_up();
+        if i % 3 == 2 {
+            let id = e.selected().unwrap().id;
+            e.set_text(id, "Hello from layer");
+        }
+    }
+    r.s().engine.clear_selection();
+    for (name, fit) in [("all 5000 layers on screen", true), ("zoomed in to about 40", false)] {
+        if fit {
+            let (w, h) = r.s().view();
+            r.s().engine.zoom_to_fit(w, h);
+        } else {
+            r.s().engine.set_zoom(1.0, 0.0, 0.0);
+        }
+        r.settle();
+        let (x, y) = r.at((300.0, 300.0));
+        let mut times: Vec<f64> = (0..60)
+            .map(|i| {
+                r.0.wheel(x, y, if i % 2 == 0 { 10.0 } else { -10.0 });
+                let t = std::time::Instant::now();
+                r.0.frame(0.016);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        times.sort_by(f64::total_cmp);
+        println!("{name}: median {:.1} ms, slowest {:.1} ms", times[30], times[59]);
+    }
 }

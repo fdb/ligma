@@ -10,8 +10,9 @@ use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
 use ligma_render::{ExportFormat, NodeKind};
 use rune_kit::Hsv;
-use rune::{Cursor, FileDialogOptions, TextEdit, Tx};
+use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx};
 
+use crate::clipboard;
 use crate::file::{self, Backup};
 use crate::painter::DrawCache;
 use crate::raster;
@@ -50,6 +51,12 @@ pub struct State {
     pub layer_drag: Option<LayerDrag>,
     pub prompt: Option<Prompt>,
     pub notice: Option<String>,
+    /// What this window put on the clipboard last, or pasted from it.
+    pub copied: Option<String>,
+    /// Where recent documents are kept, if they are.
+    pub data: Option<PathBuf>,
+    /// An open menu, where the system has none of its own.
+    pub popup: Option<PopupMenuRequest>,
 }
 
 /// What a press on the canvas is doing.
@@ -139,6 +146,9 @@ impl State {
             layer_drag: None,
             prompt: None,
             notice: None,
+            copied: None,
+            data: None,
+            popup: None,
         }
     }
 
@@ -212,6 +222,7 @@ impl State {
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         self.load(file::read(path)?)?;
         self.path = Some(path.to_path_buf());
+        self.remember();
         self.forget_backups();
         Ok(())
     }
@@ -241,8 +252,15 @@ impl State {
             .map_err(|e| format!("“{}” can't be saved: {e}. Your changes are still here.", file::name(&path)))?;
         self.path = Some(path);
         self.saved = self.engine.doc_generation();
+        self.remember();
         self.forget_backups();
         Ok(())
+    }
+
+    fn remember(&self) {
+        if let (Some(dir), Some(path)) = (&self.data, &self.path) {
+            file::remember(dir, path);
+        }
     }
 
     fn forget_backups(&mut self) {
@@ -372,7 +390,6 @@ pub enum Needs {
     Nothing,
     Undo,
     Redo,
-    Clipboard,
     One,
     Some,
     Two,
@@ -391,7 +408,7 @@ commands! {
     Cut "Edit" "Cut" "mod+x" Some,
     Copy "Edit" "Copy" "mod+c" Some,
     CopySvg "Edit" "Copy as SVG" "" One,
-    Paste "Edit" "Paste" "mod+v" Clipboard,
+    Paste "Edit" "Paste" "mod+v" Nothing,
     Duplicate "Edit" "Duplicate" "mod+d" Some,
     Delete "Edit" "Delete" "" Some,
     SelectAll "Edit" "Select All" "mod+a" Nothing,
@@ -440,13 +457,22 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::File | Needs::Nothing => true,
         Needs::Undo => s.engine.can_undo() || s.typing.is_some(),
         Needs::Redo => s.engine.can_redo(),
-        Needs::Clipboard => true, // the system clipboard may hold a picture
         Needs::One => {
             n == 1 && (cmd != Cmd::Instance || s.engine.selected().is_some_and(|n| n.kind == NodeKind::Component))
         }
         Needs::Some => n >= 1,
         Needs::Two => n >= 2,
         Needs::Three => n >= 3,
+    }
+}
+
+/// A command as an entry of a pop-up menu, answering with its title.
+pub fn menu_item(s: &State, cmd: Cmd) -> PopupItem {
+    let c = command(cmd);
+    let item = PopupItem::new(c.title, c.title).enabled(available(s, cmd));
+    match c.keys.parse() {
+        Ok(keys) => item.key_equivalent(keys),
+        Err(_) => item,
     }
 }
 
@@ -489,16 +515,17 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         }
         Cmd::Redo => e.redo(),
         Cmd::Cut => {
-            e.cut_selection();
+            clipboard::copy(s, tx);
+            s.engine.delete_selection();
         }
-        Cmd::Copy => e.copy_selection(),
+        Cmd::Copy => clipboard::copy(s, tx),
         Cmd::CopySvg => {
             if let Some(&id) = e.selection().first() {
                 let svg = s.svg(id);
                 tx.copy(svg);
             }
         }
-        Cmd::Paste => e.paste_clipboard(),
+        Cmd::Paste => clipboard::paste(tx),
         Cmd::Duplicate => e.duplicate_selection(),
         Cmd::Delete => e.delete_selection(),
         Cmd::SelectAll => e.select_all(),

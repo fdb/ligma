@@ -65,3 +65,23 @@ fn undo_history_is_bounded_but_keeps_recent_steps() {
     }
     assert!((20..=70).contains(&steps), "{steps} steps");
 }
+
+#[test]
+fn rotated_layers_align_by_what_is_seen() {
+    let mut e = Engine::new();
+    let draw = |e: &mut Engine, x: f64, y: f64, w: f64, h: f64| {
+        e.set_tool("rect");
+        e.pointer_down(x, y, false, false, false);
+        e.pointer_move(x + w, y + h, false, false);
+        e.pointer_up();
+        e.selection()[0]
+    };
+    let a = draw(&mut e, 0.0, 0.0, 50.0, 50.0);
+    let b = draw(&mut e, 300.0, 300.0, 200.0, 20.0);
+    e.set_field(b, "rotation", 90.0);
+    e.select(a, false);
+    e.select(b, true);
+    e.align_selection("left");
+    let left = e.node(b).unwrap().world_aabb().0;
+    assert!(left.abs() < 1e-9, "{left}");
+}
