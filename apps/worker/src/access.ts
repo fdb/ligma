@@ -24,7 +24,25 @@ export type DocAccess = DocRow & {
   link_role: LinkRole;
   /** Null for files that belong to no account. */
   owner_name: string | null;
+  /** When an unclaimed file is deleted (ISO 8601), if nobody changes it. */
+  expires_at: string | null;
 };
+
+/** Files made while signed out are deleted this long after their last
+ * change, unless someone claims them. */
+export const UNCLAIMED_DAYS = 30;
+
+/** SQL for "unclaimed and past its time". Files from before accounts have
+ * no access row, so they never match. */
+export const EXPIRED = `d.updated_at < datetime('now', '-${UNCLAIMED_DAYS} days')
+  AND EXISTS (SELECT 1 FROM document_access a WHERE a.doc_id = d.id AND a.owner_id IS NULL)`;
+
+function expiry(updatedAt: string): string {
+  // D1's datetime('now') is UTC without a timezone suffix.
+  const date = new Date(`${updatedAt.replace(" ", "T")}Z`);
+  date.setUTCDate(date.getUTCDate() + UNCLAIMED_DAYS);
+  return date.toISOString();
+}
 
 const DOC_COLUMNS = "d.id, d.name, d.created_at, d.updated_at, d.current_version, d.size";
 
@@ -43,7 +61,8 @@ function toAccess(row: JoinedRow, user: User | null): DocAccess {
   const isOwner = user !== null && owner_id === user.id;
   const granted = member_role ?? "none";
   const role = isOwner ? "owner" : RANK[granted] > RANK[link_role] ? granted : link_role;
-  return { ...doc, link_role, owner_name, role };
+  const expires_at = has_access && !owner_id ? expiry(doc.updated_at) : null;
+  return { ...doc, link_role, owner_name, role, expires_at };
 }
 
 const legacy = (doc: DocRow): DocAccess => ({
@@ -51,6 +70,7 @@ const legacy = (doc: DocRow): DocAccess => ({
   role: "edit",
   link_role: "edit",
   owner_name: null,
+  expires_at: null,
 });
 
 /** Runs `sql`, or `fallback` on a database from before accounts. */

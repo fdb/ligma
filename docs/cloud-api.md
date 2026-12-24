@@ -31,7 +31,7 @@ The app needs no Google client id of its own.
 | `GET /api/me` | `{accounts, user}` |
 | `GET /api/documents` | Files you own or were invited to |
 | `POST /api/documents` | New file: `{name?}` → `{id, name}`. Private to you |
-| `GET /api/documents/:id/meta` | Name, dates, `current_version`, and your `role`: `view`, `edit` or `owner` |
+| `GET /api/documents/:id/meta` | Name, dates, `current_version`, your `role` (`view`, `edit` or `owner`), and `expires_at` for a file without an account |
 | `PATCH /api/documents/:id` | Rename: `{name}` |
 | `GET /api/documents/:id` | Content. The `ETag` header names its version |
 | `PUT /api/documents/:id` | Save. Creates the file if the id is free. Returns the new `ETag` |

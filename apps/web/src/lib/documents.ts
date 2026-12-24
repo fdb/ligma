@@ -15,6 +15,15 @@ export interface DocMeta {
   link_role: LinkRole;
   /** Null for files that belong to no account. */
   owner_name: string | null;
+  /** When a file that nobody claimed is deleted, if it isn't changed. */
+  expires_at: string | null;
+}
+
+/** "12 days left" for unclaimed files, null for all others. */
+export function timeLeft(doc: DocMeta): string | null {
+  if (!doc.expires_at) return null;
+  const days = Math.ceil((new Date(doc.expires_at).getTime() - Date.now()) / 86_400_000);
+  return days > 1 ? `${days} days left` : "last day";
 }
 
 /** Creates a document and returns its id. */
