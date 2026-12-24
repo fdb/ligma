@@ -16,6 +16,7 @@ crates/ligma-editor    Tools, selection, undo, camera, persistence (on ligma-ren
 crates/ligma-web       WASM bindings and the 2D canvas painter (wasm-bindgen)
 apps/worker            Hono on Cloudflare Workers — document API + static assets
 apps/web               React + Vite + TypeScript + Tailwind frontend
+apps/desktop           Native desktop app on Rune (same core, no web view)
 ```
 
 `/` is the file browser (anonymous create, recent files); the editor lives at
@@ -55,6 +56,24 @@ cd apps/web && npm install && npm run dev
 
 Engine smoke tests (headless, no browser): `cd apps/web && node smoke.mjs`
 (requires the worker running for the persistence tests).
+
+## Desktop app
+
+```sh
+./apps/desktop/bundle-mac.sh        # builds apps/desktop/target/Ligma.app
+cd apps/desktop && cargo run        # runs it without bundling
+cd apps/desktop && cargo test       # drives the whole window headlessly
+cargo run -- --snap out.png --scene demo   # draws one frame to a picture
+```
+
+The first build fetches and compiles [Rune](https://github.com/anomalyco/rune),
+which takes several minutes. Text is shaped by HarfRust and drawn from its
+curves on the GPU, so it is sharp at every zoom level.
+
+Documents are `.ligma` files: the web app's JSON with the pictures inside.
+Unsaved work is copied to a backup every few seconds and comes back after a
+crash. The app is its own cargo workspace, so building for the web never
+fetches Rune.
 
 ## Deploy
 

@@ -1,7 +1,7 @@
 //! Drives the whole app without a window: real pointer and key events go in,
 //! and the document is what gets checked.
 
-use rune::{Env, Key, KeyEvent, Mods, QuitReason, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, QuitReason, Runtime, WheelEvent};
 
 use crate::app::{State, Zone};
 use crate::*;
@@ -277,6 +277,22 @@ fn space_pans_and_returns_to_the_tool() {
 }
 
 #[test]
+fn the_wheel_pans_and_zooms_at_the_pointer() {
+    let mut r = Rig::new();
+    let (x, y) = r.at((300.0, 200.0));
+    r.0.wheel_event(WheelEvent::new(5.0, -30.0).at(x, y).precise(true));
+    r.settle();
+    assert_eq!(r.s().engine.pan(), (5.0, -30.0), "the canvas follows the fingers");
+    let under = r.s().to_world(300.0, 200.0);
+    let cmd = Mods { cmd: true, ..Mods::NONE };
+    r.0.wheel_event(WheelEvent::new(0.0, 20.0).at(x, y).precise(true).mods(cmd));
+    r.settle();
+    assert!(r.s().engine.zoom() > 1.0);
+    let now = r.s().to_world(300.0, 200.0);
+    assert!((under.0 - now.0).abs() < 1e-6 && (under.1 - now.1).abs() < 1e-6);
+}
+
+#[test]
 fn double_press_goes_into_a_group_then_edits_the_shape() {
     let mut r = Rig::new();
     let a = r.rect((100.0, 100.0), (200.0, 200.0));
@@ -536,25 +552,25 @@ fn every_shortcut_belongs_to_one_command() {
     assert_eq!(keys.len(), count);
 }
 
-/// Run with `cargo test --release -- --ignored --nocapture` to see how long
+/// Run with `CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo test -- --ignored --nocapture` to see how long
 /// the app takes to prepare a frame of a large document.
 #[test]
 #[ignore = "prints timings"]
 fn time_a_large_document() {
     let mut r = Rig::new();
     let kinds = ["rect", "ellipse", "text"];
-    for i in 0..5000_u32 {
-        let (x, y) = (f64::from(i % 100) * 110.0, f64::from(i / 100) * 110.0);
-        let e = &mut r.s().engine;
-        e.set_tool(kinds[i as usize % 3]);
-        e.pointer_down(x, y, false, false, false);
-        e.pointer_move(x + 100.0, y + 100.0, false, false);
-        e.pointer_up();
-        if i % 3 == 2 {
-            let id = e.selected().unwrap().id;
-            e.set_text(id, "Hello from layer");
-        }
-    }
+    let nodes: Vec<serde_json::Value> = (0..5000_u32)
+        .map(|i| {
+            serde_json::json!({
+                "id": i + 1, "name": format!("Layer {i}"), "kind": kinds[i as usize % 3],
+                "x": f64::from(i % 100) * 110.0, "y": f64::from(i / 100) * 110.0, "w": 100.0, "h": 100.0,
+                "fills": [{"color": "#0ea5e9", "opacity": 1.0}], "opacity": 1.0, "cornerRadius": 0.0,
+                "text": "Hello from this layer", "fontSize": 16.0,
+            })
+        })
+        .collect();
+    let doc = serde_json::json!({"version": 2, "nodes": nodes, "next_id": 5001}).to_string();
+    assert!(r.s().engine.load_json(&doc));
     r.s().engine.clear_selection();
     for (name, fit) in [("all 5000 layers on screen", true), ("zoomed in to about 40", false)] {
         if fit {
@@ -565,15 +581,27 @@ fn time_a_large_document() {
         }
         r.settle();
         let (x, y) = r.at((300.0, 300.0));
-        let mut times: Vec<f64> = (0..60)
+        let start = r.s().engine.pan();
+        let mut times: Vec<f64> = (0..9)
             .map(|i| {
-                r.0.wheel(x, y, if i % 2 == 0 { 10.0 } else { -10.0 });
                 let t = std::time::Instant::now();
+                r.0.wheel_event(WheelEvent::new(0.0, if i % 4 < 2 { 10.0 } else { -10.0 }).at(x, y).precise(true));
                 r.0.frame(0.016);
                 t.elapsed().as_secs_f64() * 1000.0
             })
             .collect();
         times.sort_by(f64::total_cmp);
-        println!("{name}: median {:.1} ms, slowest {:.1} ms", times[30], times[59]);
+        let t = std::time::Instant::now();
+        for _ in 0..4 {
+            let (w, h) = r.s().view();
+            let s = r.s();
+            let mut cache = s.cache.borrow_mut();
+            let mut p = crate::painter::RunePainter::new(&mut cache, w as f32, h as f32);
+            s.engine.render(&mut p, w, h);
+            p.finish();
+        }
+        println!("drawing alone: {:.1} ms", t.elapsed().as_secs_f64() * 250.0);
+        assert_ne!(r.s().engine.pan(), start);
+        println!("{name}: median {:.1} ms, slowest {:.1} ms", times[4], times[8]);
     }
 }

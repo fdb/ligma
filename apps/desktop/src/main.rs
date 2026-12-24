@@ -22,6 +22,7 @@ mod ui;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use ligma_render::NodeKind;
 use ligma_render::typeset::DEFAULT_FAMILY;
 use rune::{
     App, AppHandle, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, MenuItem, PopupItem, PopupMenu, QuitResponse, Titlebar, Tx, col, el, icon,
@@ -331,7 +332,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Enter if s.engine.pen_active() => s.engine.pen_commit(),
         Key::Enter => {
             // Return opens the selected text for typing.
-            let Some(id) = s.engine.selected().filter(|n| n.kind == ligma_render::NodeKind::Text).map(|n| n.id) else {
+            let Some(id) = s.engine.selected().filter(|n| n.kind == NodeKind::Text).map(|n| n.id) else {
                 return false;
             };
             s.start_typing(id, tx);
@@ -479,11 +480,36 @@ fn demo(s: &mut State) {
     s.engine.zoom_to_fit(800.0, 776.0);
 }
 
+// More states to look at with `--snap out.png --scene NAME`.
+
+fn demo_typing(s: &mut State) {
+    demo(s);
+    s.engine.select_all();
+    let texts = s.engine.nodes().iter().flat_map(|n| std::iter::once(n).chain(&n.children));
+    if let Some(id) = texts.filter(|n| n.kind == NodeKind::Text).map(|n| n.id).next() {
+        s.open_text(id);
+    }
+}
+
+fn demo_picker(s: &mut State) {
+    demo(s);
+    let hsv = rune_kit::Hsv { h: 200.0, s: 0.8, v: 0.9 };
+    s.picker = Some(app::Picker { id: 3, kind: "fills", index: 0, stop: Some(0), hsv, live: false });
+}
+
+fn demo_asking(s: &mut State) {
+    demo(s);
+    s.engine.select_all();
+    s.saved = 0;
+    s.notice = Some("“Poster” can't be saved: the disk is full. Your changes are still here.".into());
+    s.prompt = Some(app::Prompt(Next::Quit));
+}
+
 /// The app without its background work.
 fn build() -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((820.0, 520.0)),
-        scenes: &[("demo", demo)],
+        scenes: &[("demo", demo), ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking)],
         fonts: FONTS,
         families: (DEFAULT_FAMILY, "monospace"),
         on_key: Some(on_key),
