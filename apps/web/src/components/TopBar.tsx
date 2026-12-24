@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { placementSize, uploadImage } from "../lib/images";
+import { importSvg, isSvg, standaloneSvg } from "../lib/svg";
 import type { Scene, Tool } from "../types";
 import { Icon } from "./Icon";
 import { MenuBar, type Menu } from "./MenuBar";
@@ -26,6 +27,7 @@ interface Props {
   saveState: SaveState;
   dirty: boolean;
   onSave: () => void;
+  onNotice: (message: string | null) => void;
   commentMode: boolean;
   onToggleCommentMode: () => void;
   viewport: () => { w: number; h: number };
@@ -39,18 +41,27 @@ export function TopBar({
   saveState,
   dirty,
   onSave,
+  onNotice,
   commentMode,
   onToggleCommentMode,
   viewport,
 }: Props) {
   const navigate = useNavigate();
   const fileInput = useRef<HTMLInputElement>(null);
+  const svgInput = useRef<HTMLInputElement>(null);
   const zoomAroundCenter = (zoom: number) => {
     const { w, h } = viewport();
     engine.set_zoom(zoom, w / 2, h / 2);
   };
 
   const placeImage = async (file: File) => {
+    if (isSvg(file)) {
+      const vp = viewport();
+      const wx = (vp.w / 2 - scene.panX) / scene.zoom;
+      const wy = (vp.h / 2 - scene.panY) / scene.zoom;
+      onNotice(await importSvg(engine, file, wx, wy));
+      return;
+    }
     const up = await uploadImage(file);
     if (!up) return;
     const { w, h } = placementSize(up.width, up.height);
@@ -80,6 +91,7 @@ export function TopBar({
             navigate({ to: "/d/$docId", params: { docId: id } });
           },
         },
+        { label: "Import SVG…", action: () => svgInput.current?.click() },
         { label: "Place image…", action: () => fileInput.current?.click() },
         { label: "Save", shortcut: "⌘S", action: onSave },
       ],
@@ -124,7 +136,8 @@ export function TopBar({
         {
           label: "Copy as SVG",
           disabled: !single,
-          action: () => navigator.clipboard.writeText(engine.export_svg(scene.selection[0])),
+          action: async () =>
+            navigator.clipboard.writeText(await standaloneSvg(engine, scene.selection[0])),
         },
       ],
     },
@@ -248,9 +261,21 @@ export function TopBar({
       <input
         ref={fileInput}
         type="file"
-        accept="image/png,image/jpeg,image/gif,image/webp"
+        accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
         className="hidden"
         data-testid="image-input"
+        onChange={(e) => {
+          const file = e.currentTarget.files?.[0];
+          if (file) placeImage(file);
+          e.currentTarget.value = "";
+        }}
+      />
+      <input
+        ref={svgInput}
+        type="file"
+        accept="image/svg+xml,.svg"
+        className="hidden"
+        data-testid="svg-input"
         onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           if (file) placeImage(file);

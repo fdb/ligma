@@ -1,5 +1,6 @@
 import type { Engine } from "../engine/pkg/ligma_core";
 import type { ExportPreset, SceneNode } from "../types";
+import { standaloneSvg } from "./svg";
 
 function download(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -13,7 +14,7 @@ function download(blob: Blob, filename: string) {
 /** Renders one node through one of its export presets and downloads it. */
 export async function exportNode(engine: Engine, node: SceneNode, preset: ExportPreset) {
   if (preset.format === "svg") {
-    const svg = engine.export_svg(node.id);
+    const svg = await standaloneSvg(engine, node.id);
     download(new Blob([svg], { type: "image/svg+xml" }), `${node.name}.svg`);
     return;
   }

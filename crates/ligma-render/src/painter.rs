@@ -4,7 +4,7 @@
 //! is matched by a [`Painter::pop`], so an implementation can keep one stack
 //! or build a tree of layers.
 
-use crate::model::Paint;
+use crate::model::{FillRule, Node, Paint, StrokeCap, StrokeJoin};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathEl {
@@ -13,12 +13,6 @@ pub enum PathEl {
     Quad(f64, f64, f64, f64),
     Cubic(f64, f64, f64, f64, f64, f64),
     Close,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FillRule {
-    NonZero,
-    EvenOdd,
 }
 
 /// A 2D affine map: `x' = a·x + c·y + e`, `y' = b·x + d·y + f`.
@@ -65,6 +59,31 @@ impl Affine {
         (self.a * x + self.c * y + self.e, self.b * x + self.d * y + self.f)
     }
 
+    /// The inverse map, or `None` when this one flattens the plane.
+    pub fn inverse(self) -> Option<Affine> {
+        let det = self.a * self.d - self.b * self.c;
+        if det == 0.0 || !det.is_finite() {
+            return None;
+        }
+        let inv = Affine {
+            a: self.d / det,
+            b: -self.b / det,
+            c: -self.c / det,
+            d: self.a / det,
+            e: (self.c * self.f - self.d * self.e) / det,
+            f: (self.b * self.e - self.a * self.f) / det,
+        };
+        [inv.a, inv.b, inv.c, inv.d, inv.e, inv.f].iter().all(|v| v.is_finite()).then_some(inv)
+    }
+
+    pub fn from_array([a, b, c, d, e, f]: [f64; 6]) -> Affine {
+        Affine { a, b, c, d, e, f }
+    }
+
+    pub fn to_array(self) -> [f64; 6] {
+        [self.a, self.b, self.c, self.d, self.e, self.f]
+    }
+
     /// The factor stroke widths and font sizes scale by.
     pub fn mean_scale(self) -> f64 {
         (self.a * self.d - self.b * self.c).abs().sqrt()
@@ -109,11 +128,49 @@ pub struct Bounds {
     pub h: f64,
 }
 
+impl Bounds {
+    pub fn of(n: &Node) -> Bounds {
+        Bounds { x: n.x, y: n.y, w: n.w, h: n.h }
+    }
+
+    /// Maps the unit square onto the box. A flat box (a straight line)
+    /// keeps a sliver of size, so the map stays invertible.
+    pub fn unit_map(self) -> Affine {
+        Affine { a: self.w.max(1e-3), b: 0.0, c: 0.0, d: self.h.max(1e-3), e: self.x, f: self.y }
+    }
+}
+
 /// The geometry of a paint's gradient inside its box.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum GradientAxis {
     Linear { x0: f64, y0: f64, x1: f64, y1: f64 },
-    Radial { cx: f64, cy: f64, r: f64 },
+    /// Maps the unit circle to the ellipse where the last stop sits.
+    Radial(Affine),
+}
+
+/// How an outline is stroked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeStyle<'a> {
+    pub width: f64,
+    pub cap: StrokeCap,
+    pub join: StrokeJoin,
+    pub miter_limit: f64,
+    /// Alternating dash and gap lengths; empty is a solid stroke.
+    pub dashes: &'a [f64],
+    pub dash_offset: f64,
+}
+
+impl<'a> StrokeStyle<'a> {
+    pub fn of(n: &'a Node) -> StrokeStyle<'a> {
+        StrokeStyle {
+            width: n.stroke_weight,
+            cap: n.stroke_cap,
+            join: n.stroke_join,
+            miter_limit: n.miter_limit,
+            dashes: &n.dashes,
+            dash_offset: n.dash_offset,
+        }
+    }
 }
 
 /// Resolves a paint to gradient geometry, or `None` for a flat color.
@@ -121,9 +178,27 @@ pub fn gradient_axis(p: &Paint, b: Bounds) -> Option<GradientAxis> {
     if p.stops.len() < 2 {
         return None;
     }
+    if let Some(t) = p.transform {
+        let m = b.unit_map().then_inner(Affine::from_array(t));
+        return match p.kind.as_str() {
+            "radial" => Some(GradientAxis::Radial(m)),
+            "linear" => {
+                // Bands stay perpendicular to a canvas gradient's axis, so
+                // a skewed one is redrawn as the axis with the same bands.
+                let inv = m.inverse()?;
+                let len2 = inv.a * inv.a + inv.c * inv.c;
+                let (x0, y0) = (m.e, m.f);
+                Some(GradientAxis::Linear { x0, y0, x1: x0 + inv.a / len2, y1: y0 + inv.c / len2 })
+            }
+            _ => None,
+        };
+    }
     let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
     match p.kind.as_str() {
-        "radial" => Some(GradientAxis::Radial { cx, cy, r: (b.w.max(b.h) / 2.0).max(0.01) }),
+        "radial" => {
+            let r = (b.w.max(b.h) / 2.0).max(0.01);
+            Some(GradientAxis::Radial(Affine { a: r, b: 0.0, c: 0.0, d: r, e: cx, f: cy }))
+        }
         "linear" => {
             let (dy, dx) = p.angle.to_radians().sin_cos();
             let hl = (b.w / 2.0 * dx).abs() + (b.h / 2.0 * dy).abs();
@@ -179,7 +254,14 @@ pub trait Painter: TextMeasure {
     fn pop(&mut self);
 
     fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64);
+    /// Strokes with a flat color, butt caps and miter joins.
     fn stroke(&mut self, o: Outline, color: &str, width: f64, alpha: f64);
+    /// Strokes with a node's own paint and stroke style. The default keeps
+    /// only the color and width.
+    fn stroke_styled(&mut self, o: Outline, paint: &Paint, bounds: Bounds, style: &StrokeStyle, alpha: f64) {
+        let _ = bounds;
+        self.stroke(o, &paint.color, style.width, alpha);
+    }
     /// Fills a frame's box with a soft shadow beneath it.
     fn fill_shadowed(&mut self, r: RoundedRect, paint: &Paint, bounds: Bounds, alpha: f64);
     fn fill_text(&mut self, run: &TextRun, color: &str, alpha: f64);

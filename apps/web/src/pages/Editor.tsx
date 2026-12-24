@@ -44,6 +44,8 @@ export function Editor() {
     [docId],
   );
 
+  const [notice, setNotice] = useState<string | null>(null);
+
   const savedGen = useRef<number | null>(null);
 
   // Another editor saved a new version: refresh our copy, but never
@@ -173,6 +175,7 @@ export function Editor() {
         saveState={saveState}
         dirty={dirty}
         onSave={onSave}
+        onNotice={setNotice}
         viewport={() => ({
           w: canvasWrapRef.current?.clientWidth ?? 0,
           h: canvasWrapRef.current?.clientHeight ?? 0,
@@ -184,6 +187,7 @@ export function Editor() {
           engine={engine}
           scene={scene}
           onSave={onSave}
+          onNotice={setNotice}
           wrapRef={canvasWrapRef}
           peers={peers}
           reportCursor={reportCursor}
@@ -196,6 +200,21 @@ export function Editor() {
         />
         <PropertiesPanel engine={engine} scene={scene} />
       </div>
+      {notice && (
+        <div
+          role="status"
+          className="absolute bottom-4 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-start gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[12px] leading-5 text-zinc-700 shadow-lg"
+        >
+          <span>{notice}</span>
+          <button
+            title="Dismiss"
+            onClick={() => setNotice(null)}
+            className="shrink-0 font-medium text-sky-600 hover:text-sky-700"
+          >
+            OK
+          </button>
+        </div>
+      )}
       <ChatPanel chat={chat} onSend={sendChat} />
     </div>
   );

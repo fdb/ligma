@@ -323,7 +323,7 @@ fn paint_row(s: &State, id: u32, kind: &'static str, i: usize, p: &Paint) -> El 
             s.end_picking();
             match (gradient, p.kind.as_str()) {
                 (false, _) => {
-                    let stop = |position, color: &str| GradientStop { position, color: color.into() };
+                    let stop = |position, color: &str| GradientStop { position, color: color.into(), opacity: 1.0 };
                     set_stops(s, id, i, "linear", 90.0, &[stop(0.0, &p.color), stop(1.0, "#ffffff")], false);
                 }
                 (true, "linear") => set_stops(s, id, i, "radial", p.angle, &p.stops, false),

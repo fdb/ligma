@@ -92,7 +92,7 @@ impl RasterPainter<'_> {
         let stops: Vec<GradientStop> = paint
             .stops
             .iter()
-            .map(|s| GradientStop::new(s.position.clamp(0.0, 1.0) as f32, sk_color(&s.color, alpha)))
+            .map(|s| GradientStop::new(s.position.clamp(0.0, 1.0) as f32, sk_color(&s.color, alpha * s.opacity)))
             .collect();
         let at = |x: f64, y: f64| tiny_skia::Point::from_xy(x as f32, y as f32);
         let flat = Shader::SolidColor(sk_color(&paint.color, alpha));
@@ -101,8 +101,9 @@ impl RasterPainter<'_> {
             Some(GradientAxis::Linear { x0, y0, x1, y1 }) => {
                 LinearGradient::new(at(x0, y0), at(x1, y1), stops, SpreadMode::Pad, sk(self.m)).unwrap_or(flat)
             }
-            Some(GradientAxis::Radial { cx, cy, r }) => {
-                RadialGradient::new(at(cx, cy), 0.0, at(cx, cy), r as f32, stops, SpreadMode::Pad, sk(self.m))
+            Some(GradientAxis::Radial(m)) => {
+                let to_page = sk(self.m.then_inner(m));
+                RadialGradient::new(at(0.0, 0.0), 0.0, at(0.0, 0.0), 1.0, stops, SpreadMode::Pad, to_page)
                     .unwrap_or(flat)
             }
         }

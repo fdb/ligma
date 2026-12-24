@@ -290,15 +290,18 @@ impl<'a> RunePainter<'a> {
 
     fn gradient(&self, paint: &Paint, bounds: Bounds, alpha: f64) -> Option<Gradient> {
         let stops: Vec<(f32, Color)> =
-            paint.stops.iter().map(|s| (s.position.clamp(0.0, 1.0) as f32, color(&s.color, alpha))).collect();
+            paint.stops.iter().map(|s| (s.position.clamp(0.0, 1.0) as f32, color(&s.color, alpha * s.opacity))).collect();
         let at = |x: f64, y: f64| {
             let (x, y) = self.m.apply(x, y);
             [x as f32, y as f32]
         };
         Some(match gradient_axis(paint, bounds)? {
             GradientAxis::Linear { x0, y0, x1, y1 } => Gradient::linear(at(x0, y0), at(x1, y1), stops),
-            GradientAxis::Radial { cx, cy, r } => {
-                Gradient::radial(at(cx, cy), (r * self.m.mean_scale()) as f32, stops)
+            // Rune draws circles only, so an ellipse becomes the circle of its
+            // average size.
+            GradientAxis::Radial(m) => {
+                let r = m.mean_scale() * self.m.mean_scale();
+                Gradient::radial(at(m.e, m.f), r as f32, stops)
             }
         })
     }
@@ -311,7 +314,7 @@ impl<'a> RunePainter<'a> {
             return;
         }
         let stops: Vec<(f32, Color)> =
-            paint.stops.iter().map(|s| (s.position.clamp(0.0, 1.0) as f32, color(&s.color, alpha))).collect();
+            paint.stops.iter().map(|s| (s.position.clamp(0.0, 1.0) as f32, color(&s.color, alpha * s.opacity))).collect();
         let e = el().absolute(x, y).size(w, h).radius(radius);
         let e = if paint.kind == "radial" {
             e.radial_gradient([0.5, 0.5], w.max(h) / 2.0, stops)
@@ -402,7 +405,7 @@ impl Painter for RunePainter<'_> {
 
     fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64) {
         match o {
-            Outline::Rect(r) if spans(r, bounds) && (2..=16).contains(&paint.stops.len()) => {
+            Outline::Rect(r) if paint.transform.is_none() && spans(r, bounds) && (2..=16).contains(&paint.stops.len()) => {
                 self.gradient_box(r, paint, alpha);
             }
             Outline::Rect(r) if !self.turned() => {

@@ -11,7 +11,7 @@ keyed by a generation counter.
 ## Layout
 
 ```
-crates/ligma-render    Document model, geometry, text layout, drawing, SVG export
+crates/ligma-render    Document model, geometry, text layout, drawing, SVG import and export
 crates/ligma-editor    Tools, selection, undo, camera, persistence (on ligma-render)
 crates/ligma-web       WASM bindings and the 2D canvas painter (wasm-bindgen)
 apps/worker            Hono on Cloudflare Workers — document API + static assets
