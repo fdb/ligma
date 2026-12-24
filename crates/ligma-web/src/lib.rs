@@ -318,7 +318,12 @@ impl Engine {
         self.inner.create_instance()
     }
 
-    /// Aligns selected nodes within their joint bounding box.
+    pub fn can_align(&self) -> bool {
+        self.inner.can_align()
+    }
+
+    /// Aligns selected nodes within their joint bounding box, or a
+    /// single one within its frame.
     /// Modes: left, hcenter, right, top, vcenter, bottom.
     pub fn align_selection(&mut self, mode: &str) {
         self.inner.align_selection(mode)
@@ -386,6 +391,11 @@ impl Engine {
     /// Pastes clipboard contents at a cascading offset, selecting the copies.
     pub fn paste_clipboard(&mut self) {
         self.inner.paste_clipboard()
+    }
+
+    /// Pastes into the selected frame, or somewhere in the `vw` by `vh` view.
+    pub fn paste_in_view(&mut self, vw: f64, vh: f64) {
+        self.inner.paste_in_view(vw, vh)
     }
 
     pub fn clipboard_len(&self) -> usize {

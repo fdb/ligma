@@ -2271,3 +2271,26 @@ test("double-click converts a rect to an editable path", async ({ page }) => {
   await page.keyboard.press(process.platform === "darwin" ? "Meta+z" : "Control+z");
   await expect.poll(async () => (await sceneOf(page)).nodes[0].kind).toBe("rect");
 });
+
+test("a single layer aligns to its frame, and undo brings back a lost selection", async ({
+  page,
+}) => {
+  await openNewDocument(page);
+  await page.keyboard.press("f");
+  await drag(page, 150, 150, 550, 450);
+  await page.keyboard.press("r");
+  await drag(page, 200, 200, 260, 260);
+  await page.getByTitle("Align left").click();
+  const child = async () => {
+    const [frame] = (await sceneOf(page)).nodes;
+    return { left: frame.children[0].x - frame.x, id: frame.children[0].id };
+  };
+  expect((await child()).left).toBe(0);
+
+  const box = await canvasBox(page);
+  await page.mouse.click(box.x + 620, box.y + 100);
+  expect((await sceneOf(page)).selection).toEqual([]);
+  await page.keyboard.press("ControlOrMeta+z");
+  expect((await sceneOf(page)).selection).toEqual([(await child()).id]);
+  expect((await child()).left).toBe(0);
+});

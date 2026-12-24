@@ -829,6 +829,10 @@ assert(sb1.nodes[0].inner.length === 0, "union of overlapping rects is a single 
 assert(sb1.nodes[0].points.length === 8, "union outline is the L-merge octagon");
 eb.undo();
 assert(JSON.parse(eb.scene()).nodes[0].kind === "bool", "undoing flatten restores the boolean");
+// Selecting the source and then the group again are steps of their own.
+eb.undo();
+eb.undo();
+assert(JSON.parse(eb.scene()).nodes[0].kind === "bool", "undoing a selection keeps the boolean");
 eb.undo();
 assert(JSON.parse(eb.scene()).nodes.length === 2, "the boolean op is one undo step");
 

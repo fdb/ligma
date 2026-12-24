@@ -40,7 +40,8 @@ Only hand off code that has been tested. "It compiles" is not tested.
 - E2E (real browser + real worker): `cd apps/web && npx playwright test`
   Run this for ANY change touching engine rendering, pointer interaction, or
   the API. Headless engine tests cannot catch render-path or JS-interop bugs.
-- Core unit tests: `cargo test`.
+- Core unit tests: `cargo test --workspace --all-features` (text shaping sits
+  behind a feature).
 - Engine smoke tests (fast, headless): `cd apps/web && node smoke.mjs`
   (requires `wrangler dev` running in `apps/worker`).
 - Desktop app: `cd apps/desktop && cargo test`. For anything visible, also look

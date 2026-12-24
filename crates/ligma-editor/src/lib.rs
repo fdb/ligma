@@ -360,6 +360,21 @@ const MIN_UNDO_STEPS: usize = 20;
 /// Approximate bytes of undo history kept beyond that.
 const MAX_UNDO_WEIGHT: usize = 256 << 20;
 
+/// One entry of the undo history.
+struct Step {
+    /// The document to go back to, or `None` if only the selection changed.
+    nodes: Option<Vec<Node>>,
+    selection: Vec<u32>,
+}
+
+impl Step {
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Step>()
+            + self.selection.len() * std::mem::size_of::<u32>()
+            + self.nodes.as_deref().map_or(0, doc_weight)
+    }
+}
+
 /// Roughly how many bytes a copy of these nodes takes.
 fn doc_weight(nodes: &[Node]) -> usize {
     nodes
@@ -390,8 +405,12 @@ pub struct Engine {
     guides: Vec<Guide>,
     editing: Option<u32>,
     pending_undo: Option<Vec<Node>>,
-    undo: Vec<Vec<Node>>,
-    redo: Vec<Vec<Node>>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// The selection as the undo history last knew it.
+    settled: Vec<u32>,
+    /// An edit was recorded since; the selection it left belongs to it.
+    edited: bool,
     clipboard: Vec<Node>,
     generation: u32,
     doc_generation: u32,
@@ -416,6 +435,8 @@ impl Engine {
             pending_undo: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            settled: Vec::new(),
+            edited: false,
             clipboard: Vec::new(),
             generation: 0,
             doc_generation: 0,
@@ -470,6 +491,8 @@ impl Engine {
         self.path_edit = None;
         self.undo.clear();
         self.redo.clear();
+        self.settled.clear();
+        self.edited = false;
         self.touch();
         true
     }
@@ -1104,6 +1127,7 @@ impl Engine {
 
     /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect placement.
     pub fn pointer_down(&mut self, sx: f64, sy: f64, shift: bool, alt: bool, ctrl: bool) {
+        self.settle_selection();
         let (x, y) = self.to_world(sx, sy);
         match self.tool {
             Tool::Hand => {
@@ -1151,24 +1175,32 @@ impl Engine {
                     // A deep-selected child stays the drag target while the
                     // pointer is over it, instead of popping back out to
                     // its group.
+                    let under_pointer = |s: u32| {
+                        find_node(&self.nodes, s)
+                            .is_some_and(|n| n.visible && !n.locked && self.node_hit(n, x, y))
+                    };
                     let id = self
                         .selection
                         .iter()
                         .copied()
                         .find(|&s| {
-                            s != id
-                                && is_within(&self.nodes, id, s)
-                                && find_node(&self.nodes, s)
-                                    .map_or(false, |n| self.node_hit(n, x, y))
+                            s != id && is_within(&self.nodes, id, s) && under_pointer(s)
                         })
                         .unwrap_or(id);
+                    // So does a selected layer that another one covers. A
+                    // click without a drag still selects the one on top.
+                    let covered = !alt
+                        && self
+                            .selection
+                            .iter()
+                            .any(|&s| !is_within(&self.nodes, s, id) && under_pointer(s));
                     if shift {
                         if let Some(i) = self.selection.iter().position(|&s| s == id) {
                             self.selection.remove(i);
                         } else {
                             self.selection.push(id);
                         }
-                    } else if !self.selection.contains(&id) {
+                    } else if !covered && !self.selection.contains(&id) {
                         self.selection = vec![id];
                     }
                     self.begin_mutation();
@@ -1649,10 +1681,7 @@ impl Engine {
                     self.pending_undo = None;
                     // A plain click on one node of a multi-selection
                     // narrows the selection to it (Figma behavior).
-                    if pressed != 0
-                        && self.selection.len() > 1
-                        && self.selection.contains(&pressed)
-                    {
+                    if pressed != 0 {
                         self.selection = vec![pressed];
                     }
                 }
@@ -1766,6 +1795,7 @@ impl Engine {
     // ----- selection -----
 
     pub fn select(&mut self, id: u32, shift: bool) {
+        self.settle_selection();
         if shift {
             if let Some(i) = self.selection.iter().position(|&s| s == id) {
                 self.selection.remove(i);
@@ -1779,6 +1809,7 @@ impl Engine {
     }
 
     pub fn clear_selection(&mut self) {
+        self.settle_selection();
         self.selection.clear();
         self.touch();
     }
@@ -1797,6 +1828,7 @@ impl Engine {
     // pushes the staged snapshot onto the undo stack.
 
     pub fn begin_edit(&mut self) {
+        self.settle_selection();
         self.pending_undo = Some(self.nodes.clone());
     }
 
@@ -2727,12 +2759,7 @@ impl Engine {
     /// Aligns selected nodes within their joint bounding box.
     /// Modes: left, hcenter, right, top, vcenter, bottom.
     pub fn align_selection(&mut self, mode: &str) {
-        if self.selection.len() < 2 {
-            return;
-        }
-        let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection.clone()) else {
-            return;
-        };
+        let Some((bx, by, bx2, by2)) = self.align_box() else { return };
         self.snapshot_now();
         for id in self.selection.clone() {
             if let Some(n) = find_node_mut(&mut self.nodes, id) {
@@ -2751,6 +2778,21 @@ impl Engine {
         }
         recompute_group_bounds(&mut self.nodes);
         self.touch();
+    }
+
+    pub fn can_align(&self) -> bool {
+        self.align_box().is_some()
+    }
+
+    /// What layers align to: each other, or for a single one its frame.
+    fn align_box(&self) -> Option<(f64, f64, f64, f64)> {
+        match self.selection[..] {
+            [] => None,
+            [id] => parent_of(&self.nodes, id)
+                .filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component))
+                .map(Node::world_aabb),
+            _ => self.selection_bbox(&self.selection),
+        }
     }
 
     /// Distributes 3+ selected nodes with equal gaps along an axis ("h"/"v").
@@ -3086,13 +3128,57 @@ impl Engine {
             shift_subtree(n, 16.0, 16.0);
         }
         let mut new_ids = Vec::new();
-        for n in self.clipboard.clone() {
-            let mut copy = n;
-            assign_fresh_ids(&mut copy, &mut self.next_id);
+        let mut copies = self.clipboard.clone();
+        for copy in &mut copies {
+            assign_fresh_ids(copy, &mut self.next_id);
             new_ids.push(copy.id);
-            self.nodes.push(copy);
         }
+        self.nodes.extend(copies);
         self.selection = new_ids;
+        self.touch();
+    }
+
+    /// Pastes where the person is working: into the selected frame, or next
+    /// to the selected layer inside its frame, and always within the `vw` by
+    /// `vh` view. Copied frames stay at the top level.
+    pub fn paste_in_view(&mut self, vw: f64, vh: f64) {
+        let is_frame = |n: &Node| matches!(n.kind, NodeKind::Frame | NodeKind::Component);
+        let target = match self.selection[..] {
+            [id] if !self.clipboard.iter().any(is_frame) => find_node(&self.nodes, id)
+                .filter(|n| is_frame(n))
+                .or_else(|| parent_of(&self.nodes, id).filter(|p| is_frame(p)))
+                .map(|f| (f.id, f.world_aabb())),
+            _ => None,
+        };
+        self.paste_clipboard();
+        let ids = self.selection.clone();
+        let Some((x, y, x2, y2)) = self.selection_bbox(&ids) else { return };
+        let (left, top) = self.to_world(0.0, 0.0);
+        let (right, bottom) = self.to_world(vw, vh);
+        let apart = |a: (f64, f64, f64, f64)| x2 <= a.0 || x >= a.2 || y2 <= a.1 || y >= a.3;
+        // A frame that is itself out of view still takes what is pasted.
+        let room = target.map(|t| t.1).unwrap_or((left, top, right, bottom));
+        if apart(room) {
+            let dx = ((room.0 + room.2 - x - x2) / 2.0).round();
+            let dy = ((room.1 + room.3 - y - y2) / 2.0).round();
+            // The clipboard moves along, so that the next paste cascades.
+            for n in &mut self.clipboard {
+                shift_subtree(n, dx, dy);
+            }
+            for &id in &ids {
+                if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                    shift_subtree(n, dx, dy);
+                }
+            }
+        }
+        if let Some((frame, _)) = target {
+            let at = self.nodes.len() - ids.len();
+            let pasted = self.nodes.split_off(at);
+            if let Some(f) = find_node_mut(&mut self.nodes, frame) {
+                f.children.extend(pasted);
+            }
+            recompute_group_bounds(&mut self.nodes);
+        }
         self.touch();
     }
 
@@ -3187,6 +3273,7 @@ impl Engine {
             Some(_) => return false,
             None => chain[0],
         };
+        self.settle_selection();
         self.selection = vec![next];
         self.touch();
         true
@@ -3258,22 +3345,46 @@ impl Engine {
     // ----- undo -----
 
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.nodes, prev));
-            self.retain_valid_selection();
-            self.validate_path_edit();
-            self.touch_doc();
-            self.touch();
+        self.settle_selection();
+        if let Some(step) = self.undo.pop() {
+            let back = self.restore(step);
+            self.redo.push(back);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.nodes, next));
-            self.retain_valid_selection();
-            self.validate_path_edit();
+        self.settle_selection();
+        if let Some(step) = self.redo.pop() {
+            let back = self.restore(step);
+            self.undo.push(back);
+        }
+    }
+
+    /// Goes to a step of the history, and returns the step that leads back.
+    fn restore(&mut self, step: Step) -> Step {
+        let selection = std::mem::replace(&mut self.selection, step.selection);
+        let nodes = step.nodes.map(|nodes| {
             self.touch_doc();
-            self.touch();
+            std::mem::replace(&mut self.nodes, nodes)
+        });
+        self.retain_valid_selection();
+        self.validate_path_edit();
+        self.settled = self.selection.clone();
+        self.edited = false;
+        self.touch();
+        Step { nodes, selection }
+    }
+
+    /// Records a changed selection as an undo step of its own, so that undo
+    /// after a misclick brings the selection back instead of taking away the
+    /// last edit. Everything that changes the selection or the document calls
+    /// this first. The document stays the same, so redo stays possible.
+    fn settle_selection(&mut self) {
+        if std::mem::take(&mut self.edited) {
+            self.settled = self.selection.clone();
+        } else if self.settled != self.selection {
+            let selection = std::mem::replace(&mut self.settled, self.selection.clone());
+            self.undo.push(Step { nodes: None, selection });
         }
     }
 
@@ -3469,8 +3580,17 @@ impl Engine {
         // (delta, snapped position, other box span on the perpendicular axis)
         let mut best_x: Option<(f64, f64, f64, f64)> = None;
         let mut best_y: Option<(f64, f64, f64, f64)> = None;
-        for n in &self.nodes {
-            if !n.visible || moved_ids.contains(&n.id) {
+        // The top level, and inside a frame or group the neighbours there. A
+        // group around the moved layers moves along, so it is no guide.
+        let parent = moved_ids.first().and_then(|&id| parent_of(&self.nodes, id));
+        let frame = parent.filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component));
+        let siblings = parent.map_or(&[][..], |p| &p.children);
+        let moves_along = |n: &Node| {
+            !matches!(n.kind, NodeKind::Frame | NodeKind::Component)
+                && moved_ids.iter().any(|&id| find_node(&n.children, id).is_some())
+        };
+        for n in self.nodes.iter().chain(frame).chain(siblings) {
+            if !n.visible || moved_ids.contains(&n.id) || moves_along(n) {
                 continue;
             }
             let (nx, ny, nx2, ny2) = n.world_aabb();
@@ -3613,6 +3733,7 @@ impl Engine {
 
     /// Immediate snapshot for one-shot edits (panel fields, delete, nudge).
     fn snapshot_now(&mut self) {
+        self.settle_selection();
         self.push_undo(self.nodes.clone());
         self.touch_doc();
     }
@@ -3621,17 +3742,19 @@ impl Engine {
     /// the oldest ones go once the history holds too much; the most recent
     /// steps always stay.
     fn push_undo(&mut self, snap: Vec<Node>) {
-        self.undo.push(snap);
+        self.undo.push(Step { nodes: Some(snap), selection: self.settled.clone() });
+        self.edited = true;
         self.redo.clear();
         let mut weight = 0;
+        let mut edits = 0;
         let keep = self
             .undo
             .iter()
             .rev()
-            .enumerate()
-            .take_while(|(i, step)| {
-                weight += doc_weight(step);
-                *i < MIN_UNDO_STEPS || weight <= MAX_UNDO_WEIGHT
+            .take_while(|step| {
+                weight += step.weight();
+                edits += usize::from(step.nodes.is_some());
+                edits <= MIN_UNDO_STEPS || weight <= MAX_UNDO_WEIGHT
             })
             .count();
         self.undo.drain(..self.undo.len() - keep);

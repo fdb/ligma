@@ -394,6 +394,8 @@ pub enum Needs {
     Some,
     Two,
     Three,
+    /// Layers to align, or one inside a frame.
+    Align,
 }
 
 commands! {
@@ -431,12 +433,12 @@ commands! {
     Instance "Object" "Create Instance" "" One,
     Hide "Object" "Show or Hide" "mod+shift+h" Some,
     Lock "Object" "Lock or Unlock" "mod+shift+l" Some,
-    AlignLeft "Arrange" "Align Left" "alt+a" Two,
-    AlignCenter "Arrange" "Align Horizontal Centers" "alt+h" Two,
-    AlignRight "Arrange" "Align Right" "alt+d" Two,
-    AlignTop "Arrange" "Align Top" "alt+w" Two,
-    AlignMiddle "Arrange" "Align Vertical Centers" "alt+v" Two,
-    AlignBottom "Arrange" "Align Bottom" "alt+s" Two,
+    AlignLeft "Arrange" "Align Left" "alt+a" Align,
+    AlignCenter "Arrange" "Align Horizontal Centers" "alt+h" Align,
+    AlignRight "Arrange" "Align Right" "alt+d" Align,
+    AlignTop "Arrange" "Align Top" "alt+w" Align,
+    AlignMiddle "Arrange" "Align Vertical Centers" "alt+v" Align,
+    AlignBottom "Arrange" "Align Bottom" "alt+s" Align,
     SpreadH "Arrange" "Distribute Horizontally" "" Three,
     SpreadV "Arrange" "Distribute Vertically" "" Three,
 }
@@ -463,6 +465,7 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::Some => n >= 1,
         Needs::Two => n >= 2,
         Needs::Three => n >= 3,
+        Needs::Align => s.engine.can_align(),
     }
 }
 
