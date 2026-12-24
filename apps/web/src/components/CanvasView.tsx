@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { fontMetrics, wrapLines } from "../lib/fontMetrics";
 import { TextEditorOverlay } from "./TextEditorOverlay";
@@ -119,7 +119,8 @@ export function CanvasView({
   }, [engine]);
 
   // Keyboard: tools, delete, undo/redo, duplicate, nudge, space-pan, save.
-  useEffect(() => {
+  // In a layout effect, so no key is lost once the canvas is on screen.
+  useLayoutEffect(() => {
     const isTyping = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
       return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
