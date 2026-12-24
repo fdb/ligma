@@ -1,0 +1,220 @@
+name: Release
+
+# A tag such as v0.2.0 becomes a release. Every night, main becomes the
+# "nightly" pre-release if the desktop app changed. A manual run on any other
+# branch signs a test build and keeps it with the run, without releasing it.
+on:
+  push:
+    tags: ["v*"]
+    branches: [claude/project-thread-4s02gk] # TEMPORARY: try the signing before merging
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "13.0" # keep equal to LSMinimumSystemVersion in Info.plist
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      channel: ${{ steps.plan.outputs.channel }}
+      version: ${{ steps.plan.outputs.version }}
+      number: ${{ steps.plan.outputs.number }}
+      dmg: ${{ steps.plan.outputs.dmg }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: |
+          build=true publish=false channel=nightly dmg=Ligma-nightly.dmg
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' apps/desktop/Cargo.toml | head -1)
+          case "$GITHUB_REF" in
+            refs/tags/v*)
+              publish=true channel=release dmg=Ligma.dmg version=${GITHUB_REF_NAME#v}
+              if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+                echo "::error::Name the tag like v1.2.3 or v1.2.3-beta.1, not $GITHUB_REF_NAME"
+                exit 1
+              fi ;;
+            refs/heads/main) publish=true ;;
+          esac
+          if [ "$GITHUB_EVENT_NAME" = schedule ] && git rev-parse -q --verify refs/tags/nightly >/dev/null &&
+            git diff --quiet refs/tags/nightly HEAD -- apps/desktop crates; then
+            build=false
+            echo "The desktop app has not changed since the last nightly." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          {
+            echo "build=$build"
+            echo "publish=$publish"
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "number=$(git rev-list --count HEAD)"
+            echo "dmg=$dmg"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - working-directory: apps/desktop
+        run: cargo test --locked
+
+  # Compiles without access to the signing secrets, because building runs code
+  # from every dependency.
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - working-directory: apps/desktop
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ligma-${{ matrix.target }}
+          path: apps/desktop/target/${{ matrix.target }}/release/ligma
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    needs: [plan, test, build]
+    runs-on: macos-26
+    environment: release
+    timeout-minutes: 60
+    env:
+      DMG: ${{ needs.plan.outputs.dmg }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: binaries
+      - name: Join the Apple silicon and Intel builds
+        run: |
+          lipo -create binaries/*/ligma -output ligma
+          lipo ligma -verify_arch arm64 x86_64
+      - name: Load the signing certificate
+        env:
+          P12: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          TEAM: ${{ secrets.APPLE_TEAM_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          printf %s "$P12" | base64 -D > "$RUNNER_TEMP/id.p12"
+          security import "$RUNNER_TEMP/id.p12" -k "$keychain" -f pkcs12 -P "$P12_PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/id.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          identity=$(security find-identity -v -p codesigning "$keychain" |
+            awk -v team="($TEAM)" '/"Developer ID Application: / && index($0, team) { print $2; exit }')
+          if [ -z "$identity" ]; then
+            echo "::error::The .p12 holds no valid Developer ID Application certificate for APPLE_TEAM_ID"
+            exit 1
+          fi
+          echo "SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          # Accept the App Store Connect key as the .p8 text or as base64.
+          case "$ASC_KEY_P8" in
+            *"BEGIN PRIVATE KEY"*) printf '%s\n' "$ASC_KEY_P8" ;;
+            *) printf %s "$ASC_KEY_P8" | base64 -D ;;
+          esac > "$RUNNER_TEMP/asc.p8"
+      - name: Sign and notarize
+        env:
+          LIGMA_BINARY: ${{ github.workspace }}/ligma
+          LIGMA_VERSION: ${{ needs.plan.outputs.version }}
+          LIGMA_BUILD: ${{ needs.plan.outputs.number }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          export ASC_KEY_FILE="$RUNNER_TEMP/asc.p8"
+          ./apps/desktop/release-mac.sh "$DMG"
+      - name: Remove the signing keys
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/asc.p8" "$RUNNER_TEMP/id.p12"
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+      - name: Open a document in the app from the disk image
+        timeout-minutes: 3
+        run: |
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$DMG"
+          ditto "$RUNNER_TEMP/dmg/Ligma.app" "$RUNNER_TEMP/Ligma.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          cp apps/desktop/demo.json Demo.ligma
+          open -a "$RUNNER_TEMP/Ligma.app" Demo.ligma
+          sleep 10
+          pgrep -x ligma
+          screencapture -x screen.png
+          pkill -x ligma
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signed
+          path: |
+            ${{ env.DMG }}
+            screen.png
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, sign]
+    if: needs.plan.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      DMG: ${{ needs.plan.outputs.dmg }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      NUMBER: ${{ needs.plan.outputs.number }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: signed
+      - name: Publish the tagged release
+        if: needs.plan.outputs.channel == 'release'
+        run: |
+          flags=()
+          case "$VERSION" in *-*) flags=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" "$DMG" --verify-tag --title "Ligma $VERSION" --generate-notes "${flags[@]}"
+      - name: Replace the nightly
+        if: needs.plan.outputs.channel == 'nightly'
+        run: |
+          title="Nightly $(date -u +%Y-%m-%d)"
+          notes="The latest state of main, build $NUMBER from $GITHUB_SHA. It is replaced every night the app changes, and may be broken."
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release upload nightly "$DMG" --clobber
+            gh release edit nightly --title "$title" --notes "$notes" --prerelease
+            # Last, so that a failed run is tried again the next night.
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          else
+            gh release create nightly "$DMG" --target "$GITHUB_SHA" --title "$title" --notes "$notes" --prerelease --latest=false
+          fi
