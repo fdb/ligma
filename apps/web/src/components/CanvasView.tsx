@@ -14,6 +14,8 @@ import type { MenuItem } from "./MenuBar";
 interface Props {
   engine: Engine;
   scene: Scene;
+  /** View-only access: pan, zoom and comments, but no editing. */
+  readOnly: boolean;
   onSave: () => void;
   onNotice: (message: string | null) => void;
   wrapRef: React.RefObject<HTMLDivElement | null>;
@@ -24,7 +26,7 @@ interface Props {
   onToggleCommentMode: () => void;
   onExitCommentMode: () => void;
   onAddComment: (x: number, y: number, body: string) => void;
-  onResolveComment: (id: string) => void;
+  onResolveComment?: (id: string) => void;
 }
 
 const toolKeys: Record<string, Tool> = {
@@ -37,6 +39,12 @@ const toolKeys: Record<string, Tool> = {
   h: "hand",
 };
 
+/** Shortcuts that leave the document alone: zoom, comments, Escape. */
+const isViewKey = (e: KeyboardEvent, mod: boolean) =>
+  mod
+    ? ["=", "+", "-", "0"].includes(e.key)
+    : e.key === "Escape" || (e.shiftKey && e.key === "1") || e.key.toLowerCase() === "c";
+
 type Overlay = { id: number; kind: "text" | "name" } | null;
 
 // CSS has no rotate cursor; the engine returns the "rotate" sentinel and
@@ -48,6 +56,7 @@ const ROTATE_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
 export function CanvasView({
   engine,
   scene,
+  readOnly,
   onSave,
   onNotice,
   wrapRef,
@@ -112,14 +121,34 @@ export function CanvasView({
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const r = canvas.getBoundingClientRect();
-      engine.wheel(e.deltaX, e.deltaY, e.ctrlKey || e.metaKey, e.clientX - r.left, e.clientY - r.top);
+      engine.wheel(
+        e.deltaX,
+        e.deltaY,
+        e.ctrlKey || e.metaKey,
+        e.clientX - r.left,
+        e.clientY - r.top,
+      );
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
   }, [engine]);
 
+  // Viewers hold the hand tool, which only pans. Loading a document resets
+  // the tool, so keep watching it.
+  const wasReadOnly = useRef(false);
+  useEffect(() => {
+    if (readOnly && scene.tool !== "hand") {
+      engine.exit_path_edit();
+      engine.clear_selection();
+      engine.set_tool("hand");
+    } else if (!readOnly && wasReadOnly.current) {
+      engine.set_tool("select");
+    }
+    wasReadOnly.current = readOnly;
+  }, [engine, readOnly, scene.tool]);
+
   // Keyboard: tools, delete, undo/redo, duplicate, nudge, space-pan, save.
-  // In a layout effect, so no key is lost once the canvas is on screen.
+  // A layout effect, so that a key pressed as soon as the canvas shows counts.
   useLayoutEffect(() => {
     const isTyping = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement;
@@ -129,6 +158,7 @@ export function CanvasView({
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
+      if (readOnly && !isViewKey(e, mod)) return;
 
       if (mod && e.key.toLowerCase() === "z") {
         e.preventDefault();
@@ -189,6 +219,7 @@ export function CanvasView({
           return;
         }
         onExitCommentMode();
+        if (readOnly) return;
         engine.clear_selection();
         // Leaving the pen tool commits the in-progress path (engine-side).
         engine.set_tool("select");
@@ -231,7 +262,7 @@ export function CanvasView({
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("keyup", onKeyUp);
     };
-  }, [engine, onSave, wrapRef, onToggleCommentMode, onExitCommentMode]);
+  }, [engine, readOnly, onSave, wrapRef, onToggleCommentMode, onExitCommentMode]);
 
   const pos = (e: React.PointerEvent | React.MouseEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -239,6 +270,7 @@ export function CanvasView({
   };
 
   const onDoubleClick = (e: React.MouseEvent) => {
+    if (readOnly) return;
     // Read fresh engine state, not the React snapshot: the dblclick's own
     // pointer events bump the engine generation and this handler runs
     // before the next rAF sync catches React up.
@@ -277,6 +309,7 @@ export function CanvasView({
 
   const onContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const { x, y } = pos(e);
     const hit = engine.node_at(x, y);
     const live: Scene = JSON.parse(engine.scene());
@@ -398,6 +431,7 @@ export function CanvasView({
 
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
+    if (readOnly) return;
     const file = e.dataTransfer.files?.[0];
     if (!file || !(isSvg(file) || file.type.startsWith("image/"))) return;
     const r = canvasRef.current!.getBoundingClientRect();
@@ -488,12 +522,7 @@ export function CanvasView({
           style={{ left: p.x * scene.zoom + scene.panX, top: p.y * scene.zoom + scene.panY }}
         >
           <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden>
-            <path
-              d="M2 1l5 13 2-5.5L14.5 7z"
-              fill={p.color}
-              stroke="#ffffff"
-              strokeWidth="1.2"
-            />
+            <path d="M2 1l5 13 2-5.5L14.5 7z" fill={p.color} stroke="#ffffff" strokeWidth="1.2" />
           </svg>
           <span
             className="mt-0.5 ml-3 block w-max rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-sm"

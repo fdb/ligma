@@ -8,7 +8,8 @@ interface Props {
   mode: boolean; // comment tool active: clicks place a new pin
   onExitMode: () => void;
   onAdd: (x: number, y: number, body: string) => void;
-  onResolve: (id: string) => void;
+  /** Absent for people who may only view. */
+  onResolve?: (id: string) => void;
 }
 
 /** Comment pins + popovers, drawn over the canvas in screen space. */
@@ -70,15 +71,17 @@ export function CommentsLayer({ scene, comments, mode, onExitMode, onAdd, onReso
             </span>
           </div>
           <p className="text-[12px] leading-5 whitespace-pre-wrap text-zinc-800">{open.body}</p>
-          <button
-            onClick={() => {
-              onResolve(open.id);
-              setOpenId(null);
-            }}
-            className="mt-2 h-6 rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:border-sky-300 hover:text-sky-700"
-          >
-            Resolve
-          </button>
+          {onResolve && (
+            <button
+              onClick={() => {
+                onResolve(open.id);
+                setOpenId(null);
+              }}
+              className="mt-2 h-6 rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:border-sky-300 hover:text-sky-700"
+            >
+              Resolve
+            </button>
+          )}
         </div>
       )}
 
