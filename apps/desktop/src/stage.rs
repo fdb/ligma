@@ -5,11 +5,11 @@ use std::path::PathBuf;
 
 use ligma_render::NodeKind;
 use rune::{
-    Color, Cursor, Cx, Drag, El, InputPress, MagnifyEvent, Phase, PointerButton, PointerEvent, PopupItem, PopupMenu,
+    Color, Cursor, Cx, Drag, El, InputPress, MagnifyEvent, Phase, PointerButton, PointerEvent, PopupMenu,
     Tx, WheelEvent, el, text_input,
 };
 
-use crate::app::{Cmd, GROUP_STARTS, Press, State, available, command, place_files, run};
+use crate::app::{Cmd, GROUP_STARTS, Press, State, command, menu_item, place_files, run};
 use crate::painter::RunePainter;
 use crate::typing;
 use crate::ui::{self, field_input};
@@ -315,12 +315,7 @@ fn context_menu(s: &mut State, x: f64, y: f64, tx: &mut Tx) {
         if GROUP_STARTS.contains(&cmd) && cmd != Cmd::Cut || matches!(cmd, Cmd::Front | Cmd::Export) {
             menu = menu.separator();
         }
-        let c = command(cmd);
-        let mut item = PopupItem::new(c.title, c.title).enabled(available(s, cmd));
-        if let Ok(keys) = c.keys.parse() {
-            item = item.key_equivalent(keys);
-        }
-        menu = menu.item(item);
+        menu = menu.item(menu_item(s, cmd));
     }
     let at = (s.canvas[0] + x as f32, s.canvas[1] + y as f32);
     tx.popup_menu(menu, at, move |s: &mut State, picked, tx| {

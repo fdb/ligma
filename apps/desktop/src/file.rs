@@ -56,7 +56,7 @@ pub fn read(path: &Path) -> Result<Loaded, String> {
     decode(json).ok_or_else(|| format!("“{}” isn't a Ligma file, or it is damaged.", name(path)))
 }
 
-fn decode(json: String) -> Option<Loaded> {
+pub fn decode(json: String) -> Option<Loaded> {
     let extras: Extras = serde_json::from_str(&json).ok()?;
     let mut assets = Vec::new();
     for (key, data) in extras.assets {
@@ -92,6 +92,30 @@ pub fn write(path: &Path, contents: &[u8]) -> io::Result<()> {
 pub fn name(path: &Path) -> String {
     path.file_stem().map_or_else(|| "Untitled".to_string(), |n| n.to_string_lossy().into_owned())
 }
+
+/// The documents opened or saved last, newest first, without those that are
+/// gone.
+pub fn recent(dir: &Path) -> Vec<PathBuf> {
+    let list: Vec<PathBuf> =
+        std::fs::read(dir.join(RECENT)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    list.into_iter().filter(|p| p.exists()).collect()
+}
+
+/// Moves a document to the top of the recent ones.
+pub fn remember(dir: &Path, path: &Path) {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut list = recent(dir);
+    list.retain(|p| *p != path);
+    list.insert(0, path);
+    list.truncate(10);
+    // Losing this list is not worth interrupting anyone for.
+    if let Ok(json) = serde_json::to_vec(&list) {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = write(&dir.join(RECENT), &json);
+    }
+}
+
+const RECENT: &str = "Recent.json";
 
 /// This session's crash backup. A lock held for as long as the app runs tells
 /// a later launch which backups belong to a session that never ended.

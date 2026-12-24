@@ -1,6 +1,8 @@
 //! Read access for native front ends, which look at the document directly
 //! instead of through [`Engine::scene`]'s JSON.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 impl Engine {
@@ -89,18 +91,26 @@ impl Engine {
         self.touch();
     }
 
-    /// Content hashes of every image the document or its undo history uses.
-    pub fn image_keys(&self) -> std::collections::BTreeSet<String> {
-        fn collect(list: &[Node], out: &mut std::collections::BTreeSet<String>) {
-            for n in list {
-                if !n.image.is_empty() {
-                    out.insert(n.image.clone());
-                }
-                collect(&n.children, out);
-            }
-        }
-        let mut out = std::collections::BTreeSet::new();
-        collect(&self.nodes, &mut out);
+    /// Content hashes of every image the document uses.
+    pub fn image_keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        collect_images(&self.nodes, &mut out);
         out
+    }
+
+    /// Content hashes of every image among the copied nodes.
+    pub fn clipboard_image_keys(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        collect_images(&self.clipboard, &mut out);
+        out
+    }
+}
+
+fn collect_images(list: &[Node], out: &mut BTreeSet<String>) {
+    for n in list {
+        if !n.image.is_empty() {
+            out.insert(n.image.clone());
+        }
+        collect_images(&n.children, out);
     }
 }
