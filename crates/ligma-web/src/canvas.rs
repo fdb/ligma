@@ -32,6 +32,7 @@ impl CanvasPainter<'_> {
                     match *el {
                         PathEl::Move(x, y) => ctx.move_to(x, y),
                         PathEl::Line(x, y) => ctx.line_to(x, y),
+                        PathEl::Quad(x1, y1, x, y) => ctx.quadratic_curve_to(x1, y1, x, y),
                         PathEl::Cubic(x1, y1, x2, y2, x, y) => ctx.bezier_curve_to(x1, y1, x2, y2, x, y),
                         PathEl::Close => ctx.close_path(),
                     }

@@ -10,6 +10,7 @@ use crate::model::Paint;
 pub enum PathEl {
     Move(f64, f64),
     Line(f64, f64),
+    Quad(f64, f64, f64, f64),
     Cubic(f64, f64, f64, f64, f64, f64),
     Close,
 }

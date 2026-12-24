@@ -11,6 +11,8 @@ pub mod render;
 pub mod svg;
 pub mod text;
 pub mod tree;
+#[cfg(feature = "typeset")]
+pub mod typeset;
 
 pub use model::*;
 pub use painter::*;

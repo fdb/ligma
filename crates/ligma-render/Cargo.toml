@@ -4,5 +4,16 @@ version = "0.1.0"
 edition = "2021"
 description = "Ligma's document model, geometry, text layout and drawing. No editing state, no platform code."
 
+[features]
+# Shaping text into glyph outlines, for platforms that don't have a text
+# engine of their own. The web build leaves it off and uses the browser's.
+typeset = ["dep:harfrust", "dep:unicode-bidi", "dep:unicode-script"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+harfrust = { version = "0.16", optional = true }
+unicode-bidi = { version = "0.3", optional = true }
+unicode-script = { version = "0.5", optional = true }
+
+[dev-dependencies]
+serde_json = "1"
