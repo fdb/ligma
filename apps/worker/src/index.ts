@@ -9,8 +9,9 @@ import {
   type Role,
 } from "./access";
 import { accountsEnabled, auth, session } from "./auth";
+import { deleteExpired } from "./cleanup";
 import { sha256 } from "./crypto";
-import type { AppEnv } from "./env";
+import type { AppEnv, Bindings } from "./env";
 
 export { DocumentObject } from "./document";
 
@@ -334,8 +335,12 @@ app.put("/api/documents/:id", async (c) => {
     c.req.query("session"),
     expected === undefined ? undefined : Number(expected),
   );
+  if (!saved) return c.text("not found", 404);
   c.header("ETag", etag(saved.version));
   return saved.ok ? c.body(null, 204) : c.text("a newer version exists", 412);
 });
 
-export default app;
+export default {
+  fetch: app.fetch,
+  scheduled: (_event, env) => deleteExpired(env),
+} satisfies ExportedHandler<Bindings>;

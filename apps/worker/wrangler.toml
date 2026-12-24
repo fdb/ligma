@@ -9,6 +9,10 @@ directory = "../web/dist"
 not_found_handling = "single-page-application"
 run_worker_first = ["/api/*"]
 
+# Deletes unclaimed files (src/cleanup.ts).
+[triggers]
+crons = ["17 * * * *"]
+
 [[durable_objects.bindings]]
 name = "DOCUMENT"
 class_name = "DocumentObject"

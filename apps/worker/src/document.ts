@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { EXPIRED } from "./access";
 import type { Bindings } from "./env";
 
 const EMPTY_DOC = '{"nodes":[],"next_id":1}';
@@ -120,21 +121,52 @@ export class DocumentObject extends DurableObject<Bindings> {
    * Stores a new version. With `expected`, only if that is still the
    * current version. Saves queue up behind each other: D1 and R2 calls let
    * other requests in between, so two saves could otherwise read the same
-   * version and overwrite each other's blob.
+   * version and overwrite each other's blob. Null if the document is gone.
    */
   save(
     id: string,
     body: string,
     session?: string,
     expected?: number,
-  ): Promise<{ ok: boolean; version: number }> {
-    const run = this.saving.then(() => this.saveNow(id, body, session, expected));
+  ): Promise<{ ok: boolean; version: number } | null> {
+    return this.enqueue(() => this.saveNow(id, body, session, expected));
+  }
+
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.saving.then(task);
     this.saving = run.catch(() => {});
     return run;
   }
 
+  /** Deletes the document if it is still unclaimed and expired. */
+  deleteExpired(id: string): Promise<boolean> {
+    return this.enqueue(async () => {
+      const db = this.env.DB;
+      // One transaction, and the first statement checks again: the file may
+      // have been claimed or changed since the cleanup listed it.
+      const gone = "NOT EXISTS (SELECT 1 FROM documents WHERE id = ?1)";
+      const [doc] = await db.batch([
+        db.prepare(`DELETE FROM documents AS d WHERE d.id = ? AND ${EXPIRED}`).bind(id),
+        db.prepare(`DELETE FROM document_access WHERE doc_id = ?1 AND ${gone}`).bind(id),
+        db.prepare(`DELETE FROM comments WHERE doc_id = ?1 AND ${gone}`).bind(id),
+      ]);
+      if (doc.meta.changes !== 1) return false;
+
+      // Content last: if this stops halfway, what stays behind is unreachable.
+      const prefix = `docs/${id}/`;
+      for (;;) {
+        const { objects, truncated } = await this.env.DOCS.list({ prefix });
+        if (objects.length) await this.env.DOCS.delete(objects.map((o) => o.key));
+        if (!truncated) break;
+      }
+      await this.accessChanged();
+      return true;
+    });
+  }
+
   private async saveNow(id: string, body: string, session?: string, expected?: number) {
-    const current = (await this.currentVersion(id)) ?? 0;
+    const current = await this.currentVersion(id);
+    if (current === null) return null;
     if (expected !== undefined && expected !== current) return { ok: false, version: current };
     const version = current + 1;
 
@@ -142,12 +174,8 @@ export class DocumentObject extends DurableObject<Bindings> {
     // version stays current and the orphaned blob is harmless.
     await this.env.DOCS.put(docKey(id, version), body);
     await this.env.DB.prepare(
-      `INSERT INTO documents (id, name, current_version, size)
-       VALUES (?1, ?1, ?2, ?3)
-       ON CONFLICT(id) DO UPDATE SET
-         updated_at = datetime('now'),
-         current_version = ?2,
-         size = ?3`,
+      `UPDATE documents SET updated_at = datetime('now'), current_version = ?2, size = ?3
+       WHERE id = ?1`,
     )
       .bind(id, version, body.length)
       .run();
