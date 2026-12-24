@@ -85,3 +85,18 @@ fn rotated_layers_align_by_what_is_seen() {
     let left = e.node(b).unwrap().world_aabb().0;
     assert!(left.abs() < 1e-9, "{left}");
 }
+
+#[test]
+fn deeply_grouped_layers_open_again() {
+    let mut e = Engine::new();
+    e.set_tool("rect");
+    e.pointer_down(0.0, 0.0, false, false, false);
+    e.pointer_move(50.0, 50.0, false, false);
+    e.pointer_up();
+    for _ in 0..100 {
+        e.frame_selection();
+    }
+    let saved = e.to_json();
+    assert!(Engine::new().load_json(&saved));
+    assert!(!Engine::new().load_json(&"[".repeat(1_000_000)));
+}
