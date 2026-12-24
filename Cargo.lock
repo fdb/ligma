@@ -66,13 +66,29 @@ dependencies = [
 ]
 
 [[package]]
-name = "ligma-core"
+name = "ligma-editor"
+version = "0.1.0"
+dependencies = [
+ "ligma-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "ligma-render"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "ligma-web"
 version = "0.1.0"
 dependencies = [
  "console_error_panic_hook",
  "js-sys",
- "serde",
- "serde_json",
+ "ligma-editor",
+ "ligma-render",
  "wasm-bindgen",
  "web-sys",
 ]

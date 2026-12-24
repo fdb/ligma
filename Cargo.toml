@@ -1,5 +1,8 @@
 [workspace]
-members = ["crates/ligma-core"]
+members = ["crates/ligma-render", "crates/ligma-editor", "crates/ligma-web"]
+# The desktop app is its own workspace: it depends on the Rune repository,
+# which the web build should not have to download.
+exclude = ["apps/desktop"]
 resolver = "2"
 
 [profile.release]

@@ -28,7 +28,7 @@ export function fontMetrics(size: number, family = "Hanken Grotesk") {
   };
 }
 
-/** Same greedy word wrap as the engine (ligma-core wrap_text), measured
+/** Same greedy word wrap as the engine (ligma-render wrap_text), measured
  * with the same font string, so the overlay editor's line count matches
  * what the canvas drew. */
 export function wrapLines(

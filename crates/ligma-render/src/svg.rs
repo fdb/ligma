@@ -3,19 +3,42 @@
 use crate::geometry::*;
 use crate::text::*;
 use crate::tree::*;
-use crate::*;
-use std::collections::HashMap;
+use crate::model::*;
+use crate::painter::TextMeasure;
 
-pub(crate) fn xml_escape(s: &str) -> String {
+pub fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
 
+/// Measures nothing: text breaks only at its own newlines.
+pub struct NoWrap;
+
+impl TextMeasure for NoWrap {
+    fn text_width(&mut self, _: &str, _: &crate::painter::Font) -> f64 {
+        0.0
+    }
+}
+
+/// Serializes one node's subtree as a standalone SVG document. `measure`
+/// decides where text wraps.
+pub fn export_svg(root: &[Node], id: u32, measure: &mut dyn TextMeasure) -> Option<String> {
+    let n = find_node(root, id)?;
+    let mut out = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
+        w = n.w,
+        h = n.h
+    );
+    svg_node(n, -n.x, -n.y, &mut out, measure, root, 0);
+    out.push_str("</svg>");
+    Some(out)
+}
+
 /// Emits a paint server for gradient paints (returns the fill value).
 /// Solid paints just return their escaped color.
-pub(crate) fn svg_fill(p: &Paint, uid: &str, out: &mut String, x: f64, y: f64, w: f64, h: f64) -> String {
+pub fn svg_fill(p: &Paint, uid: &str, out: &mut String, x: f64, y: f64, w: f64, h: f64) -> String {
     if !["linear", "radial"].contains(&p.kind.as_str()) || p.stops.len() < 2 {
         return xml_escape(&p.color);
     }
@@ -67,7 +90,7 @@ fn rotate_attr(n: &Node, ox: f64, oy: f64) -> String {
     format!(r#" transform="rotate({} {} {})""#, n.rotation, cx + ox, cy + oy)
 }
 
-pub(crate) fn path_d(points: &[Anchor], closed: bool, ox: f64, oy: f64) -> String {
+pub fn path_d(points: &[Anchor], closed: bool, ox: f64, oy: f64) -> String {
     if points.is_empty() {
         return String::new();
     }
@@ -92,12 +115,12 @@ pub(crate) fn path_d(points: &[Anchor], closed: bool, ox: f64, oy: f64) -> Strin
     d
 }
 
-pub(crate) fn svg_node(
+pub fn svg_node(
     n: &Node,
     ox: f64,
     oy: f64,
     out: &mut String,
-    layouts: &HashMap<u32, Vec<String>>,
+    measure: &mut dyn TextMeasure,
     root: &[Node],
     depth: u32,
 ) {
@@ -115,7 +138,7 @@ pub(crate) fn svg_node(
     match n.kind {
         NodeKind::Group => {
             for c in &n.children {
-                svg_node(c, ox, oy, out, layouts, root, depth);
+                svg_node(c, ox, oy, out, measure, root, depth);
             }
         }
         NodeKind::Instance => {
@@ -135,7 +158,7 @@ pub(crate) fn svg_node(
                     x - m.x * fx,
                     y - m.y * fy
                 ));
-                svg_node(m, 0.0, 0.0, out, layouts, root, depth + 1);
+                svg_node(m, 0.0, 0.0, out, measure, root, depth + 1);
                 out.push_str("</g>");
             }
         }
@@ -162,12 +185,12 @@ pub(crate) fn svg_node(
                     n.w, n.h, id = n.id
                 ));
                 for c in &n.children {
-                    svg_node(c, ox, oy, out, layouts, root, depth);
+                    svg_node(c, ox, oy, out, measure, root, depth);
                 }
                 out.push_str("</g>");
             } else {
                 for c in &n.children {
-                    svg_node(c, ox, oy, out, layouts, root, depth);
+                    svg_node(c, ox, oy, out, measure, root, depth);
                 }
             }
         }
@@ -189,45 +212,19 @@ pub(crate) fn svg_node(
             }
         }
         NodeKind::Text => {
-            // Line breaks come from the last canvas render (the only
-            // place real measurement exists); fall back to raw lines.
-            let fallback: Vec<String> = n.text.split('\n').map(str::to_string).collect();
-            let lines = layouts.get(&n.id).unwrap_or(&fallback);
+            let lines = layout_text(n, measure);
             let styles = char_styles(n);
-            // Per-line slot heights mirror the canvas: 1.4× the tallest
-            // run, runs sharing a ~0.8em baseline.
-            let line_offs: Vec<usize> = {
-                let mut offs = Vec::with_capacity(lines.len());
-                let mut off = 0;
-                for line in lines {
-                    offs.push(off);
-                    off += line.chars().count() + 1;
-                }
-                offs
-            };
-            let heights: Vec<f64> = lines
-                .iter()
-                .zip(&line_offs)
-                .map(|(line, &off)| line_max_size(n, &styles, line, off) * LINE_HEIGHT)
-                .collect();
-            let block: f64 = heights.iter().sum();
-            let y0 = match n.text_valign.as_str() {
-                "top" => y,
-                "bottom" => y + n.h - block,
-                _ => y + (n.h - block) / 2.0,
-            };
             let (anchor, tx) = match n.text_align.as_str() {
                 "center" => ("middle", x + n.w / 2.0),
                 "right" => ("end", x + n.w),
                 _ => ("start", x),
             };
             for p in &n.fills {
-                let mut y_cur = y0;
-                for ((line, &off), &lh) in lines.iter().zip(&line_offs).zip(&heights) {
-                    let max_size = lh / LINE_HEIGHT;
-                    let ty = y_cur + (lh - max_size) / 2.0 + max_size * 0.8;
+                for line in &lines {
+                    let max_size = line.height / LINE_HEIGHT;
+                    let ty = line.y + oy + (line.height - max_size) / 2.0 + max_size * 0.8;
                     let mut body = String::new();
-                    for (seg, st) in line_segments(&styles, line, off) {
+                    for (seg, st) in line_segments(&styles, &line.text, line.start) {
                         if st.is_plain() {
                             body.push_str(&xml_escape(&seg));
                         } else {
@@ -261,7 +258,6 @@ pub(crate) fn svg_node(
                         xml_escape(&n.font_family), n.font_size, xml_escape(&p.color), p.opacity, body,
                         rot = rotate_attr(n, ox, oy)
                     ));
-                    y_cur += lh;
                 }
             }
         }
@@ -291,9 +287,9 @@ pub(crate) fn svg_node(
             let mut d = String::new();
             for ring in bool_rings(n) {
                 let Some(&(fx, fy)) = ring.first() else { continue };
-                d.push_str(&format!("M {} {} ", fx - ox, fy - oy));
+                d.push_str(&format!("M {} {} ", fx + ox, fy + oy));
                 for &(px, py) in &ring[1..] {
-                    d.push_str(&format!("L {} {} ", px - ox, py - oy));
+                    d.push_str(&format!("L {} {} ", px + ox, py + oy));
                 }
                 d.push_str("Z ");
             }

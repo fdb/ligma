@@ -1,0 +1,8 @@
+[package]
+name = "ligma-render"
+version = "0.1.0"
+edition = "2021"
+description = "Ligma's document model, geometry, text layout and drawing. No editing state, no platform code."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }

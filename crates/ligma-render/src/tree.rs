@@ -5,7 +5,7 @@ use crate::geometry::{bool_rings, sync_path_bounds};
 use crate::model::rotate_point;
 use crate::{Node, NodeKind};
 
-pub(crate) fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
+pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
     for n in nodes {
         if n.id == id {
             return Some(n);
@@ -17,7 +17,7 @@ pub(crate) fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
     None
 }
 
-pub(crate) fn find_node_mut(nodes: &mut [Node], id: u32) -> Option<&mut Node> {
+pub fn find_node_mut(nodes: &mut [Node], id: u32) -> Option<&mut Node> {
     for n in nodes {
         if n.id == id {
             return Some(n);
@@ -31,7 +31,7 @@ pub(crate) fn find_node_mut(nodes: &mut [Node], id: u32) -> Option<&mut Node> {
 
 /// Index path from the root list to the node (last entry is the index in
 /// its parent's list).
-pub(crate) fn path_to(nodes: &[Node], id: u32) -> Option<Vec<usize>> {
+pub fn path_to(nodes: &[Node], id: u32) -> Option<Vec<usize>> {
     for (i, n) in nodes.iter().enumerate() {
         if n.id == id {
             return Some(vec![i]);
@@ -46,7 +46,7 @@ pub(crate) fn path_to(nodes: &[Node], id: u32) -> Option<Vec<usize>> {
 }
 
 /// The sibling list containing the node a path points at.
-pub(crate) fn list_at<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> &'a mut Vec<Node> {
+pub fn list_at<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> &'a mut Vec<Node> {
     let mut list = nodes;
     for &i in &path[..path.len() - 1] {
         list = &mut list[i].children;
@@ -55,12 +55,12 @@ pub(crate) fn list_at<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> &'a mut V
 }
 
 /// Whether `id` lives anywhere inside `ancestor`'s subtree.
-pub(crate) fn is_within(root: &[Node], ancestor: u32, id: u32) -> bool {
+pub fn is_within(root: &[Node], ancestor: u32, id: u32) -> bool {
     find_node(root, ancestor).is_some_and(|a| find_node(&a.children, id).is_some())
 }
 
 /// The direct parent of a node, if it isn't at the root.
-pub(crate) fn parent_of(nodes: &[Node], id: u32) -> Option<&Node> {
+pub fn parent_of(nodes: &[Node], id: u32) -> Option<&Node> {
     for n in nodes {
         if n.children.iter().any(|c| c.id == id) {
             return Some(n);
@@ -72,7 +72,7 @@ pub(crate) fn parent_of(nodes: &[Node], id: u32) -> Option<&Node> {
     None
 }
 
-pub(crate) fn shift_subtree(n: &mut Node, dx: f64, dy: f64) {
+pub fn shift_subtree(n: &mut Node, dx: f64, dy: f64) {
     n.x += dx;
     n.y += dy;
     for a in n.points.iter_mut().chain(n.inner.iter_mut().flatten()) {
@@ -92,7 +92,7 @@ pub(crate) fn shift_subtree(n: &mut Node, dx: f64, dy: f64) {
 /// new one anchored at (nx,ny). Frame children don't scale (Figma
 /// constraints): they keep their offset from the frame's top-left, only
 /// shifting when that corner moves.
-pub(crate) fn resize_subtree(n: &mut Node, bx: f64, by: f64, nx: f64, ny: f64, fx: f64, fy: f64) {
+pub fn resize_subtree(n: &mut Node, bx: f64, by: f64, nx: f64, ny: f64, fx: f64, fy: f64) {
     let (ox, oy) = (n.x, n.y);
     n.x = nx + (n.x - bx) * fx;
     n.y = ny + (n.y - by) * fy;
@@ -121,7 +121,7 @@ pub(crate) fn resize_subtree(n: &mut Node, bx: f64, by: f64, nx: f64, ny: f64, f
 /// Leaf nodes accumulate the rotation and their center orbits the pivot;
 /// containers cascade to children (their own box is derived); paths bake
 /// the turn into their anchors. Stored geometry stays world-true.
-pub(crate) fn rotate_subtree(n: &mut Node, cx: f64, cy: f64, deg: f64) {
+pub fn rotate_subtree(n: &mut Node, cx: f64, cy: f64, deg: f64) {
     match n.kind {
         NodeKind::Path => {
             for a in n.points.iter_mut().chain(n.inner.iter_mut().flatten()) {
@@ -152,7 +152,7 @@ pub(crate) fn rotate_subtree(n: &mut Node, cx: f64, cy: f64, deg: f64) {
     }
 }
 
-pub(crate) fn round_subtree(n: &mut Node) {
+pub fn round_subtree(n: &mut Node) {
     // Rounding a path's box without its anchors would desync them, and
     // rounding anchors would warp curves — leave paths exact.
     if n.kind == NodeKind::Path {
@@ -167,7 +167,7 @@ pub(crate) fn round_subtree(n: &mut Node) {
     }
 }
 
-pub(crate) fn assign_fresh_ids(n: &mut Node, next_id: &mut u32) {
+pub fn assign_fresh_ids(n: &mut Node, next_id: &mut u32) {
     n.id = *next_id;
     *next_id += 1;
     for c in &mut n.children {
@@ -175,7 +175,7 @@ pub(crate) fn assign_fresh_ids(n: &mut Node, next_id: &mut u32) {
     }
 }
 
-pub(crate) fn count_kind(nodes: &[Node], kind: NodeKind) -> usize {
+pub fn count_kind(nodes: &[Node], kind: NodeKind) -> usize {
     nodes
         .iter()
         .map(|n| usize::from(n.kind == kind) + count_kind(&n.children, kind))
@@ -183,7 +183,7 @@ pub(crate) fn count_kind(nodes: &[Node], kind: NodeKind) -> usize {
 }
 
 /// Recompute every group's rect as the union of its children, bottom-up.
-pub(crate) fn recompute_group_bounds(nodes: &mut [Node]) {
+pub fn recompute_group_bounds(nodes: &mut [Node]) {
     for n in nodes {
         recompute_group_bounds(&mut n.children);
         if n.kind == NodeKind::Group && !n.children.is_empty() {
@@ -216,7 +216,7 @@ pub(crate) fn recompute_group_bounds(nodes: &mut [Node]) {
 }
 
 /// Remove groups that lost all their children (e.g. after deletes).
-pub(crate) fn dissolve_empty_groups(nodes: &mut Vec<Node>) {
+pub fn dissolve_empty_groups(nodes: &mut Vec<Node>) {
     for n in nodes.iter_mut() {
         dissolve_empty_groups(&mut n.children);
     }

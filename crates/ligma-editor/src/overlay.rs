@@ -1,0 +1,216 @@
+//! The editor canvas: the document under the camera, with selection
+//! outlines, handles, guides and tool previews on top.
+
+use super::*;
+
+const SKY: &str = "#0ea5e9";
+const SKY_LIGHT: &str = "#38bdf8";
+const CANVAS: &str = "#e9e9ec";
+const GUIDE: &str = "#f43f5e";
+
+/// Draws editor chrome in world coordinates at screen-constant sizes.
+struct Chrome<'a> {
+    p: &'a mut dyn Painter,
+    zoom: f64,
+}
+
+impl Chrome<'_> {
+    fn fill_box(&mut self, x: f64, y: f64, w: f64, h: f64, color: &str, alpha: f64) {
+        let r = RoundedRect::new(x, y, w, h, 0.0);
+        self.p.fill(Outline::Rect(r), &Paint::solid(color, 1.0), Bounds { x, y, w, h }, alpha);
+    }
+
+    fn stroke_box(&mut self, x: f64, y: f64, w: f64, h: f64, px: f64, color: &str) {
+        let r = RoundedRect::new(x, y, w, h, 0.0);
+        self.p.stroke(Outline::Rect(r), color, px / self.zoom, 1.0);
+    }
+
+    fn path(&mut self, path: &[PathEl], px: f64, color: &str) {
+        self.p.stroke(Outline::Path(path, FillRule::NonZero), color, px / self.zoom, 1.0);
+    }
+
+    fn line(&mut self, a: (f64, f64), b: (f64, f64), px: f64, color: &str) {
+        self.path(&[PathEl::Move(a.0, a.1), PathEl::Line(b.0, b.1)], px, color);
+    }
+
+    /// A square handle `size` screen pixels wide, centered on a point.
+    fn square(&mut self, x: f64, y: f64, size: f64, fill: &str) {
+        let s = size / self.zoom;
+        self.fill_box(x - s / 2.0, y - s / 2.0, s, s, fill, 1.0);
+        self.stroke_box(x - s / 2.0, y - s / 2.0, s, s, 1.0, SKY);
+    }
+
+    fn circle(&mut self, x: f64, y: f64, radius: f64) -> Vec<PathEl> {
+        let r = radius / self.zoom;
+        contour_path(&ellipse_contour(x - r, y - r, r * 2.0, r * 2.0), true)
+    }
+
+    fn dot(&mut self, x: f64, y: f64, radius: f64) {
+        let path = self.circle(x, y, radius);
+        let r = radius / self.zoom;
+        let b = Bounds { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0 };
+        self.p.fill(Outline::Path(&path, FillRule::NonZero), &Paint::solid("#ffffff", 1.0), b, 1.0);
+        self.path(&path, 1.0, SKY);
+    }
+
+    fn marquee(&mut self, ox: f64, oy: f64, cx: f64, cy: f64) {
+        let (x, y, w, h) = (ox.min(cx), oy.min(cy), (cx - ox).abs(), (cy - oy).abs());
+        self.fill_box(x, y, w, h, SKY, 0.08);
+        self.stroke_box(x, y, w, h, 1.0, SKY);
+    }
+}
+
+impl Engine {
+    /// Draws the canvas at a size in screen points. The painter's space on
+    /// entry is screen points with the origin at the canvas's top-left.
+    pub fn render(&self, p: &mut dyn Painter, width: f64, height: f64) {
+        let screen = Bounds { x: 0.0, y: 0.0, w: width, h: height };
+        p.fill(
+            Outline::Rect(RoundedRect::new(0.0, 0.0, width, height, 0.0)),
+            &Paint::solid(CANVAS, 1.0),
+            screen,
+            1.0,
+        );
+        p.push_transform(Affine {
+            a: self.zoom,
+            d: self.zoom,
+            e: self.pan_x,
+            f: self.pan_y,
+            ..Affine::IDENTITY
+        });
+        let (x, y) = self.to_world(0.0, 0.0);
+        let scene = Scene {
+            root: &self.nodes,
+            zoom: self.zoom,
+            skip_text: self.editing,
+            visible: Some(Bounds { x, y, w: width / self.zoom, h: height / self.zoom }),
+        };
+        for n in &self.nodes {
+            draw_node(p, n, 1.0, &scene, 0);
+        }
+
+        let mut c = Chrome { p, zoom: self.zoom };
+        if let Some(n) = self
+            .hovered
+            .filter(|id| !self.selection.contains(id))
+            .and_then(|id| find_node(&self.nodes, id))
+        {
+            stroke_node_outline(c.p, n, SKY_LIGHT, 1.5 / self.zoom);
+        }
+        // Vector-edit mode replaces the selection chrome with anchors.
+        match &self.path_edit {
+            None => self.draw_selection(&mut c),
+            Some(pe) => self.draw_path_edit(&mut c, pe),
+        }
+        if let Drag::Marquee { ox, oy, cx, cy, .. } = self.drag {
+            c.marquee(ox, oy, cx, cy);
+        }
+        for g in &self.guides {
+            let (a, b) = if g.vertical {
+                ((g.pos, g.from), (g.pos, g.to))
+            } else {
+                ((g.from, g.pos), (g.to, g.pos))
+            };
+            c.line(a, b, 1.0, GUIDE);
+        }
+        if let Some(pen) = &self.pen {
+            draw_pen(&mut c, pen);
+        }
+        p.pop();
+        self.draw_frame_labels(p);
+    }
+
+    /// Outlines, then resize handles on the joint bounding box.
+    fn draw_selection(&self, c: &mut Chrome) {
+        for &id in &self.selection {
+            if let Some(n) = find_node(&self.nodes, id) {
+                stroke_node_outline(c.p, n, SKY, 1.5 / self.zoom);
+            }
+        }
+        let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) else { return };
+        if self.selection.len() > 1 {
+            c.stroke_box(bx, by, bx2 - bx, by2 - by, 1.0, SKY);
+        }
+        for &(hx, hy) in &HANDLES[..4] {
+            c.square(bx + hx * (bx2 - bx), by + hy * (by2 - by), 7.0, "#ffffff");
+        }
+    }
+
+    fn draw_path_edit(&self, c: &mut Chrome, pe: &PathEdit) {
+        let Some(n) = find_node(&self.nodes, pe.id) else { return };
+        c.path(&contour_path(&n.points, n.closed), 1.0, SKY);
+        // Hovered segment: a brighter stroke plus the midpoint dot that
+        // inserts a new anchor when clicked.
+        if let (PathDrag::None, Some(i)) = (&pe.drag, pe.hover_seg) {
+            if i < segment_count(&n.points, n.closed) {
+                let a = &n.points[i];
+                let b = &n.points[(i + 1) % n.points.len()];
+                c.path(&contour_path(&[a.clone(), b.clone()], false), 2.0, "#7dd3fc");
+                let (mx, my) = segment_midpoint(&n.points, i);
+                c.dot(mx, my, 4.0);
+            }
+        }
+        for a in pe.selected.iter().filter_map(|&i| n.points.get(i)) {
+            for (hx, hy) in [(a.hx_in, a.hy_in), (a.hx_out, a.hy_out)] {
+                if hx != a.x || hy != a.y {
+                    c.line((a.x, a.y), (hx, hy), 1.0, "#a1a1aa");
+                    c.dot(hx, hy, 3.5);
+                }
+            }
+        }
+        for (i, a) in n.points.iter().enumerate() {
+            c.square(a.x, a.y, 7.0, if pe.selected.contains(&i) { SKY } else { "#ffffff" });
+        }
+        if let PathDrag::Marquee { ox, oy, cx, cy } = pe.drag {
+            c.marquee(ox, oy, cx, cy);
+        }
+        // Transform box around a multi-anchor selection: corner handles
+        // scale; the ring outside them rotates.
+        if let Some((bx, by, bx2, by2)) = anchors_bbox(n, &pe.selected) {
+            c.stroke_box(bx, by, bx2 - bx, by2 - by, 1.0, SKY);
+            for (x, y) in [(bx, by), (bx2, by), (bx2, by2), (bx, by2)] {
+                c.square(x, y, 7.0, "#ffffff");
+            }
+        }
+    }
+
+    /// Frame names, in screen space so they stay readable at any zoom.
+    fn draw_frame_labels(&self, p: &mut dyn Painter) {
+        let font = Font { family: "Hanken Grotesk", size: 11.0, bold: false, italic: false };
+        for n in &self.nodes {
+            if n.kind != NodeKind::Frame || !n.visible || self.editing == Some(n.id) {
+                continue;
+            }
+            // Above the visual (rotated) box, not the local one.
+            let (nx, ny, _, _) = n.world_aabb();
+            let run = TextRun {
+                text: &n.name,
+                font,
+                x: nx * self.zoom + self.pan_x,
+                y: ny * self.zoom + self.pan_y - 6.0,
+                baseline: Baseline::Alphabetic,
+            };
+            let selected = self.selection.contains(&n.id);
+            p.fill_text(&run, if selected { "#0284c7" } else { "#71717a" }, 1.0);
+        }
+    }
+}
+
+/// The path so far, a rubber band to the cursor, anchor dots, and a ring on
+/// the first anchor once clicking it would close the path.
+fn draw_pen(c: &mut Chrome, pen: &PenState) {
+    let Some(last) = pen.anchors.last() else { return };
+    let mut path = contour_path(&pen.anchors, false);
+    if !pen.dragging {
+        let (x, y) = pen.cur;
+        path.push(PathEl::Cubic(last.hx_out, last.hy_out, x, y, x, y));
+    }
+    c.path(&path, 1.5, SKY);
+    for (i, a) in pen.anchors.iter().enumerate() {
+        c.square(a.x, a.y, 6.0, "#ffffff");
+        if i == 0 && pen.anchors.len() >= 2 {
+            let ring = c.circle(a.x, a.y, 6.0);
+            c.path(&ring, 1.5, SKY);
+        }
+    }
+}

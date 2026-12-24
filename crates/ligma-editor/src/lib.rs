@@ -1,34 +1,24 @@
-//! Ligma core: the editor engine.
+//! The editor engine.
 //!
 //! Owns the document (a tree of nodes; top-level order is z-order), the
 //! camera, the active tool's state machine, selection, undo history, and
-//! rendering. The JS side forwards raw input events and reads scene
+//! the editor canvas. The app forwards raw input events and reads scene
 //! snapshots; it never mutates document state directly.
 //!
 //! Coordinates are absolute document space everywhere, including children
 //! of groups — a group's rect is derived as the union of its children.
 
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::f64::consts::TAU;
-use wasm_bindgen::prelude::*;
-use web_sys::CanvasRenderingContext2d;
 
-mod model;
-pub use model::*;
-mod clip;
-use clip::*;
-mod tree;
-use tree::*;
-mod geometry;
-use geometry::*;
-mod text;
-use text::*;
-mod render;
-use render::*;
-mod svg;
-use svg::*;
+use ligma_render::clip::*;
+use ligma_render::geometry::*;
+pub use ligma_render::model::*;
+use ligma_render::painter::*;
+use ligma_render::render::*;
+use ligma_render::text::*;
+use ligma_render::tree::*;
+
+mod overlay;
 
 // v3 adds the optional `rotation` field; v2 documents load through the
 // same serde path (the field defaults to 0).
@@ -327,7 +317,6 @@ struct Guide {
     to: f64,
 }
 
-#[wasm_bindgen]
 pub struct Engine {
     nodes: Vec<Node>,
     next_id: u32,
@@ -346,19 +335,12 @@ pub struct Engine {
     undo: Vec<Vec<Node>>,
     redo: Vec<Vec<Node>>,
     clipboard: Vec<Node>,
-    /// Wrapped lines per text node, captured during canvas rendering
-    /// (the only place real text measurement exists). SVG export reads
-    /// this so its line breaks match what the user saw.
-    text_layouts: RefCell<HashMap<u32, Vec<String>>>,
     generation: u32,
     doc_generation: u32,
 }
 
-#[wasm_bindgen]
 impl Engine {
-    #[wasm_bindgen(constructor)]
     pub fn new() -> Engine {
-        console_error_panic_hook::set_once();
         Engine {
             nodes: Vec::new(),
             next_id: 1,
@@ -377,7 +359,6 @@ impl Engine {
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: Vec::new(),
-            text_layouts: RefCell::new(HashMap::new()),
             generation: 0,
             doc_generation: 0,
         }
@@ -3164,29 +3145,20 @@ impl Engine {
 
     // ----- export rendering -----
 
-    /// Renders one node's subtree at `scale` into a context whose canvas is
-    /// sized ceil(w*scale) × ceil(h*scale). Transparent background; no
-    /// selection chrome.
-    pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
+    /// Draws one node's subtree at `scale`, with the node's top-left at the
+    /// origin. Transparent background; no selection chrome.
+    pub fn render_export(&self, p: &mut dyn Painter, id: u32, scale: f64) {
         if let Some(n) = find_node(&self.nodes, id) {
-            let _ = ctx.set_transform(scale, 0.0, 0.0, scale, -n.x * scale, -n.y * scale);
-            draw_node(ctx, n, 1.0, scale, &self.text_layouts, &self.nodes, 0, None);
+            p.push_transform(Affine::scale(scale, scale).then_inner(Affine::translate(-n.x, -n.y)));
+            let scene = Scene { root: &self.nodes, zoom: scale, skip_text: None, visible: None };
+            draw_node(p, n, 1.0, &scene, 0);
+            p.pop();
         }
     }
 
     /// Serializes one node's subtree as a standalone SVG document.
-    pub fn export_svg(&self, id: u32) -> String {
-        let Some(n) = find_node(&self.nodes, id) else {
-            return String::new();
-        };
-        let mut out = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
-            w = n.w,
-            h = n.h
-        );
-        svg_node(n, -n.x, -n.y, &mut out, &self.text_layouts.borrow(), &self.nodes, 0);
-        out.push_str("</svg>");
-        out
+    pub fn export_svg(&self, id: u32, measure: &mut dyn TextMeasure) -> String {
+        ligma_render::svg::export_svg(&self.nodes, id, measure).unwrap_or_default()
     }
 
     // ----- undo -----
@@ -3208,228 +3180,6 @@ impl Engine {
             self.validate_path_edit();
             self.touch_doc();
             self.touch();
-        }
-    }
-
-    // ----- rendering -----
-
-    pub fn render(&self, ctx: &CanvasRenderingContext2d, width: f64, height: f64, dpr: f64) {
-        let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        ctx.set_fill_style_str("#e9e9ec");
-        ctx.fill_rect(0.0, 0.0, width, height);
-
-        let _ = ctx.translate(self.pan_x, self.pan_y);
-        let _ = ctx.scale(self.zoom, self.zoom);
-
-        for n in &self.nodes {
-            // A text node under inline editing renders in the DOM overlay
-            // instead, however deeply nested. (Frames being renamed keep
-            // their body; only the label pass skips them.)
-            draw_node(ctx, n, 1.0, self.zoom, &self.text_layouts, &self.nodes, 0, self.editing);
-        }
-        ctx.set_global_alpha(1.0);
-
-        // Hover highlight.
-        if let Some(id) = self.hovered {
-            if !self.selection.contains(&id) {
-                if let Some(n) = find_node(&self.nodes, id) {
-                    ctx.set_stroke_style_str("#38bdf8");
-                    ctx.set_line_width(1.5 / self.zoom);
-                    stroke_node_outline(ctx, n);
-                }
-            }
-        }
-
-        // Selection outlines, then resize handles on the joint bbox.
-        // Vector-edit mode replaces this chrome with anchors and handles.
-        if self.path_edit.is_none() {
-            for &id in &self.selection {
-                if let Some(n) = find_node(&self.nodes, id) {
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.set_line_width(1.5 / self.zoom);
-                    stroke_node_outline(ctx, n);
-                }
-            }
-            if let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) {
-                ctx.set_stroke_style_str("#0ea5e9");
-                if self.selection.len() > 1 {
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(bx, by, bx2 - bx, by2 - by);
-                }
-                let hs = 7.0 / self.zoom;
-                for &(hx, hy) in &HANDLES[..4] {
-                    let (px, py) =
-                        (bx + hx * (bx2 - bx) - hs / 2.0, by + hy * (by2 - by) - hs / 2.0);
-                    ctx.set_fill_style_str("#ffffff");
-                    ctx.fill_rect(px, py, hs, hs);
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(px, py, hs, hs);
-                }
-            }
-        }
-
-        // Vector-edit chrome: outline, anchors (filled when selected),
-        // handle spokes and dots for selected anchors, anchor marquee.
-        if let Some(pe) = &self.path_edit {
-            if let Some(n) = find_node(&self.nodes, pe.id) {
-                ctx.set_stroke_style_str("#0ea5e9");
-                ctx.set_line_width(1.0 / self.zoom);
-                trace_path(ctx, &n.points, n.closed);
-                ctx.stroke();
-                // Hovered segment: a brighter stroke plus the midpoint dot
-                // that inserts a new anchor when clicked.
-                if let (PathDrag::None, Some(i)) = (&pe.drag, pe.hover_seg) {
-                    if i < segment_count(&n.points, n.closed) {
-                        let a = &n.points[i];
-                        let b = &n.points[(i + 1) % n.points.len()];
-                        ctx.set_stroke_style_str("#7dd3fc");
-                        ctx.set_line_width(2.0 / self.zoom);
-                        ctx.begin_path();
-                        ctx.move_to(a.x, a.y);
-                        ctx.bezier_curve_to(a.hx_out, a.hy_out, b.hx_in, b.hy_in, b.x, b.y);
-                        ctx.stroke();
-                        let (mx, my) = segment_midpoint(&n.points, i);
-                        ctx.set_fill_style_str("#ffffff");
-                        ctx.set_stroke_style_str("#0ea5e9");
-                        ctx.set_line_width(1.0 / self.zoom);
-                        ctx.begin_path();
-                        let _ = ctx.arc(mx, my, 4.0 / self.zoom, 0.0, TAU);
-                        ctx.fill();
-                        ctx.stroke();
-                    }
-                }
-                for &i in &pe.selected {
-                    if let Some(a) = n.points.get(i) {
-                        for (hx, hy) in [(a.hx_in, a.hy_in), (a.hx_out, a.hy_out)] {
-                            if hx != a.x || hy != a.y {
-                                ctx.set_stroke_style_str("#a1a1aa");
-                                ctx.set_line_width(1.0 / self.zoom);
-                                ctx.begin_path();
-                                ctx.move_to(a.x, a.y);
-                                ctx.line_to(hx, hy);
-                                ctx.stroke();
-                                ctx.set_fill_style_str("#ffffff");
-                                ctx.set_stroke_style_str("#0ea5e9");
-                                ctx.begin_path();
-                                let _ = ctx.arc(hx, hy, 3.5 / self.zoom, 0.0, TAU);
-                                ctx.fill();
-                                ctx.stroke();
-                            }
-                        }
-                    }
-                }
-                let hs = 7.0 / self.zoom;
-                ctx.set_line_width(1.0 / self.zoom);
-                for (i, a) in n.points.iter().enumerate() {
-                    let sel = pe.selected.contains(&i);
-                    ctx.set_fill_style_str(if sel { "#0ea5e9" } else { "#ffffff" });
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.fill_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                    ctx.stroke_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                }
-                if let PathDrag::Marquee { ox, oy, cx, cy } = pe.drag {
-                    ctx.set_fill_style_str("rgba(14, 165, 233, 0.08)");
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.set_line_width(1.0 / self.zoom);
-                    let (mx, my) = (ox.min(cx), oy.min(cy));
-                    let (mw, mh) = ((cx - ox).abs(), (cy - oy).abs());
-                    ctx.fill_rect(mx, my, mw, mh);
-                    ctx.stroke_rect(mx, my, mw, mh);
-                }
-                // Transform box around a multi-anchor selection: corner
-                // handles scale; the ring outside them rotates.
-                if let Some((bx, by, bx2, by2)) = anchors_bbox(n, &pe.selected) {
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(bx, by, bx2 - bx, by2 - by);
-                    let hs = 7.0 / self.zoom;
-                    for (cx, cy) in [(bx, by), (bx2, by), (bx2, by2), (bx, by2)] {
-                        ctx.set_fill_style_str("#ffffff");
-                        ctx.fill_rect(cx - hs / 2.0, cy - hs / 2.0, hs, hs);
-                        ctx.stroke_rect(cx - hs / 2.0, cy - hs / 2.0, hs, hs);
-                    }
-                }
-            }
-        }
-
-        // Marquee.
-        if let Drag::Marquee { ox, oy, cx, cy, .. } = self.drag {
-            ctx.set_fill_style_str("rgba(14, 165, 233, 0.08)");
-            ctx.set_stroke_style_str("#0ea5e9");
-            ctx.set_line_width(1.0 / self.zoom);
-            let (mx, my) = (ox.min(cx), oy.min(cy));
-            let (mw, mh) = ((cx - ox).abs(), (cy - oy).abs());
-            ctx.fill_rect(mx, my, mw, mh);
-            ctx.stroke_rect(mx, my, mw, mh);
-        }
-
-        // Snap guides.
-        for g in &self.guides {
-            ctx.set_stroke_style_str("#f43f5e");
-            ctx.set_line_width(1.0 / self.zoom);
-            ctx.begin_path();
-            if g.vertical {
-                ctx.move_to(g.pos, g.from);
-                ctx.line_to(g.pos, g.to);
-            } else {
-                ctx.move_to(g.from, g.pos);
-                ctx.line_to(g.to, g.pos);
-            }
-            ctx.stroke();
-        }
-
-        // In-progress pen path: segments so far, a rubber band to the
-        // cursor, anchor dots, and a ring on the first anchor once the
-        // path can be closed by clicking it.
-        if let Some(pen) = &self.pen {
-            if !pen.anchors.is_empty() {
-                ctx.set_stroke_style_str("#0ea5e9");
-                ctx.set_line_width(1.5 / self.zoom);
-                trace_path(ctx, &pen.anchors, false);
-                if !pen.dragging {
-                    let last = pen.anchors.last().unwrap();
-                    ctx.bezier_curve_to(
-                        last.hx_out,
-                        last.hy_out,
-                        pen.cur.0,
-                        pen.cur.1,
-                        pen.cur.0,
-                        pen.cur.1,
-                    );
-                }
-                ctx.stroke();
-                let hs = 6.0 / self.zoom;
-                for (i, a) in pen.anchors.iter().enumerate() {
-                    ctx.set_fill_style_str("#ffffff");
-                    ctx.fill_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                    if i == 0 && pen.anchors.len() >= 2 {
-                        ctx.begin_path();
-                        let _ = ctx.arc(a.x, a.y, 6.0 / self.zoom, 0.0, TAU);
-                        ctx.stroke();
-                    }
-                }
-            }
-        }
-
-        // Frame labels are drawn in screen space so they stay readable at
-        // any zoom level.
-        let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        ctx.set_font("11px 'Hanken Grotesk', sans-serif");
-        ctx.set_text_baseline("alphabetic");
-        for n in &self.nodes {
-            if n.kind == NodeKind::Frame && n.visible && self.editing != Some(n.id) {
-                let selected = self.selection.contains(&n.id);
-                ctx.set_fill_style_str(if selected { "#0284c7" } else { "#71717a" });
-                // Above the visual (rotated) box, not the local one.
-                let (nx, ny, _, _) = n.world_aabb();
-                let _ = ctx.fill_text(
-                    &n.name,
-                    nx * self.zoom + self.pan_x,
-                    ny * self.zoom + self.pan_y - 6.0,
-                );
-            }
         }
     }
 

@@ -1,0 +1,439 @@
+//! WebAssembly bindings: the editor engine as a JavaScript class. Every
+//! method forwards to [`ligma_editor::Engine`]; drawing goes through a 2D
+//! canvas painter.
+
+mod canvas;
+
+use canvas::CanvasPainter;
+use ligma_render::{Affine, Painter};
+use std::cell::RefCell;
+use wasm_bindgen::prelude::*;
+use web_sys::CanvasRenderingContext2d;
+
+#[wasm_bindgen]
+pub struct Engine {
+    inner: ligma_editor::Engine,
+    /// The last canvas drawn to, kept for measuring text during SVG export.
+    ctx: RefCell<Option<CanvasRenderingContext2d>>,
+}
+
+#[wasm_bindgen]
+impl Engine {
+    #[wasm_bindgen(constructor)]
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Engine {
+        console_error_panic_hook::set_once();
+        Engine { inner: ligma_editor::Engine::new(), ctx: RefCell::new(None) }
+    }
+
+    pub fn render(&self, ctx: &CanvasRenderingContext2d, width: f64, height: f64, dpr: f64) {
+        if self.ctx.borrow().is_none() {
+            *self.ctx.borrow_mut() = Some(ctx.clone());
+        }
+        let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
+        self.inner.render(&mut CanvasPainter { ctx }, width, height);
+        ctx.set_global_alpha(1.0);
+    }
+
+    /// Renders one node's subtree at `scale` into a context whose canvas is
+    /// sized ceil(w*scale) × ceil(h*scale). Transparent background; no
+    /// selection chrome.
+    pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
+        let mut p = CanvasPainter { ctx };
+        p.push_transform(Affine::IDENTITY);
+        self.inner.render_export(&mut p, id, scale);
+        p.pop();
+    }
+
+    /// Serializes one node's subtree as a standalone SVG document.
+    pub fn export_svg(&self, id: u32) -> String {
+        match &*self.ctx.borrow() {
+            Some(ctx) => {
+                ctx.save();
+                let svg = self.inner.export_svg(id, &mut CanvasPainter { ctx });
+                ctx.restore();
+                svg
+            }
+            // Nothing drawn yet, so nothing to measure with.
+            None => self.inner.export_svg(id, &mut ligma_render::svg::NoWrap),
+        }
+    }
+
+    pub fn generation(&self) -> u32 {
+        self.inner.generation()
+    }
+
+    /// Bumped only by document mutations (never hover/selection/camera);
+    /// the autosave debounce keys off this.
+    pub fn doc_generation(&self) -> u32 {
+        self.inner.doc_generation()
+    }
+
+    pub fn scene(&self) -> String {
+        self.inner.scene()
+    }
+
+    pub fn to_json(&self) -> String {
+        self.inner.to_json()
+    }
+
+    /// Loads a document, migrating older formats forward as needed.
+    pub fn load_json(&mut self, json: &str) -> bool {
+        self.inner.load_json(json)
+    }
+
+    pub fn set_tool(&mut self, tool: &str) {
+        self.inner.set_tool(tool)
+    }
+
+    /// True while a pen path is being drawn (anchors placed, not committed).
+    pub fn pen_active(&self) -> bool {
+        self.inner.pen_active()
+    }
+
+    /// Commits the in-progress pen path as an open path (Enter/Escape).
+    pub fn pen_commit(&mut self) {
+        self.inner.pen_commit()
+    }
+
+    pub fn enter_path_edit(&mut self, id: u32) {
+        self.inner.enter_path_edit(id)
+    }
+
+    pub fn exit_path_edit(&mut self) {
+        self.inner.exit_path_edit()
+    }
+
+    pub fn path_edit_active(&self) -> bool {
+        self.inner.path_edit_active()
+    }
+
+    /// Double-click on an anchor while editing toggles corner <-> smooth.
+    /// Returns false when no anchor sits under the (screen-space) point.
+    pub fn path_toggle_anchor(&mut self, sx: f64, sy: f64) -> bool {
+        self.inner.path_toggle_anchor(sx, sy)
+    }
+
+    /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect placement.
+    pub fn pointer_down(&mut self, sx: f64, sy: f64, shift: bool, alt: bool, ctrl: bool) {
+        self.inner.pointer_down(sx, sy, shift, alt, ctrl)
+    }
+
+    /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect movement.
+    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool) {
+        self.inner.pointer_move(sx, sy, shift, ctrl)
+    }
+
+    pub fn pointer_up(&mut self) {
+        self.inner.pointer_up()
+    }
+
+    /// Returns a CSS cursor for the current pointer position.
+    pub fn cursor(&self, sx: f64, sy: f64) -> String {
+        self.inner.cursor(sx, sy)
+    }
+
+    pub fn wheel(&mut self, dx: f64, dy: f64, zooming: bool, cx: f64, cy: f64) {
+        self.inner.wheel(dx, dy, zooming, cx, cy)
+    }
+
+    pub fn set_zoom(&mut self, zoom: f64, cx: f64, cy: f64) {
+        self.inner.set_zoom(zoom, cx, cy)
+    }
+
+    pub fn zoom(&self) -> f64 {
+        self.inner.zoom()
+    }
+
+    pub fn zoom_to_fit(&mut self, vw: f64, vh: f64) {
+        self.inner.zoom_to_fit(vw, vh)
+    }
+
+    pub fn select(&mut self, id: u32, shift: bool) {
+        self.inner.select(id, shift)
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.inner.clear_selection()
+    }
+
+    pub fn set_field(&mut self, id: u32, field: &str, value: f64) {
+        self.inner.set_field(id, field, value)
+    }
+
+    pub fn begin_edit(&mut self) {
+        self.inner.begin_edit()
+    }
+
+    pub fn set_field_live(&mut self, id: u32, field: &str, value: f64) {
+        self.inner.set_field_live(id, field, value)
+    }
+
+    pub fn commit_edit(&mut self) {
+        self.inner.commit_edit()
+    }
+
+    pub fn add_paint(&mut self, id: u32, kind: &str) {
+        self.inner.add_paint(id, kind)
+    }
+
+    pub fn remove_paint(&mut self, id: u32, kind: &str, index: usize) {
+        self.inner.remove_paint(id, kind, index)
+    }
+
+    pub fn update_paint(&mut self, id: u32, kind: &str, index: usize, color: &str, opacity: f64) {
+        self.inner.update_paint(id, kind, index, color, opacity)
+    }
+
+    /// Live paint update during a color-picker drag: no undo snapshot —
+    /// wrap the gesture in begin_edit/commit_edit so it coalesces into a
+    /// single undo step (same contract as set_field_live).
+    pub fn update_paint_live(&mut self, id: u32, kind: &str, index: usize, color: &str, opacity: f64) {
+        self.inner.update_paint_live(id, kind, index, color, opacity)
+    }
+
+    /// Turns fills[index] into a gradient ("linear" or "radial").
+    /// `stops_json` is a JSON array of { position, color }; fewer than
+    /// two stops are rejected.
+    pub fn set_paint_gradient(&mut self, id: u32, index: usize, kind: &str, angle: f64, stops_json: &str) {
+        self.inner.set_paint_gradient(id, index, kind, angle, stops_json)
+    }
+
+    /// Live gradient update during a handle drag: no undo snapshot —
+    /// wrap the gesture in begin_edit/commit_edit (same contract as
+    /// set_field_live).
+    pub fn set_paint_gradient_live(&mut self, id: u32, index: usize, kind: &str, angle: f64, stops_json: &str) {
+        self.inner.set_paint_gradient_live(id, index, kind, angle, stops_json)
+    }
+
+    /// Sets a node's blend mode (one of the CSS blend modes; "normal"
+    /// resets). Unknown values are ignored.
+    pub fn set_blend_mode(&mut self, id: u32, mode: &str) {
+        self.inner.set_blend_mode(id, mode)
+    }
+
+    pub fn set_font_family(&mut self, id: u32, family: &str) {
+        self.inner.set_font_family(id, family)
+    }
+
+    pub fn set_text_align(&mut self, id: u32, align: &str) {
+        self.inner.set_text_align(id, align)
+    }
+
+    pub fn set_text_valign(&mut self, id: u32, valign: &str) {
+        self.inner.set_text_valign(id, valign)
+    }
+
+    pub fn set_visible(&mut self, id: u32, visible: bool) {
+        self.inner.set_visible(id, visible)
+    }
+
+    pub fn set_locked(&mut self, id: u32, locked: bool) {
+        self.inner.set_locked(id, locked)
+    }
+
+    pub fn set_name(&mut self, id: u32, name: &str) {
+        self.inner.set_name(id, name)
+    }
+
+    pub fn set_text(&mut self, id: u32, text: &str) {
+        self.inner.set_text(id, text)
+    }
+
+    /// Replaces a text node's content and spans together, as one undo
+    /// step — the styled inline editor commits through this. Hostile
+    /// span payloads (oversized, markup-bearing) are dropped per span.
+    pub fn set_text_styled(&mut self, id: u32, text: &str, spans_json: &str) {
+        self.inner.set_text_styled(id, text, spans_json)
+    }
+
+    /// Toggles bold/italic over a char range of a text node. Spans are
+    /// rebuilt from a per-char style map, so overlaps merge and split
+    /// cleanly no matter how ranges are applied.
+    pub fn set_span_style(&mut self, id: u32, start: usize, len: usize, field: &str, on: bool) {
+        self.inner.set_span_style(id, start, len, field, on)
+    }
+
+    /// Sets (or clears, with "") the fill-color override on a char range.
+    pub fn set_span_color(&mut self, id: u32, start: usize, len: usize, color: &str) {
+        self.inner.set_span_color(id, start, len, color)
+    }
+
+    /// Sets (or clears, with 0) the font-size override on a char range.
+    pub fn set_span_size(&mut self, id: u32, start: usize, len: usize, size: f64) {
+        self.inner.set_span_size(id, start, len, size)
+    }
+
+    /// Sets (or clears, with "") the font-family override on a char range.
+    pub fn set_span_family(&mut self, id: u32, start: usize, len: usize, family: &str) {
+        self.inner.set_span_family(id, start, len, family)
+    }
+
+    /// Groups the selection. All selected nodes must share a parent list;
+    /// the group lands at the topmost member's z-position.
+    pub fn group_selection(&mut self) {
+        self.inner.group_selection()
+    }
+
+    /// Dissolves selected groups, splicing children back in place.
+    pub fn ungroup_selection(&mut self) {
+        self.inner.ungroup_selection()
+    }
+
+    /// Merges the selected shapes into one path node whose contours fill
+    /// under the even-odd rule (overlaps become holes — Figma's classic
+    /// flatten look). Open paths are closed; text and images are skipped.
+    pub fn flatten_selection(&mut self) {
+        self.inner.flatten_selection()
+    }
+
+    /// Pairwise pathfinder op on exactly two selected shapes: "union",
+    /// "subtract" (top shape removed from the bottom one) or "intersect".
+    /// Operates on the flattened outer outlines; the result is a
+    /// multi-contour even-odd path, so holes and split pieces both work.
+    pub fn boolean_selection(&mut self, op: &str) {
+        self.inner.boolean_selection(op)
+    }
+
+    /// Converts each selected shape's stroke into a filled ring path
+    /// (outer + inner offset contours under the even-odd rule). The new
+    /// path is filled with the first stroke paint; the body fill is gone.
+    pub fn outline_stroke(&mut self) {
+        self.inner.outline_stroke()
+    }
+
+    /// Wraps the selection in a new frame sized to its bounding box.
+    /// All selected nodes must share a parent list (like grouping).
+    pub fn frame_selection(&mut self) {
+        self.inner.frame_selection()
+    }
+
+    /// Converts the selection into a component (a reusable master).
+    pub fn create_component(&mut self) {
+        self.inner.create_component()
+    }
+
+    /// Places an instance of the selected component beside it.
+    pub fn create_instance(&mut self) {
+        self.inner.create_instance()
+    }
+
+    /// Aligns selected nodes within their joint bounding box.
+    /// Modes: left, hcenter, right, top, vcenter, bottom.
+    pub fn align_selection(&mut self, mode: &str) {
+        self.inner.align_selection(mode)
+    }
+
+    /// Distributes 3+ selected nodes with equal gaps along an axis ("h"/"v").
+    pub fn distribute_selection(&mut self, axis: &str) {
+        self.inner.distribute_selection(axis)
+    }
+
+    /// Solid colors used anywhere in the document (fills, strokes,
+    /// gradient stops, text span colors), most frequent first, as a JSON
+    /// array of hex strings. Feeds the picker's "document colors" row.
+    pub fn document_colors(&self) -> String {
+        self.inner.document_colors()
+    }
+
+    /// Marks a node as being edited in an overlay; rendering skips it.
+    /// Pass 0 to clear.
+    pub fn set_editing_node(&mut self, id: u32) {
+        self.inner.set_editing_node(id)
+    }
+
+    /// The frame whose name label sits under a screen-space point.
+    pub fn frame_label_at(&self, sx: f64, sy: f64) -> Option<u32> {
+        self.inner.frame_label_at(sx, sy)
+    }
+
+    pub fn delete_selection(&mut self) {
+        self.inner.delete_selection()
+    }
+
+    pub fn duplicate_selection(&mut self) {
+        self.inner.duplicate_selection()
+    }
+
+    /// Places an uploaded image as a new node (world coordinates) and
+    /// selects it.
+    pub fn add_image(&mut self, hash: &str, x: f64, y: f64, w: f64, h: f64) -> u32 {
+        self.inner.add_image(hash, x, y, w, h)
+    }
+
+    /// Moves a node to a new parent (0 = the root list), inserted before
+    /// the sibling `before` in that parent's child list (0 = append, i.e.
+    /// topmost). Children keep absolute coordinates, so nothing shifts.
+    pub fn reparent(&mut self, id: u32, parent: u32, before: u32) {
+        self.inner.reparent(id, parent, before)
+    }
+
+    /// Reparents several nodes in one undo step, preserving their order
+    /// (the outliner drags whole selections). Invalid moves are skipped.
+    pub fn reparent_many(&mut self, ids: &[u32], parent: u32, before: u32) {
+        self.inner.reparent_many(ids, parent, before)
+    }
+
+    /// Copies the selection into the engine's internal clipboard.
+    pub fn copy_selection(&mut self) {
+        self.inner.copy_selection()
+    }
+
+    pub fn cut_selection(&mut self) {
+        self.inner.cut_selection()
+    }
+
+    /// Pastes clipboard contents at a cascading offset, selecting the copies.
+    pub fn paste_clipboard(&mut self) {
+        self.inner.paste_clipboard()
+    }
+
+    pub fn clipboard_len(&self) -> usize {
+        self.inner.clipboard_len()
+    }
+
+    pub fn bring_to_front(&mut self) {
+        self.inner.bring_to_front()
+    }
+
+    pub fn send_to_back(&mut self) {
+        self.inner.send_to_back()
+    }
+
+    /// Topmost node under a screen-space point (for context menus).
+    pub fn node_at(&self, sx: f64, sy: f64) -> Option<u32> {
+        self.inner.node_at(sx, sy)
+    }
+
+    /// Double-click "deep select": narrows the selection one container
+    /// level along the hit chain under a screen point (group → child →
+    /// grandchild…, Figma-style). Returns false at a leaf so callers can
+    /// fall through to text or path editing.
+    pub fn deep_select(&mut self, sx: f64, sy: f64) -> bool {
+        self.inner.deep_select(sx, sy)
+    }
+
+    pub fn nudge(&mut self, dx: f64, dy: f64) {
+        self.inner.nudge(dx, dy)
+    }
+
+    pub fn add_export_preset(&mut self, id: u32) {
+        self.inner.add_export_preset(id)
+    }
+
+    pub fn remove_export_preset(&mut self, id: u32, index: usize) {
+        self.inner.remove_export_preset(id, index)
+    }
+
+    pub fn set_export_preset(&mut self, id: u32, index: usize, scale: f64, format: &str) {
+        self.inner.set_export_preset(id, index, scale, format)
+    }
+
+    pub fn undo(&mut self) {
+        self.inner.undo()
+    }
+
+    pub fn redo(&mut self) {
+        self.inner.redo()
+    }
+}

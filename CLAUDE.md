@@ -1,11 +1,16 @@
 # Ligma
 
-A lightweight Figma. Rust core compiled to WASM (`crates/ligma-core`), React
+A lightweight Figma. Rust core compiled to WASM (`crates/`), React
 chrome (`apps/web`), Hono on Cloudflare Workers (`apps/worker`, D1 + R2).
 Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
 
 ## Architecture rules
 
+- Three crates, each depending only on the one before: `ligma-render` (model,
+  geometry, text layout, drawing, SVG; no editing state), `ligma-editor`
+  (tools, selection, undo, persistence) and `ligma-web` (wasm-bindgen
+  wrapper). The first two contain no platform code: drawing goes through the
+  `Painter` trait, which each platform implements.
 - The engine owns all document state, tools, camera, hit-testing, undo, and
   rendering. React forwards input events and reads scene snapshots (generation
   counter); it never mutates document data itself.
@@ -14,7 +19,7 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   content reads/writes go through one Durable Object per document (the
   future multiplayer authority); routes are `/` (file browser) and
   `/d/:id` (editor, TanStack Router).
-- After changing `ligma-core`, rebuild WASM: `cd apps/web && npm run wasm`.
+- After changing anything in `crates/`, rebuild WASM: `cd apps/web && npm run wasm`.
 - Documents are versioned (`version` field); changing the format means
   bumping DOC_VERSION and adding a migration in `load_json` (see `mod v1`).
 - `./scripts/dev.sh` runs the full local stack (worker + vite).
@@ -26,6 +31,7 @@ Only hand off code that has been tested. "It compiles" is not tested.
 - E2E (real browser + real worker): `cd apps/web && npx playwright test`
   Run this for ANY change touching engine rendering, pointer interaction, or
   the API. Headless engine tests cannot catch render-path or JS-interop bugs.
+- Core unit tests: `cargo test`.
 - Engine smoke tests (fast, headless): `cd apps/web && node smoke.mjs`
   (requires `wrangler dev` running in `apps/worker`).
 - Worker typecheck: `cd apps/worker && npm run typecheck`.
