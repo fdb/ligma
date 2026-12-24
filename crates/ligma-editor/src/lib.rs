@@ -18,6 +18,7 @@ use ligma_render::render::*;
 use ligma_render::text::*;
 use ligma_render::tree::*;
 
+mod access;
 mod overlay;
 
 // v3 adds the optional `rotation` field; v2 documents load through the
@@ -315,6 +316,26 @@ struct Guide {
     pos: f64,
     from: f64,
     to: f64,
+}
+
+/// Undo steps kept however large the document is.
+const MIN_UNDO_STEPS: usize = 20;
+/// Approximate bytes of undo history kept beyond that.
+const MAX_UNDO_WEIGHT: usize = 256 << 20;
+
+/// Roughly how many bytes a copy of these nodes takes.
+fn doc_weight(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| {
+            let anchors = n.points.len() + n.inner.iter().map(Vec::len).sum::<usize>();
+            std::mem::size_of::<Node>()
+                + 256 // short strings and paints
+                + n.text.len()
+                + anchors * std::mem::size_of::<Anchor>()
+                + doc_weight(&n.children)
+        })
+        .sum()
 }
 
 pub struct Engine {
@@ -1764,10 +1785,7 @@ impl Engine {
     }
 
     pub fn commit_edit(&mut self) {
-        if let Some(snap) = self.pending_undo.take() {
-            self.undo.push(snap);
-            self.redo.clear();
-        }
+        self.commit_mutation();
         self.touch();
     }
 
@@ -2019,17 +2037,39 @@ impl Engine {
 
     pub fn set_text(&mut self, id: u32, text: &str) {
         self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            n.text = text.to_string();
-            // Spans address char offsets; clamp them to the new text.
-            let len = n.text.chars().count();
-            for s in &mut n.spans {
-                s.start = s.start.min(len);
-                s.len = s.len.min(len - s.start);
-            }
-            n.spans.retain(|s| s.len > 0);
-        }
+        self.apply_text(id, text);
         self.touch();
+    }
+
+    /// Text change while typing: no undo snapshot; wrap the session in
+    /// begin_edit/commit_edit (same contract as set_field_live).
+    pub fn set_text_live(&mut self, id: u32, text: &str) {
+        self.apply_text(id, text);
+        self.touch_doc();
+        self.touch();
+    }
+
+    /// Replaces a node's text, keeping the style of every character that
+    /// stays. Inserted characters take the style of the one before them.
+    fn apply_text(&mut self, id: u32, text: &str) {
+        let Some(n) = find_node_mut(&mut self.nodes, id) else { return };
+        if !n.spans.is_empty() {
+            let old: Vec<char> = n.text.chars().collect();
+            let new: Vec<char> = text.chars().collect();
+            let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let tail = old[head..]
+                .iter()
+                .rev()
+                .zip(new[head..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let mut styles = char_styles(n);
+            let typed = head.checked_sub(1).or(Some(0)).and_then(|i| styles.get(i)).cloned().unwrap_or_default();
+            let inserted = new.len() - head - tail;
+            styles.splice(head..old.len() - tail, std::iter::repeat(typed).take(inserted));
+            n.spans = run_length_spans(&styles);
+        }
+        n.text = text.to_string();
     }
 
     /// Replaces a text node's content and spans together, as one undo
@@ -3512,17 +3552,35 @@ impl Engine {
 
     fn commit_mutation(&mut self) {
         if let Some(snap) = self.pending_undo.take() {
-            self.undo.push(snap);
-            self.redo.clear();
+            self.push_undo(snap);
             self.touch_doc();
         }
     }
 
     /// Immediate snapshot for one-shot edits (panel fields, delete, nudge).
     fn snapshot_now(&mut self) {
-        self.undo.push(self.nodes.clone());
-        self.redo.clear();
+        self.push_undo(self.nodes.clone());
         self.touch_doc();
+    }
+
+    /// Records an undo step. Each step is a whole copy of the document, so
+    /// the oldest ones go once the history holds too much; the most recent
+    /// steps always stay.
+    fn push_undo(&mut self, snap: Vec<Node>) {
+        self.undo.push(snap);
+        self.redo.clear();
+        let mut weight = 0;
+        let keep = self
+            .undo
+            .iter()
+            .rev()
+            .enumerate()
+            .take_while(|(i, step)| {
+                weight += doc_weight(step);
+                *i < MIN_UNDO_STEPS || weight <= MAX_UNDO_WEIGHT
+            })
+            .count();
+        self.undo.drain(..self.undo.len() - keep);
     }
 
     fn touch(&mut self) {
