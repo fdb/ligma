@@ -2392,6 +2392,10 @@ test("stroke ends, corners and dashes from the panel reach canvas and SVG", asyn
   const svg = await page.evaluate((id) => (window as any).__engine.export_svg(id) as string, n.id);
   expect(svg).toContain('stroke-linecap="round"');
   expect(svg).toContain('stroke-dasharray="20 30"');
+  // An exported picture has room for the whole stroke.
+  expect(
+    await page.evaluate((id) => [...(window as any).__engine.export_size(id)], n.id),
+  ).toEqual([n.w + n.strokeWeight, n.h + n.strokeWeight]);
   // Inside the first gap, once the selection outline is gone, then
   // inside the first dash.
   await page.keyboard.press("Escape");

@@ -51,7 +51,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_secondary_press_local(|s: &mut State, e: PointerEvent, tx: &mut Tx| {
             context_menu(s, f64::from(e.x), f64::from(e.y), tx);
         })
-        .accepts_extensions(&["png", "jpg", "jpeg", "gif", "webp", "ligma"])
+        .accepts_extensions(&["png", "jpg", "jpeg", "gif", "webp", "svg", "ligma"])
         .on_drop_move(|s: &mut State, e: PointerEvent, _: &mut Tx| s.pointer = (f64::from(e.x), f64::from(e.y)))
         .on_drop_files(|s: &mut State, paths: &[PathBuf], tx: &mut Tx| {
             let (docs, pictures): (Vec<PathBuf>, Vec<PathBuf>) =

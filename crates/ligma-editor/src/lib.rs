@@ -3144,11 +3144,18 @@ impl Engine {
 
     // ----- export rendering -----
 
-    /// Draws one node's subtree at `scale`, with the node's top-left at the
+    /// The size of one node's export at 1×, strokes included.
+    pub fn export_size(&self, id: u32) -> Option<(f64, f64)> {
+        let (x0, y0, x1, y1) = export_box(find_node(&self.nodes, id)?);
+        Some((x1 - x0, y1 - y0))
+    }
+
+    /// Draws one node's subtree at `scale`, with its top-left ink at the
     /// origin. Transparent background; no selection chrome.
     pub fn render_export(&self, p: &mut dyn Painter, id: u32, scale: f64) {
         if let Some(n) = find_node(&self.nodes, id) {
-            p.push_transform(Affine::scale(scale, scale).then_inner(Affine::translate(-n.x, -n.y)));
+            let (x, y, ..) = export_box(n);
+            p.push_transform(Affine::scale(scale, scale).then_inner(Affine::translate(-x, -y)));
             let scene = Scene { root: &self.nodes, zoom: scale, skip_text: None, visible: None };
             draw_node(p, n, 1.0, &scene, 0);
             p.pop();

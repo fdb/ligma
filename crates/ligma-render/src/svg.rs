@@ -44,7 +44,7 @@ impl TextMeasure for NoWrap {
 /// wraps.
 pub fn export_svg(root: &[Node], id: u32, measure: &mut dyn TextMeasure) -> Option<String> {
     let n = find_node(root, id)?;
-    let (x0, y0, x1, y1) = ink_bounds(n).unwrap_or_else(|| n.world_aabb());
+    let (x0, y0, x1, y1) = export_box(n);
     let (w, h) = (num(x1 - x0), num(y1 - y0));
     let mut writer = Writer { out: String::new(), measure, root, next_uid: 0 };
     writer.node(n, -x0, -y0, 0);

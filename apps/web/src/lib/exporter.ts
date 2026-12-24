@@ -19,8 +19,9 @@ export async function exportNode(engine: Engine, node: SceneNode, preset: Export
     return;
   }
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.ceil(node.w * preset.scale));
-  canvas.height = Math.max(1, Math.ceil(node.h * preset.scale));
+  const [w, h] = engine.export_size(node.id);
+  canvas.width = Math.max(1, Math.ceil(w * preset.scale));
+  canvas.height = Math.max(1, Math.ceil(h * preset.scale));
   engine.render_export(canvas.getContext("2d")!, node.id, preset.scale);
   const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
   if (blob) {

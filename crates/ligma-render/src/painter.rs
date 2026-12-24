@@ -161,6 +161,12 @@ pub struct StrokeStyle<'a> {
 }
 
 impl<'a> StrokeStyle<'a> {
+    /// A solid line with flat ends and sharp corners.
+    pub fn plain(width: f64) -> StrokeStyle<'static> {
+        let (cap, join) = (StrokeCap::Butt, StrokeJoin::Miter);
+        StrokeStyle { width, cap, join, miter_limit: 10.0, dashes: &[], dash_offset: 0.0 }
+    }
+
     pub fn of(n: &'a Node) -> StrokeStyle<'a> {
         StrokeStyle {
             width: n.stroke_weight,

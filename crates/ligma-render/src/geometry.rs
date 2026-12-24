@@ -80,6 +80,12 @@ fn cubic_extrema(p0: f64, c0: f64, c1: f64, p1: f64) -> [Option<f64>; 2] {
     [inside((-b + root) / (2.0 * a)), inside((-b - root) / (2.0 * a))]
 }
 
+/// The part of the document an export of a node shows: its box, grown to
+/// include strokes that reach past it.
+pub fn export_box(n: &Node) -> (f64, f64, f64, f64) {
+    ink_bounds(n).unwrap_or_else(|| n.world_aabb())
+}
+
 /// The box around everything a node paints, strokes included, as
 /// `(x0, y0, x1, y1)`. `None` when it paints nothing.
 pub fn ink_bounds(n: &Node) -> Option<(f64, f64, f64, f64)> {

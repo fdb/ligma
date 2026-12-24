@@ -8,13 +8,13 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use ligma_render::typeset::{BundledFonts, FaceId, FontSource, Typesetter, map_el};
 use ligma_render::{
-    Affine, Baseline, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, TextMeasure,
-    TextRun, gradient_axis,
+    Affine, Baseline, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, StrokeCap,
+    StrokeJoin, StrokeStyle, TextMeasure, TextRun, gradient_axis,
 };
 use rune::{BlendMode, Color, El, Shape, SurfaceFit, canvas, el};
 use rune::shape::{
     Area, DiagramPathSpec, FillRule as RuneRule, Gradient, LineCap, LineJoin, Path, PathBudget, PathCommand,
-    StrokeStyle,
+    StrokeStyle as RuneStroke,
 };
 
 use crate::images::Images;
@@ -334,11 +334,31 @@ impl<'a> RunePainter<'a> {
         });
     }
 
-    fn stroke_path(&mut self, path: &[PathEl], css: &str, width: f64, alpha: f64) {
+    fn stroke_path(&mut self, path: &[PathEl], css: &str, style: &StrokeStyle, alpha: f64) {
         let path = rune_path(path, self.m);
-        let width = (width * self.m.mean_scale()) as f32;
-        let style = StrokeStyle::new().with_cap(LineCap::Butt).with_join(LineJoin::Miter).with_miter_limit(10.0);
-        self.draw(|s| s.stroke_path_styled(&path, width, &style, color(css, alpha)));
+        let k = self.m.mean_scale();
+        let stroke = RuneStroke::new()
+            .with_cap(match style.cap {
+                StrokeCap::Butt => LineCap::Butt,
+                StrokeCap::Round => LineCap::Round,
+                StrokeCap::Square => LineCap::Square,
+            })
+            .with_join(match style.join {
+                StrokeJoin::Miter => LineJoin::Miter,
+                StrokeJoin::Round => LineJoin::Round,
+                StrokeJoin::Bevel => LineJoin::Bevel,
+            })
+            .with_miter_limit(style.miter_limit as f32)
+            .with_dash_array(style.dashes.iter().map(|d| (d * k) as f32).collect::<Vec<_>>())
+            .with_dash_offset((style.dash_offset * k) as f32);
+        self.draw(|s| s.stroke_path_styled(&path, (style.width * k) as f32, &stroke, color(css, alpha)));
+    }
+
+    fn stroke_outline(&mut self, o: Outline, css: &str, style: &StrokeStyle, alpha: f64) {
+        match o {
+            Outline::Rect(r) => self.stroke_path(&rounded_path(r), css, style, alpha),
+            Outline::Path(path, _) => self.stroke_path(path, css, style, alpha),
+        }
     }
 }
 
@@ -422,10 +442,12 @@ impl Painter for RunePainter<'_> {
     }
 
     fn stroke(&mut self, o: Outline, css: &str, width: f64, alpha: f64) {
-        match o {
-            Outline::Rect(r) => self.stroke_path(&rounded_path(r), css, width, alpha),
-            Outline::Path(path, _) => self.stroke_path(path, css, width, alpha),
-        }
+        self.stroke_outline(o, css, &StrokeStyle::plain(width), alpha);
+    }
+
+    /// Rune strokes in one color, so a gradient shows as its first.
+    fn stroke_styled(&mut self, o: Outline, paint: &Paint, _: Bounds, style: &StrokeStyle, alpha: f64) {
+        self.stroke_outline(o, &paint.color, style, alpha);
     }
 
     fn fill_shadowed(&mut self, r: RoundedRect, paint: &Paint, bounds: Bounds, alpha: f64) {
@@ -474,7 +496,7 @@ impl Painter for RunePainter<'_> {
 
     fn stroke_text(&mut self, run: &TextRun, css: &str, width: f64, alpha: f64) {
         let path = self.cache.type_.run_path(run);
-        self.stroke_path(&path, css, width, alpha);
+        self.stroke_path(&path, css, &StrokeStyle::plain(width), alpha);
     }
 
     fn image(&mut self, key: &str, r: RoundedRect, alpha: f64) -> bool {

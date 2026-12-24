@@ -52,9 +52,17 @@ fn paste_layers(s: &mut State, layers: String) {
     s.engine.paste_clipboard();
 }
 
+/// Whether text is an SVG file, or an `<svg>` element copied from a page.
+fn is_svg(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<svg") || ["<?xml", "<!--", "<!DOCTYPE svg"].iter().any(|s| text.starts_with(s)) && text.contains("<svg")
+}
+
 fn paste_content(s: &mut State, content: &ClipboardContent) {
     if !content.files().is_empty() {
         place_files(s, content.files(), None);
+    } else if is_svg(content.text()) && s.import_svg(content.text(), "Pasted SVG", None).is_ok() {
+        // Markup that can't be imported is pasted as the text it is.
     } else if let Some(image) = content.image() {
         let placed = s.place_image(image.png().to_vec(), None);
         report(s, placed);

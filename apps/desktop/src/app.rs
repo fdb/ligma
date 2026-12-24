@@ -8,13 +8,14 @@ use std::rc::Rc;
 
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
+use ligma_render::svg_import::Skipped;
 use ligma_render::{ExportFormat, NodeKind};
 use rune_kit::Hsv;
 use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx};
 
 use crate::clipboard;
 use crate::file::{self, Backup};
-use crate::painter::DrawCache;
+use crate::painter::{DrawCache, Measure};
 use crate::raster;
 use crate::typing::Typing;
 
@@ -304,6 +305,27 @@ impl State {
         Ok(())
     }
 
+    /// Imports SVG artwork as layers, centered on a point of the canvas.
+    pub fn import_svg(&mut self, svg: &str, name: &str, at: Option<(f64, f64)>) -> Result<(), String> {
+        let (vw, vh) = self.view();
+        let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
+        let (x, y) = self.to_world(sx, sy);
+        let cache = self.cache.get_mut();
+        let art = self.engine.import_svg(svg, name, x, y, &mut Measure(&mut cache.type_))?;
+        for image in art.images {
+            cache.images.insert(image.hash, image.bytes.into());
+        }
+        if !art.skipped.is_empty() {
+            let what = |s: &Skipped| match s.count {
+                1 => s.what.to_string(),
+                n => format!("{} ({n})", s.what),
+            };
+            let list: Vec<String> = art.skipped.iter().map(what).collect();
+            self.notice = Some(format!("“{name}” is imported. Ligma left out or simplified: {}.", list.join(", ")));
+        }
+        Ok(())
+    }
+
     pub fn to_world(&self, sx: f64, sy: f64) -> (f64, f64) {
         let ((px, py), z) = (self.engine.pan(), self.engine.zoom());
         ((sx - px) / z, (sy - py) / z)
@@ -401,7 +423,7 @@ commands! {
     Open "File" "Open…" "mod+o" File,
     Save "File" "Save" "mod+s" File,
     SaveAs "File" "Save As…" "mod+shift+s" File,
-    PlaceImage "File" "Place Image…" "mod+shift+k" File,
+    PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
     Undo "Edit" "Undo" "mod+z" Undo,
     Redo "Edit" "Redo" "mod+shift+z" Redo,
@@ -497,7 +519,7 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::Save => save(s, None, tx),
         Cmd::SaveAs => save_as(s, None, tx),
         Cmd::PlaceImage => {
-            let types = ["png", "jpg", "jpeg", "gif", "webp"].map(String::from).to_vec();
+            let types = ["png", "jpg", "jpeg", "gif", "webp", "svg"].map(String::from).to_vec();
             let options =
                 FileDialogOptions { filters: vec![("Pictures".into(), types)], ..FileDialogOptions::default() };
             tx.open_file(options, |s: &mut State, answer, _| {
@@ -588,7 +610,15 @@ pub fn place_files(s: &mut State, paths: &[PathBuf], at: Option<(f64, f64)>) {
     for (i, path) in paths.iter().enumerate() {
         let at = at.map(|(x, y)| (x + 24.0 * i as f64, y + 24.0 * i as f64));
         let read = std::fs::read(path).map_err(|e| format!("“{}” can't be opened: {e}.", file::name(path)));
-        let placed = read.and_then(|bytes| s.place_image(bytes, at));
+        let placed = read.and_then(|bytes| {
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                s.import_svg(&String::from_utf8_lossy(&bytes), &name, at)
+                    .map_err(|e| format!("“{}” can't be imported. {e}", file::name(path)))
+            } else {
+                s.place_image(bytes, at)
+            }
+        });
         report(s, placed);
     }
 }

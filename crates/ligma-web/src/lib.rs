@@ -35,8 +35,13 @@ impl Engine {
         ctx.set_global_alpha(1.0);
     }
 
-    /// Renders one node's subtree at `scale` into a context whose canvas is
-    /// sized ceil(w*scale) × ceil(h*scale). Transparent background; no
+    /// Width and height of one node's export at 1×, strokes included.
+    pub fn export_size(&self, id: u32) -> Vec<f64> {
+        self.inner.export_size(id).map_or(Vec::new(), |(w, h)| vec![w, h])
+    }
+
+    /// Renders one node's subtree at `scale` into a context whose canvas has
+    /// the export's size times `scale`, rounded up. Transparent background; no
     /// selection chrome.
     pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
         let mut p = CanvasPainter { ctx };
