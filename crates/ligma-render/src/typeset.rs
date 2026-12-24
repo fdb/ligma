@@ -64,6 +64,11 @@ fn bundled(italic: bool) -> FontData {
     FontData { bytes: Arc::new(bytes), index: 0, italic }
 }
 
+/// Whether a font file has a glyph for a character.
+pub fn covers(data: &FontData, c: char) -> bool {
+    ShapeFont::new(data.bytes.clone(), data.index).is_some_and(|f| f.charmap().map_unicode(c).is_some())
+}
+
 /// A loaded face at one weight and slant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FaceId(u32);

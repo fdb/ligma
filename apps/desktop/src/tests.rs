@@ -1,0 +1,491 @@
+//! Drives the whole app without a window: real pointer and key events go in,
+//! and the document is what gets checked.
+
+use rune::{Env, Key, KeyEvent, Mods, QuitReason, Runtime};
+
+use crate::app::{State, Zone};
+use crate::*;
+
+const SHIFT: Mods = Mods { shift: true, ..Mods::NONE };
+
+struct Rig(Runtime<State>);
+
+impl Rig {
+    fn new() -> Rig {
+        let mut rt = build().headless_runtime((1280.0, 820.0), Env::default());
+        rt.frame(0.0);
+        rt.frame(0.1);
+        let mut rig = Rig(rt);
+        // One point on the canvas is one unit of the document, from (0, 0).
+        rig.s().engine.set_zoom(1.0, 0.0, 0.0);
+        let (px, py) = rig.s().engine.pan();
+        rig.s().engine.wheel(px, py, false, 0.0, 0.0);
+        rig.settle();
+        rig
+    }
+
+    fn s(&mut self) -> &mut State {
+        &mut self.0.state
+    }
+
+    fn settle(&mut self) {
+        self.0.frame(0.016);
+        self.0.frame(1.0);
+    }
+
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.press(from);
+        self.move_to(((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0));
+        self.move_to(to);
+        self.release(to);
+    }
+
+    fn at(&self, (x, y): (f32, f32)) -> (f32, f32) {
+        let c = self.0.state.canvas;
+        (c[0] + x, c[1] + y)
+    }
+
+    fn press(&mut self, p: (f32, f32)) {
+        let (x, y) = self.at(p);
+        self.0.pointer_move(x, y);
+        self.0.pointer_down(x, y);
+        self.settle();
+    }
+
+    fn move_to(&mut self, p: (f32, f32)) {
+        let (x, y) = self.at(p);
+        self.0.pointer_move(x, y);
+        self.settle();
+    }
+
+    fn release(&mut self, p: (f32, f32)) {
+        let (x, y) = self.at(p);
+        self.0.pointer_up(x, y);
+        self.settle();
+    }
+
+    fn double(&mut self, p: (f32, f32)) {
+        let (x, y) = self.at(p);
+        self.0.pointer_move(x, y);
+        for _ in 0..2 {
+            self.0.pointer_down(x, y);
+            self.0.pointer_up(x, y);
+            self.0.frame(0.016);
+        }
+        self.settle();
+    }
+
+    fn key(&mut self, key: Key, mods: Mods) {
+        self.0.key(KeyEvent { key, mods });
+        self.settle();
+    }
+
+    fn cmd(&mut self, c: char) {
+        self.key(Key::Command(c), Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
+    }
+
+    fn text(&mut self, t: &str) {
+        for c in t.chars() {
+            self.key(Key::Text(c.to_string()), Mods::NONE);
+        }
+    }
+
+    fn click(&mut self, key: &str) {
+        self.0.click(key);
+        self.settle();
+    }
+
+    fn only(&self) -> &ligma_render::Node {
+        self.0.state.engine.selected().expect("one layer is selected")
+    }
+
+    fn rect(&mut self, from: (f32, f32), to: (f32, f32)) -> u32 {
+        self.text("r");
+        self.drag(from, to);
+        self.only().id
+    }
+}
+
+#[test]
+fn shapes_are_drawn_moved_nudged_and_undone() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 180.0));
+    let n = r.only();
+    assert_eq!((n.x, n.y, n.w, n.h), (100.0, 100.0, 100.0, 80.0));
+    assert_eq!(r.s().engine.tool(), "select");
+    r.drag((150.0, 140.0), (350.0, 240.0));
+    assert_eq!((r.only().x, r.only().y), (300.0, 200.0));
+    r.key(Key::Right, SHIFT);
+    r.key(Key::Up, Mods::NONE);
+    assert_eq!((r.only().x, r.only().y), (310.0, 199.0));
+    for _ in 0..3 {
+        r.cmd('z');
+    }
+    assert_eq!(r.s().engine.nodes()[0].x, 100.0);
+    r.cmd('z');
+    assert!(r.s().engine.nodes().is_empty());
+    assert!(!r.s().engine.can_undo());
+}
+
+#[test]
+fn a_new_text_is_typed_into_right_away() {
+    let mut r = Rig::new();
+    r.text("t");
+    r.drag((100.0, 100.0), (400.0, 200.0));
+    assert!(r.s().typing.is_some());
+    // Letters that are tool shortcuts are text here.
+    r.text("vector");
+    r.key(Key::Enter, Mods::NONE);
+    r.text("two");
+    assert_eq!(r.only().text, "vector\ntwo");
+    r.key(Key::Escape, Mods::NONE);
+    assert!(r.s().typing.is_none());
+    assert_eq!(r.only().text, "vector\ntwo");
+    let id = r.only().id;
+    r.cmd('z');
+    assert_ne!(r.s().engine.node(id).map(|n| n.text.as_str()), Some("vector\ntwo"));
+}
+
+#[test]
+fn the_caret_follows_clicks_and_arrows_through_wrapped_lines() {
+    let mut r = Rig::new();
+    r.text("t");
+    r.drag((100.0, 100.0), (220.0, 300.0));
+    r.text("one two three four five six");
+    r.key(Key::Up, Mods { cmd: true, ..Mods::NONE });
+    r.text("A");
+    assert!(r.only().text.starts_with("Aone"));
+    r.key(Key::Down, Mods::NONE);
+    r.text("B");
+    let at = r.only().text.find('B').unwrap();
+    assert!(at > 5, "down moved to the next line, not the end: {}", r.only().text);
+    assert!(at < r.only().text.len() - 1);
+    r.key(Key::Home, Mods::NONE);
+    let caret = r.s().typing.as_ref().unwrap().edit.focus;
+    assert!(caret > 3 && caret < at, "{caret}");
+    // A press past the last line's end puts the caret at the end.
+    r.press((218.0, 298.0));
+    r.release((218.0, 298.0));
+    r.text("!");
+    assert!(r.only().text.ends_with("six!"), "{}", r.only().text);
+    // Select the first letter by dragging, and replace it.
+    r.key(Key::Up, Mods { cmd: true, ..Mods::NONE });
+    r.key(Key::Right, SHIFT);
+    r.text("Z");
+    assert!(r.only().text.starts_with("Zone"), "{}", r.only().text);
+}
+
+#[test]
+fn bold_applies_to_the_selected_characters() {
+    let mut r = Rig::new();
+    r.text("t");
+    r.drag((100.0, 100.0), (400.0, 200.0));
+    r.text("ab");
+    r.key(Key::Left, SHIFT);
+    r.cmd('b');
+    r.key(Key::Right, Mods::NONE);
+    r.text("c");
+    let n = r.only();
+    assert_eq!(n.text, "abc");
+    let bold: Vec<bool> = ligma_render::text::char_styles(n).iter().map(|c| c.bold).collect();
+    assert_eq!(bold, [false, true, true]);
+}
+
+#[test]
+fn an_emptied_text_leaves_nothing_behind() {
+    let mut r = Rig::new();
+    r.text("t");
+    r.drag((100.0, 100.0), (400.0, 200.0));
+    r.key(Key::Backspace, Mods::NONE);
+    assert_eq!(r.only().text, "");
+    r.press((600.0, 600.0));
+    r.release((600.0, 600.0));
+    assert!(r.s().engine.nodes().is_empty());
+}
+
+#[test]
+fn number_fields_commit_on_enter_blur_and_canvas_press() {
+    let mut r = Rig::new();
+    let id = r.rect((100.0, 100.0), (200.0, 200.0));
+    r.click(&format!("x-{id}"));
+    r.text("40*2");
+    r.key(Key::Enter, Mods::NONE);
+    assert_eq!(r.only().x, 80.0);
+    assert!(r.s().field.is_none());
+
+    r.click(&format!("w-{id}"));
+    r.text("50");
+    r.key(Key::Tab, Mods::NONE);
+    assert_eq!(r.only().w, 50.0);
+    r.text("60");
+    // Pressing the canvas deselects, which removes the field. What was typed
+    // still counts.
+    r.press((600.0, 600.0));
+    r.release((600.0, 600.0));
+    let n = r.s().engine.node(id).unwrap();
+    assert_eq!((n.w, n.h), (50.0, 60.0));
+
+    r.s().engine.select(id, false);
+    r.settle();
+    r.click(&format!("x-{id}"));
+    r.text("7");
+    r.key(Key::Escape, Mods::NONE);
+    assert_eq!(r.only().x, 80.0, "Escape drops what was typed");
+    r.click(&format!("x-{id}"));
+    r.key(Key::Up, SHIFT);
+    assert_eq!(r.only().x, 90.0);
+    r.click(&format!("x-{id}"));
+    r.text("abc");
+    r.key(Key::Enter, Mods::NONE);
+    assert_eq!(r.only().x, 90.0);
+}
+
+#[test]
+fn dragging_a_label_scrubs_in_one_undo_step() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    let (x, y) = r.0.find("scrub-w").unwrap();
+    r.0.pointer_down(x, y);
+    for i in 1..=5 {
+        r.0.pointer_move(x + 10.0 * i as f32, y);
+        r.settle();
+    }
+    r.0.pointer_up(x + 50.0, y);
+    r.settle();
+    assert_eq!(r.only().w, 150.0);
+    r.cmd('z');
+    assert_eq!(r.s().engine.nodes()[0].w, 100.0);
+}
+
+#[test]
+fn space_pans_and_returns_to_the_tool() {
+    let mut r = Rig::new();
+    r.text("r");
+    r.key(Key::Text(" ".into()), Mods::NONE);
+    assert_eq!(r.s().engine.tool(), "hand");
+    r.drag((300.0, 300.0), (340.0, 320.0));
+    assert_eq!(r.s().engine.pan(), (40.0, 20.0));
+    r.0.key_up(KeyEvent { key: Key::Text(" ".into()), mods: Mods::NONE });
+    r.settle();
+    assert_eq!(r.s().engine.tool(), "rect");
+}
+
+#[test]
+fn double_press_goes_into_a_group_then_edits_the_shape() {
+    let mut r = Rig::new();
+    let a = r.rect((100.0, 100.0), (200.0, 200.0));
+    r.rect((300.0, 100.0), (400.0, 200.0));
+    r.cmd('a');
+    r.cmd('g');
+    let group = r.only().id;
+    assert_eq!(r.s().engine.parent(a).unwrap().id, group);
+    r.double((150.0, 150.0));
+    assert_eq!(r.only().id, a);
+    assert!(r.s().expanded.contains(&group), "its row in the layer list is on show");
+    r.double((150.0, 150.0));
+    assert!(r.s().engine.path_edit_active());
+    r.key(Key::Escape, Mods::NONE);
+    assert!(!r.s().engine.path_edit_active());
+    assert_eq!(r.only().id, a);
+}
+
+#[test]
+fn layers_reorder_and_nest() {
+    let mut r = Rig::new();
+    r.text("f");
+    r.drag((500.0, 100.0), (700.0, 400.0));
+    let frame = r.only().id;
+    let a = r.rect((100.0, 100.0), (200.0, 200.0));
+    let b = r.rect((100.0, 300.0), (200.0, 400.0));
+    let order = |r: &mut Rig| r.s().engine.nodes().iter().map(|n| n.id).collect::<Vec<_>>();
+    assert_eq!(order(&mut r), [frame, a, b]);
+    // The list shows b, a, frame. Drag b below a.
+    let (bx, by) = r.0.find(&format!("layer-{b}")).unwrap();
+    let (_, ay) = r.0.find(&format!("layer-{a}")).unwrap();
+    r.0.pointer_down(bx, by);
+    r.0.pointer_move(bx, ay + 4.0);
+    r.settle();
+    r.0.pointer_move(bx, ay + 9.0);
+    r.settle();
+    assert_eq!(r.s().layer_drag.as_ref().unwrap().over, Some((a, Zone::Below)));
+    r.0.pointer_up(bx, ay + 9.0);
+    r.settle();
+    assert_eq!(order(&mut r), [frame, b, a]);
+    crate::layers::drop_on(r.s(), &[a], frame, Zone::Into);
+    assert_eq!(r.s().engine.parent(a).unwrap().id, frame);
+    crate::layers::drop_on(r.s(), &[a], b, Zone::Above);
+    assert_eq!(order(&mut r), [frame, b, a]);
+}
+
+#[test]
+fn layers_are_renamed_in_place() {
+    let mut r = Rig::new();
+    let a = r.rect((100.0, 100.0), (200.0, 200.0));
+    let (x, y) = r.0.find(&format!("layer-{a}")).unwrap();
+    for _ in 0..2 {
+        r.0.pointer_down(x, y);
+        r.0.pointer_up(x, y);
+        r.0.frame(0.016);
+    }
+    r.settle();
+    r.text("Logo");
+    r.key(Key::Enter, Mods::NONE);
+    assert_eq!(r.only().name, "Logo");
+    assert_eq!(r.s().renaming, None);
+}
+
+#[test]
+fn copy_paste_and_delete_work_from_the_keyboard() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.cmd('c');
+    r.cmd('v');
+    assert_eq!(r.s().engine.nodes().len(), 2);
+    r.key(Key::Delete, Mods::NONE);
+    assert_eq!(r.s().engine.nodes().len(), 1);
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("ligma-app-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[test]
+fn closing_asks_about_unsaved_changes() {
+    let d = temp("close");
+    let mut r = Rig::new();
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Quit, "nothing to lose");
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    assert_eq!(r.0.request_close(), CloseResponse::Defer);
+    r.settle();
+    assert!(r.s().prompt.is_some());
+    r.click("cancel");
+    assert!(r.s().prompt.is_none() && r.0.take_shell_request().is_none());
+
+    r.0.request_close();
+    r.settle();
+    r.key(Key::Escape, Mods::NONE);
+    assert!(r.s().prompt.is_none(), "Escape cancels");
+
+    r.0.request_close();
+    r.settle();
+    r.click("save");
+    let path = d.join("Poster");
+    r.0.resolve_file_dialog(Some(path.clone())).unwrap();
+    r.settle();
+    assert_eq!(r.0.take_shell_request(), Some(rune::Shell::Close));
+    assert!(path.with_extension("ligma").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_cancelled_save_keeps_the_document_open() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.0.request_close();
+    r.settle();
+    r.click("save");
+    r.0.resolve_file_dialog(None).unwrap();
+    r.settle();
+    assert!(r.0.take_shell_request().is_none() && r.s().dirty());
+}
+
+#[test]
+fn documents_save_and_open_with_their_pictures() {
+    let d = temp("open");
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(800, 400, image::Rgba([255, 0, 0, 255]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    std::fs::write(d.join("red.png"), png.into_inner()).unwrap();
+
+    let mut r = Rig::new();
+    app::place_files(r.s(), &[d.join("red.png")], Some((300.0, 200.0)));
+    r.settle();
+    let n = r.only();
+    assert_eq!((n.x, n.y, n.w, n.h), (100.0, 100.0, 400.0, 200.0));
+    let key = n.image.clone();
+    r.cmd('s');
+    r.0.resolve_file_dialog(Some(d.join("a.ligma"))).unwrap();
+    r.settle();
+    assert!(!r.s().dirty(), "{:?}", r.s().notice);
+
+    let mut r = Rig::new();
+    r.s().open(&d.join("a.ligma")).unwrap();
+    r.settle();
+    assert!(!r.s().dirty());
+    assert_eq!(r.s().engine.nodes()[0].image, key);
+    let id = r.s().engine.nodes()[0].id;
+    let out = r.s().exported(id, 0.5, ligma_render::ExportFormat::Png).unwrap();
+    let out = image::load_from_memory(&out).unwrap().to_rgba8();
+    assert_eq!((out.dimensions(), out.get_pixel(100, 50).0), ((200, 100), [255, 0, 0, 255]));
+
+    std::fs::write(d.join("bad.ligma"), "{").unwrap();
+    app::place_files(r.s(), &[d.join("bad.ligma")], None);
+    assert!(r.s().notice.is_some());
+    assert!(r.s().open(&d.join("bad.ligma")).is_err());
+    assert_eq!(r.s().engine.nodes().len(), 1, "a failed open keeps the document");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_crash_loses_nothing() {
+    let d = temp("crash");
+    let mut r = Rig::new();
+    r.s().backup = Some(file::Backup::new(&d).unwrap());
+    r.s().path = Some(PathBuf::from("/tmp/Poster.ligma"));
+    assert!(r.s().backup_due().is_none(), "nothing changed yet");
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.s().backup_due().unwrap().write();
+    assert!(r.s().backup_due().is_none(), "one backup per change");
+    let left = d.join("copy.ligma");
+    std::fs::copy(r.s().backup.as_ref().unwrap().path(), &left).unwrap();
+
+    let mut next = Rig::new();
+    next.s().backup = Some(file::Backup::new(&d).unwrap());
+    let lost = file::orphan(&d).unwrap();
+    assert_eq!(lost, left);
+    next.s().recover(lost).unwrap();
+    assert_eq!(next.s().engine.nodes().len(), 1);
+    assert_eq!(next.s().title(), "Poster");
+    assert!(next.s().dirty());
+    assert!(left.exists(), "kept until the new session has its own copy");
+    next.s().backup_due().unwrap().write();
+    assert!(!left.exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_color_drag_is_one_undo_step() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    let before = r.only().fills[0].color.clone();
+    r.click("swatch-fills-0-flat");
+    let (x, y) = r.0.find("color-picker").unwrap();
+    r.0.pointer_down(x - 60.0, y - 60.0);
+    r.settle();
+    r.0.pointer_move(x + 60.0, y - 40.0);
+    r.settle();
+    r.0.pointer_up(x + 60.0, y - 40.0);
+    r.settle();
+    assert_ne!(r.only().fills[0].color, before);
+    r.key(Key::Escape, Mods::NONE);
+    assert!(r.s().picker.is_none());
+    r.cmd('z');
+    assert_eq!(r.s().engine.nodes()[0].fills[0].color, before);
+}
+
+#[test]
+fn every_shortcut_belongs_to_one_command() {
+    let mut keys: Vec<&str> = COMMANDS.iter().map(|c| c.keys).filter(|k| !k.is_empty()).collect();
+    for k in &keys {
+        assert!(k.parse::<rune::Shortcut>().is_ok(), "{k}");
+    }
+    let count = keys.len();
+    keys.sort_unstable();
+    keys.dedup();
+    assert_eq!(keys.len(), count);
+}

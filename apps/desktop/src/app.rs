@@ -1,0 +1,682 @@
+//! The app's state, and everything that can be done to it by name: menus,
+//! shortcuts and buttons all go through [`run`].
+
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use ligma_editor::Engine;
+use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
+use ligma_render::{ExportFormat, NodeKind};
+use rune_kit::Hsv;
+use rune::{Cursor, FileDialogOptions, TextEdit, Tx};
+
+use crate::file::{self, Backup};
+use crate::painter::DrawCache;
+use crate::raster;
+use crate::typing::Typing;
+
+pub struct State {
+    pub engine: Engine,
+    pub cache: RefCell<DrawCache>,
+    pub families: Vec<String>,
+
+    pub path: Option<PathBuf>,
+    /// The document generation on disk; anything newer is unsaved.
+    pub saved: u32,
+    pub backup: Option<Backup>,
+    pub backed_up: u32,
+    /// The backup this document was recovered from, until it is safe again.
+    pub recovered: Option<PathBuf>,
+
+    /// The canvas's place in the window: x, y, width, height.
+    pub canvas: [f32; 4],
+    pub press: Press,
+    /// The tool to return to when the space bar comes up.
+    pub space: Option<&'static str>,
+    pub pointer: (f64, f64),
+    pub cursor: Cursor,
+
+    pub typing: Option<Typing>,
+    pub field: Option<Field>,
+    pub picker: Option<Picker>,
+    /// The value a number had when its label was pressed, and whether the drag
+    /// has changed it.
+    pub scrub: (f64, bool),
+    pub expanded: HashSet<u32>,
+    pub revealed: Vec<u32>,
+    pub renaming: Option<u32>,
+    pub layer_drag: Option<LayerDrag>,
+    pub prompt: Option<Prompt>,
+    pub notice: Option<String>,
+}
+
+/// What a press on the canvas is doing.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Press {
+    None,
+    Engine,
+    Pan { x: f64, y: f64 },
+    /// Aiming a gradient by its handle; true once it moved.
+    Aim(bool),
+    /// Selecting text.
+    Text,
+}
+
+/// The one input being edited in the panels. What was typed is applied when
+/// it is left, whichever way that happens.
+pub struct Field {
+    pub key: String,
+    pub edit: TextEdit,
+    pub was: String,
+    pub commit: Commit,
+}
+
+pub type Commit = Rc<dyn Fn(&mut State, &str)>;
+
+pub struct Picker {
+    pub id: u32,
+    pub kind: &'static str,
+    pub index: usize,
+    /// The gradient stop being edited, or the flat color.
+    pub stop: Option<usize>,
+    pub hsv: Hsv,
+    /// Whether a drag in the picker has started its undo step.
+    pub live: bool,
+}
+
+pub struct LayerDrag {
+    pub ids: Vec<u32>,
+    pub moved: bool,
+    pub over: Option<(u32, Zone)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Zone {
+    Above,
+    Below,
+    Into,
+}
+
+/// The question about unsaved changes, and what follows the answer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Prompt(pub Next);
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Next {
+    New,
+    Open(Option<PathBuf>),
+    Close,
+    Quit,
+}
+
+impl State {
+    pub fn new() -> State {
+        let engine = Engine::new();
+        let saved = engine.doc_generation();
+        State {
+            engine,
+            cache: RefCell::new(DrawCache::new(Box::new(BundledFonts))),
+            families: vec![DEFAULT_FAMILY.to_string()],
+            path: None,
+            saved,
+            backup: None,
+            backed_up: saved,
+            recovered: None,
+            canvas: [240.0, 44.0, 800.0, 700.0],
+            press: Press::None,
+            space: None,
+            pointer: (0.0, 0.0),
+            cursor: Cursor::Default,
+            typing: None,
+            field: None,
+            picker: None,
+            scrub: (0.0, false),
+            expanded: HashSet::new(),
+            revealed: Vec::new(),
+            renaming: None,
+            layer_drag: None,
+            prompt: None,
+            notice: None,
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.engine.doc_generation() != self.saved
+    }
+
+    pub fn title(&self) -> String {
+        self.path.as_deref().map_or_else(|| "Untitled".to_string(), file::name)
+    }
+
+    /// The canvas size in points.
+    pub fn view(&self) -> (f64, f64) {
+        (f64::from(self.canvas[2]), f64::from(self.canvas[3]))
+    }
+
+    /// Applies what is being typed anywhere, so that what follows sees the
+    /// document as the user does.
+    pub fn settle(&mut self) {
+        self.commit_field();
+        self.end_typing();
+        self.end_picking();
+    }
+
+    pub fn commit_field(&mut self) {
+        let Some(f) = self.field.take() else { return };
+        self.renaming = None;
+        if f.edit.text != f.was {
+            (f.commit)(self, &f.edit.text);
+        }
+    }
+
+    pub fn end_picking(&mut self) {
+        if let Some(p) = self.picker.take()
+            && p.live
+        {
+            self.engine.commit_edit();
+        }
+    }
+
+    fn reset(&mut self) {
+        self.typing = None;
+        self.field = None;
+        self.picker = None;
+        self.press = Press::None;
+        self.layer_drag = None;
+        self.renaming = None;
+        self.revealed.clear();
+        self.expanded.clear();
+        self.notice = None;
+        self.cache.borrow_mut().images.clear();
+    }
+
+    fn load(&mut self, doc: file::Loaded) -> Result<(), String> {
+        let mut engine = Engine::new();
+        if !engine.load_json(&doc.json) {
+            return Err("This file was made by a newer version of Ligma. Update the app to open it.".into());
+        }
+        self.reset();
+        self.engine = engine;
+        for (key, bytes) in doc.assets {
+            self.cache.get_mut().images.insert(key, bytes);
+        }
+        let (w, h) = self.view();
+        self.engine.zoom_to_fit(w, h);
+        self.saved = self.engine.doc_generation();
+        self.backed_up = self.saved;
+        Ok(())
+    }
+
+    pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        self.load(file::read(path)?)?;
+        self.path = Some(path.to_path_buf());
+        self.forget_backups();
+        Ok(())
+    }
+
+    /// Puts back what a crashed session had not saved.
+    pub fn recover(&mut self, backup: PathBuf) -> Result<(), String> {
+        let doc = file::read(&backup)?;
+        let original = doc.original.clone();
+        self.load(doc)?;
+        self.path = original;
+        self.recovered = Some(backup);
+        self.saved = self.saved.wrapping_sub(1);
+        self.backed_up = self.saved;
+        self.notice = Some("Ligma closed unexpectedly last time. Your unsaved changes are back.".into());
+        Ok(())
+    }
+
+    /// The document as a file, with the pictures it uses.
+    pub fn encoded(&self) -> String {
+        let assets = self.cache.borrow().images.used(&self.engine.image_keys());
+        file::encode(&self.engine.to_json(), &assets, None)
+    }
+
+    pub fn save_to(&mut self, path: PathBuf) -> Result<(), String> {
+        self.settle();
+        file::write(&path, self.encoded().as_bytes())
+            .map_err(|e| format!("“{}” can't be saved: {e}. Your changes are still here.", file::name(&path)))?;
+        self.path = Some(path);
+        self.saved = self.engine.doc_generation();
+        self.forget_backups();
+        Ok(())
+    }
+
+    fn forget_backups(&mut self) {
+        self.backed_up = self.engine.doc_generation();
+        if let Some(b) = &self.backup {
+            b.clear();
+        }
+        if let Some(p) = self.recovered.take() {
+            file::forget(&p);
+        }
+    }
+
+    /// Hands over a crash backup to write when there is something new to
+    /// protect.
+    pub fn backup_due(&mut self) -> Option<BackupJob> {
+        let now = self.engine.doc_generation();
+        if !self.dirty() || now == self.backed_up || self.engine.dragging() {
+            return None;
+        }
+        let to = self.backup.as_ref()?.path().to_path_buf();
+        self.backed_up = now;
+        Some(BackupJob {
+            to,
+            doc: self.engine.to_json(),
+            assets: self.cache.borrow().images.used(&self.engine.image_keys()),
+            original: self.path.clone(),
+            replaces: self.recovered.take(),
+        })
+    }
+
+    /// Places a picture centered on a point of the canvas.
+    pub fn place_image(&mut self, bytes: Vec<u8>, at: Option<(f64, f64)>) -> Result<(), String> {
+        let pic = self.cache.get_mut().images.import(bytes)?;
+        let (vw, vh) = self.view();
+        let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
+        let (w, h) = (f64::from(pic.width), f64::from(pic.height));
+        let k = (400.0 / w.max(h)).min(1.0);
+        let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
+        let (x, y) = self.to_world(sx, sy);
+        self.engine.add_image(&pic.key, x - w / 2.0, y - h / 2.0, w, h);
+        Ok(())
+    }
+
+    pub fn to_world(&self, sx: f64, sy: f64) -> (f64, f64) {
+        let ((px, py), z) = (self.engine.pan(), self.engine.zoom());
+        ((sx - px) / z, (sy - py) / z)
+    }
+
+    /// One layer in a file format, ready to write.
+    pub fn exported(&self, id: u32, scale: f64, format: ExportFormat) -> Result<Vec<u8>, String> {
+        match format {
+            ExportFormat::Png => raster::export_png(&self.engine, id, scale, &self.cache),
+            ExportFormat::Svg => Ok(self.svg(id).into_bytes()),
+        }
+    }
+
+    pub fn svg(&self, id: u32) -> String {
+        let mut cache = self.cache.borrow_mut();
+        self.engine.export_svg(id, &mut crate::painter::Measure(&mut cache.type_))
+    }
+
+    /// Opens the rows above a layer that became selected on the canvas.
+    pub fn reveal_selection(&mut self) {
+        let selection = self.engine.selection();
+        let mut up = Vec::new();
+        for &id in selection {
+            let mut at = id;
+            while let Some(p) = self.engine.parent(at) {
+                up.push(p.id);
+                at = p.id;
+            }
+        }
+        let mut key = selection.to_vec();
+        key.extend(&up);
+        if key != self.revealed {
+            self.revealed = key;
+            self.expanded.extend(up);
+        }
+    }
+}
+
+pub struct BackupJob {
+    pub to: PathBuf,
+    doc: String,
+    assets: file::Assets,
+    original: Option<PathBuf>,
+    replaces: Option<PathBuf>,
+}
+
+impl BackupJob {
+    /// Slow with large pictures, so it runs off the UI thread.
+    pub fn write(self) {
+        let text = file::encode(&self.doc, &self.assets, self.original.as_deref());
+        if file::write(&self.to, text.as_bytes()).is_ok()
+            && let Some(old) = self.replaces
+        {
+            file::forget(&old);
+        }
+    }
+}
+
+macro_rules! commands {
+    ($($cmd:ident $menu:literal $title:literal $keys:literal $needs:ident,)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum Cmd { $($cmd),* }
+
+        /// Every command, in menu order.
+        pub const COMMANDS: &[Command] = &[$(Command {
+            cmd: Cmd::$cmd, menu: $menu, title: $title, keys: $keys, needs: Needs::$needs,
+        }),*];
+    };
+}
+
+pub struct Command {
+    pub cmd: Cmd,
+    pub menu: &'static str,
+    pub title: &'static str,
+    /// `mod` is ⌘ on a Mac and Ctrl elsewhere.
+    pub keys: &'static str,
+    pub needs: Needs,
+}
+
+/// When a command applies. `File` commands also work while typing in a field.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Needs {
+    File,
+    Nothing,
+    Undo,
+    Redo,
+    Clipboard,
+    One,
+    Some,
+    Two,
+    Three,
+}
+
+commands! {
+    New "File" "New" "mod+n" File,
+    Open "File" "Open…" "mod+o" File,
+    Save "File" "Save" "mod+s" File,
+    SaveAs "File" "Save As…" "mod+shift+s" File,
+    PlaceImage "File" "Place Image…" "mod+shift+k" File,
+    Export "File" "Export Selection…" "mod+shift+e" Some,
+    Undo "Edit" "Undo" "mod+z" Undo,
+    Redo "Edit" "Redo" "mod+shift+z" Redo,
+    Cut "Edit" "Cut" "mod+x" Some,
+    Copy "Edit" "Copy" "mod+c" Some,
+    CopySvg "Edit" "Copy as SVG" "" One,
+    Paste "Edit" "Paste" "mod+v" Clipboard,
+    Duplicate "Edit" "Duplicate" "mod+d" Some,
+    Delete "Edit" "Delete" "" Some,
+    SelectAll "Edit" "Select All" "mod+a" Nothing,
+    ZoomIn "View" "Zoom In" "mod+=" File,
+    ZoomOut "View" "Zoom Out" "mod+-" File,
+    ZoomActual "View" "Zoom to 100%" "mod+0" File,
+    ZoomFit "View" "Zoom to Fit" "mod+1" File,
+    ZoomSelection "View" "Zoom to Selection" "mod+2" File,
+    Front "Object" "Bring to Front" "mod+]" Some,
+    Back "Object" "Send to Back" "mod+[" Some,
+    Group "Object" "Group Selection" "mod+g" Two,
+    Ungroup "Object" "Ungroup" "mod+shift+g" Some,
+    Frame "Object" "Frame Selection" "mod+alt+g" Some,
+    Flatten "Object" "Flatten" "mod+e" Some,
+    Union "Object" "Union" "" Two,
+    Subtract "Object" "Subtract" "" Two,
+    Intersect "Object" "Intersect" "" Two,
+    Outline "Object" "Outline Stroke" "" Some,
+    Component "Object" "Create Component" "mod+alt+k" Some,
+    Instance "Object" "Create Instance" "" One,
+    Hide "Object" "Show or Hide" "mod+shift+h" Some,
+    Lock "Object" "Lock or Unlock" "mod+shift+l" Some,
+    AlignLeft "Arrange" "Align Left" "alt+a" Two,
+    AlignCenter "Arrange" "Align Horizontal Centers" "alt+h" Two,
+    AlignRight "Arrange" "Align Right" "alt+d" Two,
+    AlignTop "Arrange" "Align Top" "alt+w" Two,
+    AlignMiddle "Arrange" "Align Vertical Centers" "alt+v" Two,
+    AlignBottom "Arrange" "Align Bottom" "alt+s" Two,
+    SpreadH "Arrange" "Distribute Horizontally" "" Three,
+    SpreadV "Arrange" "Distribute Vertically" "" Three,
+}
+
+/// Commands that a separator goes before in the menus.
+pub const GROUP_STARTS: &[Cmd] = &[
+    Cmd::Save, Cmd::PlaceImage, Cmd::Cut, Cmd::Duplicate, Cmd::SelectAll, Cmd::Group, Cmd::Union, Cmd::Component,
+    Cmd::Hide, Cmd::ZoomActual, Cmd::AlignTop, Cmd::SpreadH,
+];
+
+pub fn command(cmd: Cmd) -> &'static Command {
+    COMMANDS.iter().find(|c| c.cmd == cmd).expect("every command is in the table")
+}
+
+pub fn available(s: &State, cmd: Cmd) -> bool {
+    let n = s.engine.selection().len();
+    match command(cmd).needs {
+        Needs::File | Needs::Nothing => true,
+        Needs::Undo => s.engine.can_undo() || s.typing.is_some(),
+        Needs::Redo => s.engine.can_redo(),
+        Needs::Clipboard => true, // the system clipboard may hold a picture
+        Needs::One => {
+            n == 1 && (cmd != Cmd::Instance || s.engine.selected().is_some_and(|n| n.kind == NodeKind::Component))
+        }
+        Needs::Some => n >= 1,
+        Needs::Two => n >= 2,
+        Needs::Three => n >= 3,
+    }
+}
+
+pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
+    if s.prompt.is_some() {
+        return;
+    }
+    s.settle();
+    if !available(s, cmd) {
+        return;
+    }
+    s.notice = None;
+    let (vw, vh) = s.view();
+    let e = &mut s.engine;
+    // Changing the document under a held pointer would confuse the drag.
+    if e.dragging() && !matches!(cmd, Cmd::ZoomIn | Cmd::ZoomOut) {
+        return;
+    }
+    match cmd {
+        Cmd::New => leave(s, Next::New, tx),
+        Cmd::Open => leave(s, Next::Open(None), tx),
+        Cmd::Save => save(s, None, tx),
+        Cmd::SaveAs => save_as(s, None, tx),
+        Cmd::PlaceImage => {
+            let types = ["png", "jpg", "jpeg", "gif", "webp"].map(String::from).to_vec();
+            let options =
+                FileDialogOptions { filters: vec![("Pictures".into(), types)], ..FileDialogOptions::default() };
+            tx.open_file(options, |s: &mut State, answer, _| {
+                if let Some(path) = chosen(s, answer) {
+                    place_files(s, &[path], None);
+                }
+            });
+        }
+        Cmd::Export => export_selection(s, tx),
+        Cmd::Undo => {
+            if e.pen_active() {
+                e.pen_commit();
+            }
+            e.undo();
+        }
+        Cmd::Redo => e.redo(),
+        Cmd::Cut => {
+            e.cut_selection();
+        }
+        Cmd::Copy => e.copy_selection(),
+        Cmd::CopySvg => {
+            if let Some(&id) = e.selection().first() {
+                let svg = s.svg(id);
+                tx.copy(svg);
+            }
+        }
+        Cmd::Paste => e.paste_clipboard(),
+        Cmd::Duplicate => e.duplicate_selection(),
+        Cmd::Delete => e.delete_selection(),
+        Cmd::SelectAll => e.select_all(),
+        Cmd::ZoomIn => e.set_zoom(e.zoom() * 1.25, vw / 2.0, vh / 2.0),
+        Cmd::ZoomOut => e.set_zoom(e.zoom() / 1.25, vw / 2.0, vh / 2.0),
+        Cmd::ZoomActual => e.set_zoom(1.0, vw / 2.0, vh / 2.0),
+        Cmd::ZoomFit => e.zoom_to_fit(vw, vh),
+        Cmd::ZoomSelection => e.zoom_to_selection(vw, vh),
+        Cmd::Front => e.bring_to_front(),
+        Cmd::Back => e.send_to_back(),
+        Cmd::Group => e.group_selection(),
+        Cmd::Ungroup => e.ungroup_selection(),
+        Cmd::Frame => e.frame_selection(),
+        Cmd::Flatten => e.flatten_selection(),
+        Cmd::Union => e.boolean_selection("union"),
+        Cmd::Subtract => e.boolean_selection("subtract"),
+        Cmd::Intersect => e.boolean_selection("intersect"),
+        Cmd::Outline => e.outline_stroke(),
+        Cmd::Component => e.create_component(),
+        Cmd::Instance => e.create_instance(),
+        Cmd::Hide => {
+            let ids = e.selection().to_vec();
+            let show = ids.first().and_then(|&i| e.node(i)).is_some_and(|n| !n.visible);
+            ids.iter().for_each(|&i| e.set_visible(i, show));
+        }
+        Cmd::Lock => {
+            let ids = e.selection().to_vec();
+            let lock = ids.first().and_then(|&i| e.node(i)).is_some_and(|n| !n.locked);
+            ids.iter().for_each(|&i| e.set_locked(i, lock));
+        }
+        Cmd::AlignLeft => e.align_selection("left"),
+        Cmd::AlignCenter => e.align_selection("hcenter"),
+        Cmd::AlignRight => e.align_selection("right"),
+        Cmd::AlignTop => e.align_selection("top"),
+        Cmd::AlignMiddle => e.align_selection("vcenter"),
+        Cmd::AlignBottom => e.align_selection("bottom"),
+        Cmd::SpreadH => e.distribute_selection("h"),
+        Cmd::SpreadV => e.distribute_selection("v"),
+    }
+    s.reveal_selection();
+}
+
+/// Shows a failure where the user looks, instead of dropping it.
+pub fn report<T>(s: &mut State, r: Result<T, String>) -> Option<T> {
+    match r {
+        Ok(v) => Some(v),
+        Err(e) => {
+            s.notice = Some(e);
+            None
+        }
+    }
+}
+
+fn chosen(s: &mut State, answer: rune::FileDialogResult) -> Option<PathBuf> {
+    report(s, answer.map_err(|e| format!("The file dialog can't be shown: {e}."))).flatten()
+}
+
+/// Drops or picks files: pictures are placed, a document is opened.
+pub fn place_files(s: &mut State, paths: &[PathBuf], at: Option<(f64, f64)>) {
+    for (i, path) in paths.iter().enumerate() {
+        let at = at.map(|(x, y)| (x + 24.0 * i as f64, y + 24.0 * i as f64));
+        let read = std::fs::read(path).map_err(|e| format!("“{}” can't be opened: {e}.", file::name(path)));
+        let placed = read.and_then(|bytes| s.place_image(bytes, at));
+        report(s, placed);
+    }
+}
+
+fn document_dialog(s: &State) -> FileDialogOptions {
+    FileDialogOptions {
+        directory: s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf),
+        filters: vec![("Ligma documents".into(), vec!["ligma".into()])],
+        ..FileDialogOptions::default()
+    }
+}
+
+pub fn save(s: &mut State, next: Option<Next>, tx: &mut Tx) {
+    match s.path.clone() {
+        Some(path) => {
+            let saved = s.save_to(path);
+            if report(s, saved).is_some() {
+                if let Some(next) = next {
+                    go(s, next, tx);
+                }
+            }
+        }
+        None => save_as(s, next, tx),
+    }
+}
+
+fn save_as(s: &mut State, next: Option<Next>, tx: &mut Tx) {
+    let options = FileDialogOptions { file_name: Some(format!("{}.ligma", s.title())), ..document_dialog(s) };
+    tx.save_file(options, move |s: &mut State, answer, tx| {
+        let Some(mut path) = chosen(s, answer) else { return };
+        if path.extension().is_none() {
+            path.set_extension("ligma");
+        }
+        let saved = s.save_to(path);
+        if report(s, saved).is_some()
+            && let Some(next) = next
+        {
+            go(s, next, tx);
+        }
+    });
+}
+
+/// Moves on from this document, asking about unsaved changes first.
+pub fn leave(s: &mut State, next: Next, tx: &mut Tx) {
+    s.settle();
+    if s.dirty() {
+        s.prompt = Some(Prompt(next));
+    } else {
+        go(s, next, tx);
+    }
+}
+
+/// Moves on without asking.
+pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
+    s.prompt = None;
+    match next {
+        Next::New => {
+            s.reset();
+            s.engine = Engine::new();
+            s.path = None;
+            s.saved = s.engine.doc_generation();
+            s.forget_backups();
+        }
+        Next::Open(Some(path)) => {
+            let opened = s.open(&path);
+            report(s, opened);
+        }
+        Next::Open(None) => {
+            // Unsaved changes stay until a file was really chosen.
+            tx.open_file(document_dialog(s), |s: &mut State, answer, _| {
+                if let Some(path) = chosen(s, answer) {
+                    let opened = s.open(&path);
+                    report(s, opened);
+                }
+            });
+        }
+        Next::Close => {
+            s.forget_backups();
+            tx.close_window();
+        }
+        Next::Quit => {
+            s.forget_backups();
+            tx.quit();
+        }
+    }
+}
+
+/// Writes every saved export setting of the selection, or one PNG when a
+/// layer has none.
+fn export_selection(s: &mut State, tx: &mut Tx) {
+    let Some(&id) = s.engine.selection().first() else { return };
+    let preset = s.engine.node(id).and_then(|n| n.export_presets.first().cloned());
+    let (scale, format) = preset.map_or((1.0, ExportFormat::Png), |p| (p.scale, p.format));
+    export(s, id, scale, format, tx);
+}
+
+pub fn export(s: &mut State, id: u32, scale: f64, format: ExportFormat, tx: &mut Tx) {
+    let Some(name) = s.engine.node(id).map(|n| n.name.clone()) else { return };
+    let (ext, kind) = match format {
+        ExportFormat::Png => ("png", "PNG picture"),
+        ExportFormat::Svg => ("svg", "SVG drawing"),
+    };
+    let suffix = if format == ExportFormat::Png && scale != 1.0 { format!("@{scale}x") } else { String::new() };
+    let safe: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
+    let options = FileDialogOptions {
+        file_name: Some(format!("{safe}{suffix}.{ext}")),
+        directory: s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf),
+        filters: vec![(kind.into(), vec![ext.into()])],
+        ..FileDialogOptions::default()
+    };
+    tx.save_file(options, move |s: &mut State, answer, _| {
+        let Some(path) = chosen(s, answer) else { return };
+        let done = s.exported(id, scale, format).and_then(|bytes| {
+            file::write(&path, &bytes).map_err(|e| format!("“{}” can't be saved: {e}.", file::name(&path)))
+        });
+        report(s, done);
+    });
+}

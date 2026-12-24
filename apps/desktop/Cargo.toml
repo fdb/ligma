@@ -1,0 +1,37 @@
+[package]
+name = "ligma-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Ligma for the desktop: a native window on the shared Rust core."
+
+# Its own workspace, so building the web app never downloads Rune.
+[workspace]
+
+[[bin]]
+name = "ligma"
+path = "src/main.rs"
+
+[dependencies]
+ligma-editor = { path = "../../crates/ligma-editor" }
+ligma-render = { path = "../../crates/ligma-render", features = ["typeset"] }
+# Rune is pre-release and changes often: move the pin on purpose, and run the
+# tests and the snapshots when you do.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["extra-widgets", "shell-layout"] }
+serde_json = "1"
+fontdb = "0.24"
+tiny-skia = "0.12"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+serde = { version = "1", features = ["derive"] }
+base64 = "0.22"
+sha2 = "0.10"
+
+# Dependencies run at full speed even in debug builds: an unoptimized
+# renderer is too slow to judge anything by.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
