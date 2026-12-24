@@ -28,6 +28,8 @@ interface Props {
   /** Whether this person may add comments. */
   canComment: boolean;
   onShare: () => void;
+  /** Made without an account, so it will be deleted unless claimed. */
+  unclaimed: boolean;
   docName: string;
   onRename: (name: string) => void;
   saveState: SaveState;
@@ -45,6 +47,7 @@ export function TopBar({
   readOnly,
   canComment,
   onShare,
+  unclaimed,
   docName,
   onRename,
   saveState,
@@ -84,7 +87,7 @@ export function TopBar({
   const multi = scene.selection.length >= 2;
   const align = (mode: string) => ({
     label: `Align ${mode === "hcenter" ? "horizontal centers" : mode === "vcenter" ? "vertical centers" : mode}`,
-    disabled: !multi,
+    disabled: !engine.can_align(),
     action: () => engine.align_selection(mode),
   });
 
@@ -125,7 +128,10 @@ export function TopBar({
           label: "Paste",
           shortcut: "⌘V",
           disabled: engine.clipboard_len() === 0,
-          action: () => engine.paste_clipboard(),
+          action: () => {
+            const { w, h } = viewport();
+            engine.paste_in_view(w, h);
+          },
         },
         {
           label: "Duplicate",
@@ -418,7 +424,7 @@ export function TopBar({
                     : "Saved"}
           </button>
         )}
-        <AccountMenu />
+        <AccountMenu signInLabel={unclaimed ? "Sign in to keep this" : undefined} />
       </div>
     </header>
   );

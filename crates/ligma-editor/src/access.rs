@@ -52,7 +52,7 @@ impl Engine {
     }
 
     pub fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
+        !self.undo.is_empty() || (!self.edited && self.settled != self.selection)
     }
 
     pub fn can_redo(&self) -> bool {

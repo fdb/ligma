@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
@@ -35,7 +36,10 @@ const test = base.extend<{ person: Person }>({
 });
 
 async function signIn(page: Page, account: string) {
-  await page.getByRole("button", { name: "Sign in with Google" }).first().click();
+  await page
+    .getByRole("button", { name: /^Sign in (with Google|to keep)/ })
+    .first()
+    .click();
   await page.getByRole("link", { name: account }).click();
   await expect(page.getByRole("button", { name: "Account", exact: true })).toBeVisible();
 }
@@ -231,6 +235,54 @@ test("files made before signing in move to the account", async ({ person }) => {
   await expect(page.getByText("carol@example.com (you)")).toBeVisible();
   // The link had been open to anyone, and the dialog says so.
   await expect(page.getByLabel("Link access")).toHaveValue("edit");
+});
+
+test("unclaimed files are deleted after 30 days, and nothing else is", async ({ person }) => {
+  test.setTimeout(60_000);
+  const guest = await person(null);
+  const make = async () => {
+    const id = await newFile(guest);
+    await drawRect(guest);
+    await expect(guest.getByRole("button", { name: "Saved ✓" })).toBeVisible();
+    return id;
+  };
+  const forgotten = await make();
+  const recent = await make();
+  await expect(guest.getByRole("button", { name: "Sign in to keep this" })).toBeVisible();
+  const claimer = await person(null);
+  const claimed = await newFile(claimer);
+  await signIn(claimer, "alice");
+  await claimer.goto("/");
+  await expect(claimer.getByRole("link", { name: /Untitled/ }).first()).toBeVisible();
+
+  // Backdate three files, plus one from before accounts (no access row).
+  const legacy = `legacy-${Date.now()}`;
+  const aged = "datetime('now', '-31 days')";
+  // Retried, because the running worker may hold the database lock.
+  await expect(async () => {
+    execFileSync(
+      "npx",
+      [
+        ...["wrangler", "d1", "execute", "ligma", "--local", "--persist-to", ".wrangler/e2e-state"],
+        "--command",
+        `INSERT OR IGNORE INTO documents (id, name, updated_at) VALUES ('${legacy}', 'Old', ${aged});
+       UPDATE documents SET updated_at = ${aged} WHERE id IN ('${forgotten}', '${claimed}');
+       UPDATE documents SET updated_at = datetime('now', '-29 days') WHERE id = '${recent}';`,
+      ],
+      { cwd: "../worker" },
+    );
+  }).toPass({ timeout: 40_000 });
+  await guest.goto("/");
+  await expect(guest.getByRole("link", { name: /last day/ }).first()).toBeVisible();
+
+  const run = await guest.request.get(`${API}/cdn-cgi/handler/scheduled`);
+  expect(run.ok()).toBe(true);
+  const status = async (page: Page, id: string) =>
+    (await page.request.get(`${APP}/api/documents/${id}`)).status();
+  expect(await status(guest, forgotten)).toBe(404);
+  expect(await status(guest, recent)).toBe(200);
+  expect(await status(guest, legacy)).toBe(200);
+  expect(await status(claimer, claimed)).toBe(200);
 });
 
 test("another site cannot use the session cookie", async ({ person }) => {

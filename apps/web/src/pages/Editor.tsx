@@ -274,6 +274,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
         readOnly={readOnly}
         canComment={canComment}
         onShare={() => setSharing(true)}
+        unclaimed={doc.expires_at !== null}
         commentMode={commentMode}
         onToggleCommentMode={toggleCommentMode}
         docName={docName}

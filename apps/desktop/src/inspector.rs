@@ -24,6 +24,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
         }
         [_] => {
             if let Some(n) = s.engine.selected() {
+                if s.engine.can_align() {
+                    body = body.child(arrange(1));
+                }
                 body = body.children(single(s, n));
             }
         }

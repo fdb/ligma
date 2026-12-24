@@ -336,6 +336,32 @@ function ExportSection({ engine, node }: { engine: Engine; node: SceneNode }) {
   );
 }
 
+const ALIGNS = [
+  ["align-left", "left", "Align left"],
+  ["align-hcenter", "hcenter", "Align horizontal centers"],
+  ["align-right", "right", "Align right"],
+  ["align-top", "top", "Align top"],
+  ["align-vcenter", "vcenter", "Align vertical centers"],
+  ["align-bottom", "bottom", "Align bottom"],
+] as const;
+
+function AlignRow({ engine }: { engine: Engine }) {
+  return (
+    <div className="flex items-center justify-between">
+      {ALIGNS.map(([icon, mode, title]) => (
+        <button
+          key={mode}
+          title={title}
+          onClick={() => engine.align_selection(mode)}
+          className="flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+        >
+          <Icon name={icon} size={14} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scene }) {
   const selected = scene.selection
     .map((id) => findNode(scene.nodes, id))
@@ -354,29 +380,10 @@ export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scen
   }
 
   if (selected.length > 1) {
-    const aligns = [
-      ["align-left", "left", "Align left"],
-      ["align-hcenter", "hcenter", "Align horizontal centers"],
-      ["align-right", "right", "Align right"],
-      ["align-top", "top", "Align top"],
-      ["align-vcenter", "vcenter", "Align vertical centers"],
-      ["align-bottom", "bottom", "Align bottom"],
-    ] as const;
     return (
       <aside className="w-60 shrink-0 border-l border-zinc-200 bg-white">
         <Section title="Arrange">
-          <div className="flex items-center justify-between">
-            {aligns.map(([icon, mode, title]) => (
-              <button
-                key={mode}
-                title={title}
-                onClick={() => engine.align_selection(mode)}
-                className="flex size-7 items-center justify-center rounded-md text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
-              >
-                <Icon name={icon} size={14} />
-              </button>
-            ))}
-          </div>
+          <AlignRow engine={engine} />
           {selected.length >= 3 && (
             <div className="mt-1 flex items-center gap-1">
               <button
@@ -423,6 +430,11 @@ export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scen
 
   return (
     <aside className="w-60 shrink-0 overflow-y-auto border-l border-zinc-200 bg-white">
+      {engine.can_align() && (
+        <Section title="Arrange">
+          <AlignRow engine={engine} />
+        </Section>
+      )}
       <Section title={n.name}>
         <div className="grid grid-cols-2 gap-2">
           <NumberField label="X" title="X position" value={n.x - ox} field="x" {...common} />

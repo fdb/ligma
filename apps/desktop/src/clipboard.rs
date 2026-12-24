@@ -49,7 +49,8 @@ fn paste_layers(s: &mut State, layers: String) {
         }
         s.copied = Some(layers);
     }
-    s.engine.paste_clipboard();
+    let (vw, vh) = s.view();
+    s.engine.paste_in_view(vw, vh);
 }
 
 /// Whether text is an SVG file, or an `<svg>` element copied from a page.

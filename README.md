@@ -112,8 +112,10 @@ WHERE NOT EXISTS (SELECT 1 FROM document_access a WHERE a.doc_id = d.id);
 
 A file made while signed in is private. Its owner can invite people by email
 (view or edit) and set what the bare link allows. A file made while signed out
-is editable by anyone with the link, and moves into the account when that
-browser signs in. Native apps use the same API: see
+is editable by anyone with the link. Signing in from the browser that made it
+claims it for that account. Unclaimed files are deleted 30 days after their
+last change, by an hourly cron trigger (`apps/worker/src/cleanup.ts`). Files
+from before accounts are never deleted this way. Native apps use the same API: see
 [docs/cloud-api.md](docs/cloud-api.md).
 
 ## Editor

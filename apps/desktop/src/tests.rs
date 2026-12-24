@@ -134,6 +134,18 @@ fn shapes_are_drawn_moved_nudged_and_undone() {
 }
 
 #[test]
+fn undo_after_a_misclick_brings_the_selection_back() {
+    let mut r = Rig::new();
+    let id = r.rect((100.0, 100.0), (200.0, 180.0));
+    r.key(Key::Right, SHIFT);
+    r.drag((500.0, 400.0), (500.0, 400.0));
+    assert!(r.s().engine.selection().is_empty());
+    r.cmd('z');
+    assert_eq!(r.only().id, id);
+    assert_eq!(r.only().x, 110.0);
+}
+
+#[test]
 fn a_new_text_is_typed_into_right_away() {
     let mut r = Rig::new();
     r.text("t");

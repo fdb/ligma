@@ -188,7 +188,8 @@ export function CanvasView({
         engine.cut_selection();
       } else if (mod && e.key.toLowerCase() === "v") {
         e.preventDefault();
-        engine.paste_clipboard();
+        const wrap = wrapRef.current!;
+        engine.paste_in_view(wrap.clientWidth, wrap.clientHeight);
       } else if (mod && e.key === "]") {
         e.preventDefault();
         engine.bring_to_front();
@@ -332,7 +333,10 @@ export function CanvasView({
         label: "Paste",
         shortcut: "⌘V",
         disabled: engine.clipboard_len() === 0,
-        action: () => engine.paste_clipboard(),
+        action: () => {
+          const wrap = wrapRef.current!;
+          engine.paste_in_view(wrap.clientWidth, wrap.clientHeight);
+        },
       },
       {
         label: "Duplicate",

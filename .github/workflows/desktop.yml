@@ -32,24 +32,22 @@ jobs:
         run: cargo test --locked
       - name: Build Ligma.app
         run: ./apps/desktop/bundle-mac.sh
-      - name: Open it and take a picture
-        run: |
-          app=apps/desktop/target/Ligma.app
-          "$app/Contents/MacOS/ligma" --snap drawn.png --scene demo
-          open "$app"
-          sleep 8
-          pgrep -x ligma
-          screencapture -x screen.png
-          pkill -x ligma
-      - uses: actions/upload-artifact@v4
-        with:
-          name: pictures
-          path: |
-            drawn.png
-            screen.png
       - name: Pack
         run: ditto -c -k --keepParent apps/desktop/target/Ligma.app Ligma.zip
       - uses: actions/upload-artifact@v4
         with:
           name: Ligma-mac
           path: Ligma.zip
+      - name: Open a document in it and take a picture
+        timeout-minutes: 3
+        run: |
+          cp apps/desktop/demo.json Demo.ligma
+          open -a "$PWD/apps/desktop/target/Ligma.app" Demo.ligma
+          sleep 10
+          pgrep -x ligma
+          screencapture -x screen.png
+          pkill -x ligma
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: screen.png
