@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DocMeta, LinkRole } from "../lib/documents";
+import { timeLeft, type DocMeta, type LinkRole } from "../lib/documents";
 import { useSession } from "../lib/session";
 import { SignInButton } from "./AccountMenu";
 
@@ -194,11 +194,13 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
           <div className="space-y-3 text-zinc-500">
             <p>
               {LINK_LABELS[doc.link_role]}.
+              {doc.expires_at &&
+                ` This file isn't in an account, so it is deleted 30 days after its last change (${timeLeft(doc)}).`}
               {doc.owner_name && ` ${doc.owner_name} owns this file and decides who has access.`}
             </p>
             {!doc.owner_name && session?.accounts && !session.user && (
               <div className="flex items-center justify-between gap-3">
-                <span>Sign in to keep files in your account and share them with people.</span>
+                <span>If you made it in this browser, sign in to claim it and invite people.</span>
                 <SignInButton />
               </div>
             )}

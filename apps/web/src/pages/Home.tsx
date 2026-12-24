@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AccountMenu } from "../components/AccountMenu";
 import { Icon } from "../components/Icon";
-import { createDocument, listDocuments, type DocMeta } from "../lib/documents";
+import { createDocument, listDocuments, timeLeft, type DocMeta } from "../lib/documents";
 import { loadSession, useSession } from "../lib/session";
 
 function timeAgo(sqlDate: string): string {
@@ -15,9 +15,9 @@ function timeAgo(sqlDate: string): string {
   return `${Math.round(mins / (24 * 60))}d ago`;
 }
 
-/** Where a file comes from, for files that aren't simply yours. */
+/** Whose file it is, or how long an unclaimed one has left. */
 function origin(d: DocMeta): string | null {
-  if (d.role === "owner" || !d.owner_name) return null;
+  if (d.role === "owner" || !d.owner_name) return timeLeft(d);
   return `${d.owner_name}${d.role === "view" ? " · view only" : ""}`;
 }
 
@@ -107,7 +107,8 @@ export function Home() {
         </h2>
         {session?.accounts && !session.user && docs !== null && docs.length > 0 && (
           <p className="-mt-1.5 mb-3 text-zinc-400">
-            Remembered by this browser only. Sign in to keep them in your account.
+            Files made without an account are deleted 30 days after their last change. Sign in from
+            this browser to claim yours and keep them.
           </p>
         )}
         {docs === null ? (

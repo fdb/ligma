@@ -27,6 +27,8 @@ interface Props {
   /** Whether this person may add comments. */
   canComment: boolean;
   onShare: () => void;
+  /** Made without an account, so it will be deleted unless claimed. */
+  unclaimed: boolean;
   docName: string;
   onRename: (name: string) => void;
   saveState: SaveState;
@@ -43,6 +45,7 @@ export function TopBar({
   readOnly,
   canComment,
   onShare,
+  unclaimed,
   docName,
   onRename,
   saveState,
@@ -393,7 +396,7 @@ export function TopBar({
                     : "Saved"}
           </button>
         )}
-        <AccountMenu />
+        <AccountMenu signInLabel={unclaimed ? "Sign in to keep this" : undefined} />
       </div>
     </header>
   );
