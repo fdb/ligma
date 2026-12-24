@@ -1,15 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
+import { AccountMenu } from "../components/AccountMenu";
 import { Icon } from "../components/Icon";
-
-interface DocMeta {
-  id: string;
-  name: string;
-  created_at: string;
-  updated_at: string;
-  current_version: number;
-  size: number;
-}
+import { createDocument, listDocuments, type DocMeta } from "../lib/documents";
+import { loadSession, useSession } from "../lib/session";
 
 function timeAgo(sqlDate: string): string {
   // D1's datetime('now') is UTC without a timezone suffix.
@@ -21,25 +15,44 @@ function timeAgo(sqlDate: string): string {
   return `${Math.round(mins / (24 * 60))}d ago`;
 }
 
+/** Where a file comes from, for files that aren't simply yours. */
+function origin(d: DocMeta): string | null {
+  if (d.role === "owner" || !d.owner_name) return null;
+  return `${d.owner_name}${d.role === "view" ? " · view only" : ""}`;
+}
+
+// Set by the sign-in callback when it sends people back here.
+const SIGN_IN_ERRORS: Record<string, string> = {
+  cancelled: "Sign-in was cancelled.",
+  failed: "Google sign-in didn't work. Please try again.",
+};
+
 export function Home() {
+  const session = useSession();
+  const [error, setError] = useState(
+    () => SIGN_IN_ERRORS[new URLSearchParams(location.search).get("signin") ?? ""] ?? "",
+  );
   const [docs, setDocs] = useState<DocMeta[] | null>(null);
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
 
   useEffect(() => {
-    fetch("/api/documents")
-      .then((r) => (r.ok ? r.json() : []))
+    // The session first: signing in moves this browser's files over.
+    loadSession()
+      .then(listDocuments)
       .then(setDocs)
-      .catch(() => setDocs([]));
+      .catch(() => {
+        setDocs([]);
+        setError("Couldn't load your files. Reload to try again.");
+      });
   }, []);
 
-  const createDocument = async () => {
+  const create = async () => {
     setCreating(true);
     try {
-      const res = await fetch("/api/documents", { method: "POST" });
-      const { id } = (await res.json()) as { id: string };
-      navigate({ to: "/d/$docId", params: { docId: id } });
+      navigate({ to: "/d/$docId", params: { docId: await createDocument() } });
     } catch {
+      setError("Couldn't create a file. Please try again.");
       setCreating(false);
     }
   };
@@ -53,14 +66,24 @@ export function Home() {
               <path d="M3 1.5h2.5v8.5H11v2.5H3z" />
             </svg>
           </div>
-          <div>
+          <div className="flex-1">
             <h1 className="text-xl font-bold tracking-tight text-zinc-900">Ligma</h1>
             <p className="text-zinc-400">Design files, light as air.</p>
           </div>
+          <AccountMenu />
         </header>
 
+        {error && (
+          <p
+            role="alert"
+            className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-rose-700"
+          >
+            {error}
+          </p>
+        )}
+
         <button
-          onClick={createDocument}
+          onClick={create}
           disabled={creating}
           className="mb-12 flex w-full items-center gap-4 rounded-xl border border-zinc-200 bg-white p-5 text-left shadow-sm transition-all hover:border-sky-300 hover:shadow disabled:opacity-60"
         >
@@ -71,13 +94,22 @@ export function Home() {
             <span className="block text-[14px] font-semibold text-zinc-900">
               {creating ? "Creating…" : "New design file"}
             </span>
-            <span className="text-zinc-400">Start from a blank canvas. No account needed.</span>
+            <span className="text-zinc-400">
+              {session?.user
+                ? "Start from a blank canvas. Private until you share it."
+                : "Start from a blank canvas. No account needed."}
+            </span>
           </span>
         </button>
 
         <h2 className="mb-3 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           Recent files
         </h2>
+        {session?.accounts && !session.user && docs !== null && docs.length > 0 && (
+          <p className="-mt-1.5 mb-3 text-zinc-400">
+            Remembered by this browser only. Sign in to keep them in your account.
+          </p>
+        )}
         {docs === null ? (
           <p className="py-2 text-zinc-400">Loading…</p>
         ) : docs.length === 0 ? (
@@ -97,6 +129,9 @@ export function Home() {
                     <Icon name="frame" size={14} />
                   </span>
                   <span className="flex-1 truncate font-medium text-zinc-800">{d.name}</span>
+                  {origin(d) && (
+                    <span className="max-w-40 truncate text-zinc-400">{origin(d)}</span>
+                  )}
                   <span className="font-mono text-[11px] text-zinc-400">
                     {d.current_version === 0 ? "empty" : `v${d.current_version}`}
                   </span>

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { signedInUser } from "./session";
 
 /** A remote editor's cursor, in world coordinates. */
 export interface Peer {
@@ -21,7 +22,17 @@ export interface ChatMessage {
 const COLORS = ["#0ea5e9", "#f59e0b", "#10b981", "#f43f5e", "#8b5cf6", "#06b6d4", "#ec4899"];
 const NAMES = ["Lynx", "Otter", "Heron", "Fox", "Ibex", "Wren", "Tern", "Vole", "Stoat"];
 
+/** Close code the server sends when a file's sharing changed. */
+const ACCESS_CHANGED = 4001;
+
+/** Name and color shown to others: the account name when signed in,
+ * otherwise a guest name this browser keeps. */
 export function identity(): { name: string; color: string } {
+  const guest = guestIdentity();
+  return { ...guest, name: signedInUser()?.name ?? guest.name };
+}
+
+function guestIdentity(): { name: string; color: string } {
   const stored = localStorage.getItem("ligma-presence");
   if (stored) {
     try {
@@ -41,12 +52,14 @@ export function identity(): { name: string; color: string } {
 /**
  * Joins the document's presence session (a WebSocket on its Durable
  * Object). Streams this editor's cursor out, collects remote cursors,
- * and invokes onRemoteVersion when another editor saves a new version.
+ * and invokes onRemoteVersion when another editor saves a new version and
+ * onAccessChanged when the file's sharing was changed.
  */
 export function usePresence(
   docId: string,
   onRemoteVersion: () => void,
   onComments?: () => void,
+  onAccessChanged?: () => void,
 ) {
   const [peers, setPeers] = useState<Record<string, Peer>>({});
   const [chat, setChat] = useState<ChatMessage[]>([]);
@@ -57,6 +70,8 @@ export function usePresence(
   versionCb.current = onRemoteVersion;
   const commentsCb = useRef(onComments);
   commentsCb.current = onComments;
+  const accessCb = useRef(onAccessChanged);
+  accessCb.current = onAccessChanged;
 
   useEffect(() => {
     const me = identity();
@@ -73,6 +88,8 @@ export function usePresence(
       );
       ws = sock;
       wsRef.current = sock;
+      let opened = false;
+      sock.onopen = () => (opened = true);
       sock.onmessage = (e) => {
         let msg: Peer & { t: string; v?: number };
         try {
@@ -85,7 +102,14 @@ export function usePresence(
         } else if (msg.t === "cursor") {
           setPeers((p) => ({
             ...p,
-            [msg.id]: { id: msg.id, name: msg.name, color: msg.color, x: msg.x, y: msg.y, t: Date.now() },
+            [msg.id]: {
+              id: msg.id,
+              name: msg.name,
+              color: msg.color,
+              x: msg.x,
+              y: msg.y,
+              t: Date.now(),
+            },
           }));
         } else if (msg.t === "leave") {
           setPeers(({ [msg.id]: _gone, ...rest }) => rest);
@@ -98,9 +122,13 @@ export function usePresence(
           setChat((c) => [...c.slice(-99), m]);
         }
       };
-      sock.onclose = () => {
+      sock.onclose = (e) => {
+        // A connection that never opened may have been refused, for instance
+        // because access was revoked while this one was reconnecting.
+        const accessChanged = e.code === ACCESS_CHANGED;
+        if (!closed && (accessChanged || !opened)) accessCb.current?.();
         if (wsRef.current === sock) wsRef.current = null;
-        if (!closed) retry = window.setTimeout(connect, 2000);
+        if (!closed) retry = window.setTimeout(connect, accessChanged ? 100 : 2000);
       };
     };
     connect();
