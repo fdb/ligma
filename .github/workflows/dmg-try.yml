@@ -1,0 +1,39 @@
+name: Try the disk image
+on:
+  push:
+    branches: [claude/project-thread-4s02gk]
+permissions:
+  contents: read
+jobs:
+  dmg:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          git fetch -q --depth 1 origin claude/project-thread-gfyh8w
+          mkdir -p app/Ligma.app/Contents/MacOS app/Ligma.app/Contents/Resources Ligma.iconset
+          cp /bin/sleep app/Ligma.app/Contents/MacOS/ligma
+          cp apps/desktop/mac/Info.plist app/Ligma.app/Contents/Info.plist
+          git show FETCH_HEAD:apps/desktop/mac/icon.png > icon.png
+          for s in 16 32 128 256 512; do
+            sips -z $s $s icon.png --out Ligma.iconset/icon_${s}x$s.png >/dev/null
+            sips -z $((s*2)) $((s*2)) icon.png --out Ligma.iconset/icon_${s}x$s@2x.png >/dev/null
+          done
+          iconutil -c icns Ligma.iconset -o app/Ligma.app/Contents/Resources/Ligma.icns
+          codesign --force --sign - app/Ligma.app
+          time ./apps/desktop/mac/dmg/build.sh app/Ligma.app Ligma.dmg
+          ls -la Ligma.dmg
+          for mode in false true; do
+            osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $mode"
+            open Ligma.dmg
+            sleep 8
+            osascript -e 'tell application "Finder" to get bounds of window 1' || true
+            ls -la /Volumes/Ligma
+            screencapture -x shot.png
+            sips -g pixelWidth -g pixelHeight shot.png
+            sips -Z 1400 -s format jpeg -s formatOptions 70 shot.png --out shot.jpg >/dev/null
+            echo "PIC-$mode $(base64 -i shot.jpg | tr -d '\n')"
+            hdiutil detach /Volumes/Ligma
+            sleep 2
+          done
