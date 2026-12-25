@@ -2,20 +2,22 @@
 //! shortcuts and buttons all go through [`run`].
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
 use ligma_formats::pdf_export::{Resources, export_pdf};
-use ligma_formats::pdf_import::{PdfImport, import_pdf};
-use ligma_formats::raster::{Assets, export_jpg, export_png};
+use ligma_formats::pdf_import::PdfFile;
+use ligma_formats::raster::{Assets, export_jpg, export_png, overview};
 use ligma_render::tree::artboards;
 use ligma_render::svg_import::Skipped;
 use ligma_render::{ExportFormat, NodeKind};
 use rune_kit::Hsv;
+use rune::print::{PageOrientation, PaperSize, PrintOptions, PrintOutcome, print_pdf};
 use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx};
 
 use crate::clipboard;
@@ -23,6 +25,8 @@ use crate::cloud::{self, Cloud};
 use crate::file::{self, Backup};
 use crate::painter::{DrawCache, EngineMeasure, Measure};
 use crate::typing::Typing;
+use crate::pages::{self, Question};
+use crate::{menus, windows};
 
 pub struct State {
     pub engine: Engine,
@@ -63,12 +67,16 @@ pub struct State {
     pub layer_drag: Option<LayerDrag>,
     pub prompt: Option<Prompt>,
     pub notice: Option<String>,
+    /// Files whose pages the user still has to choose, one after the other.
+    pub pages: VecDeque<Question>,
     /// What this window put on the clipboard last, or pasted from it.
     pub copied: Option<String>,
     /// Where recent documents are kept, if they are.
     pub data: Option<PathBuf>,
     /// An open menu, where the system has none of its own.
     pub popup: Option<PopupMenuRequest>,
+    /// This window among the others. Snapshots have none.
+    pub window: Option<windows::Window>,
     pub cloud: Cloud,
 }
 
@@ -127,11 +135,6 @@ pub struct Prompt(pub Next);
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Next {
-    New,
-    Open(Option<PathBuf>),
-    /// A cloud file, by its id.
-    Cloud(String),
-    NewCloud,
     Close,
     Quit,
 }
@@ -144,6 +147,9 @@ pub const ARTWORK: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf
 
 /// How large a picture is at most when it is placed among other layers.
 pub const PLACED_SIZE: f64 = 400.0;
+
+/// The longest side of the picture inside a document, in pixels.
+const PREVIEW_SIZE: f64 = 1024.0;
 
 pub fn is_document(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case(DOCUMENT))
@@ -192,16 +198,18 @@ impl State {
             layer_drag: None,
             prompt: None,
             notice: None,
+            pages: VecDeque::new(),
             copied: None,
             data: None,
             popup: None,
+            window: None,
             cloud: Cloud::new(),
         }
     }
 
     /// Whether a question or a wait covers the window.
     pub fn modal(&self) -> bool {
-        self.prompt.is_some() || self.cloud.modal()
+        self.prompt.is_some() || !self.pages.is_empty() || self.cloud.modal()
     }
 
     /// Whether there are changes that aren't on disk, or in the cloud for a
@@ -256,6 +264,7 @@ impl State {
         self.revealed.clear();
         self.expanded.clear();
         self.notice = None;
+        self.pages.clear();
         self.cache.borrow_mut().images.clear();
     }
 
@@ -290,7 +299,7 @@ impl State {
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         if !is_document(path) {
-            return self.open_artwork(path);
+            return self.start_with(|s| s.import_file(path, None, f64::INFINITY));
         }
         self.load(file::read(path)?)?;
         self.path = Some(path.to_path_buf());
@@ -299,13 +308,18 @@ impl State {
         Ok(())
     }
 
-    /// Starts a new document with what is in a picture or another app's file.
-    /// That file itself is never written to.
-    fn open_artwork(&mut self, path: &Path) -> Result<(), String> {
+    /// Starts a new document with what is imported from a picture or another
+    /// app's file. That file itself is never written to.
+    pub fn start_with(&mut self, import: impl FnOnce(&mut State) -> Result<(), String>) -> Result<(), String> {
         let before = std::mem::replace(&mut self.engine, new_engine(&self.cache));
-        let imported = self.import_file(path, None, f64::INFINITY);
+        let imported = import(self);
         let made = std::mem::replace(&mut self.engine, before);
         imported?;
+        if let Some(q) = self.pages.back_mut() {
+            // The user chooses first.
+            q.starts = true;
+            return Ok(());
+        }
         let assets = self.cache.borrow().images.used(&made.image_keys());
         let notice = self.notice.take();
         self.load(file::Loaded { json: made.to_json(), assets, original: None })?;
@@ -324,7 +338,13 @@ impl State {
         let imported = if is("svg") {
             self.import_svg(&String::from_utf8_lossy(&bytes), &name, at)
         } else if is("pdf") || is("ai") {
-            self.import_pdf(bytes, &name, at)
+            pages::read(bytes).and_then(|file| {
+                if file.sizes().len() == 1 {
+                    return self.import_pages(&file, vec![0], &name, at);
+                }
+                self.pages.push_back(Question::new(file, &name, at));
+                Ok(())
+            })
         } else {
             self.place_image(bytes, at, largest)
         };
@@ -350,9 +370,23 @@ impl State {
         file::encode(&self.engine.to_json(), &assets, None)
     }
 
+    /// A picture of the document for the Finder. A file without one is fine,
+    /// so whatever goes wrong here never gets in the way of saving.
+    fn preview(&self) -> Option<Vec<u8>> {
+        let draw = || {
+            let DrawCache { type_, images, .. } = &mut *self.cache.borrow_mut();
+            overview(self.engine.nodes(), PREVIEW_SIZE, Assets { type_, image: &|key| images.rgba(key) })
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(draw)).ok().flatten()
+    }
+
     pub fn save_to(&mut self, path: PathBuf) -> Result<(), String> {
         self.settle();
-        file::write(&path, self.encoded().as_bytes())
+        let mut file = self.encoded();
+        if let Some(picture) = self.preview() {
+            file = file::with_preview(file, &picture);
+        }
+        file::write(&path, file.as_bytes())
             .map_err(|e| format!("“{}” can't be saved: {e}. Your changes are still here.", file::name(&path)))?;
         if self.cloud.open.is_some() {
             // The window stays on the cloud file.
@@ -369,6 +403,7 @@ impl State {
     fn remember(&self) {
         if let (Some(dir), Some(path)) = (&self.data, &self.path) {
             file::remember(dir, path);
+            menus::recent_changed(Some(path));
         }
     }
 
@@ -432,9 +467,15 @@ impl State {
         Ok(())
     }
 
-    /// Imports the pages of a PDF or Illustrator file as frames.
-    pub fn import_pdf(&mut self, bytes: Vec<u8>, name: &str, at: Option<(f64, f64)>) -> Result<(), String> {
-        let pdf = read_pdf(bytes, self.families.clone())?;
+    /// Imports pages of a PDF or Illustrator file, counted from 0, as frames.
+    pub fn import_pages(
+        &mut self,
+        file: &Arc<PdfFile>,
+        pages: Vec<usize>,
+        name: &str,
+        at: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        let pdf = pages::import(file, pages, self.families.clone())?;
         let (vw, vh) = self.view();
         let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
         let to = self.to_world(sx, sy);
@@ -532,7 +573,7 @@ impl BackupJob {
 }
 
 macro_rules! commands {
-    ($($cmd:ident $menu:literal $title:literal $keys:literal $needs:ident,)*) => {
+    ($($cmd:ident $menu:literal $title:tt $keys:literal $needs:ident,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
         pub enum Cmd { $($cmd),* }
 
@@ -569,6 +610,10 @@ pub enum Needs {
     Style,
     /// At least one frame at the top of the document.
     Frames,
+    /// At least one layer.
+    Layers,
+    /// A document with a file on this computer.
+    OnDisk,
     /// A document that isn't in the cloud.
     Local,
     Cloud,
@@ -576,10 +621,13 @@ pub enum Needs {
     Editor,
 }
 
+const SHOW_FILE: &str = if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Folder" };
+
 commands! {
     New "File" "New" "mod+n" File,
     Open "File" "Open…" "mod+o" File,
     OpenCloud "File" "Open from Cloud…" "mod+shift+o" File,
+    Close "File" "Close Window" "mod+w" File,
     Save "File" "Save" "mod+s" File,
     SaveAs "File" "Save As…" "mod+shift+s" File,
     SaveCloud "File" "Save to Cloud…" "" Local,
@@ -589,6 +637,8 @@ commands! {
     Export "File" "Export Selection…" "mod+shift+e" Some,
     ExportAll "File" "Export All Frames…" "" Frames,
     ExportPages "File" "Export Frames to PDF…" "mod+alt+e" Frames,
+    Reveal "File" SHOW_FILE "" OnDisk,
+    Print "File" "Print…" "mod+p" Layers,
     Undo "Edit" "Undo" "mod+z" Undo,
     Redo "Edit" "Redo" "mod+shift+z" Redo,
     Cut "Edit" "Cut" "mod+x" Some,
@@ -634,13 +684,15 @@ commands! {
     AlignBottom "Arrange" "Align Bottom" "alt+s" Align,
     SpreadH "Arrange" "Distribute Horizontally" "" Three,
     SpreadV "Arrange" "Distribute Vertically" "" Three,
+    Website "Help" "Ligma on the Web" "" File,
+    Releases "Help" "What’s New" "" File,
+    Report "Help" "Report a Problem…" "" File,
 }
 
 /// Commands that a separator goes before in the menus.
 pub const GROUP_STARTS: &[Cmd] = &[
-    Cmd::Save, Cmd::SaveCloud, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::FlipH,
-    Cmd::Group, Cmd::Union, Cmd::Component,
-    Cmd::Hide, Cmd::ZoomActual, Cmd::AlignTop, Cmd::SpreadH,
+    Cmd::Close, Cmd::SaveCloud, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::FlipH,
+    Cmd::Group, Cmd::Union, Cmd::Component, Cmd::Reveal, Cmd::Hide, Cmd::ZoomActual, Cmd::AlignTop, Cmd::SpreadH,
 ];
 
 pub fn command(cmd: Cmd) -> &'static Command {
@@ -670,6 +722,8 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::Three => n >= 3,
         Needs::Align => s.engine.can_align(),
         Needs::Style => s.engine.can_paste_style(),
+        Needs::Layers => !s.engine.nodes().is_empty(),
+        Needs::OnDisk => s.path.is_some(),
         Needs::Frames => !artboards(s.engine.nodes()).is_empty(),
         Needs::Local => s.cloud.open.is_none(),
         Needs::Cloud | Needs::Editor => s.cloud.open.is_some(),
@@ -702,8 +756,28 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         return;
     }
     match cmd {
-        Cmd::New => leave(s, Next::New, tx),
-        Cmd::Open => leave(s, Next::Open(None), tx),
+        Cmd::New => windows::new(s),
+        Cmd::Open => {
+            let types = [DOCUMENT].into_iter().chain(ARTWORK).map(String::from).collect();
+            let filters = vec![("Documents and artwork".into(), types)];
+            tx.open_files(FileDialogOptions { filters, ..document_dialog(s) }, |s: &mut State, answer, _| {
+                if let Some(paths) = all_chosen(s, answer) {
+                    windows::open(s, &paths);
+                }
+            });
+        }
+        Cmd::Close => leave(s, Next::Close, tx),
+        Cmd::Reveal => {
+            if let Some(path) = &s.path
+                && tx.reveal_path(path).is_err()
+            {
+                s.notice = Some(format!("“{}” isn't where it was anymore.", file::name(path)));
+            }
+        }
+        Cmd::Print => print(s),
+        Cmd::Website => visit(s, "https://ligma.enigmeta.com", tx),
+        Cmd::Releases => visit(s, "https://github.com/fdb/ligma/releases", tx),
+        Cmd::Report => visit(s, "https://github.com/fdb/ligma/issues/new", tx),
         Cmd::OpenCloud => cloud::show_files(s),
         Cmd::SaveCloud | Cmd::RenameCloud => cloud::ask_name(s, tx),
         Cmd::ShareCloud => cloud::show_in_browser(s, tx),
@@ -807,18 +881,6 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
     s.reveal_selection();
 }
 
-/// Reads a PDF on a thread of its own, with room for deeply nested files.
-/// Nothing in a file from elsewhere may end the app: a crash of the reader
-/// only ends that thread.
-fn read_pdf(bytes: Vec<u8>, families: Vec<String>) -> Result<PdfImport, String> {
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || import_pdf(bytes, &families))
-        .map_err(|e| format!("The PDF reader can't start: {e}."))?
-        .join()
-        .unwrap_or_else(|_| Err("This PDF is damaged.".to_string()))
-}
-
 /// What an import or export couldn't keep, as a phrase.
 fn listed(skipped: &[Skipped]) -> String {
     let what = |s: &Skipped| match s.count {
@@ -898,7 +960,7 @@ pub fn save(s: &mut State, next: Option<Next>, tx: &mut Tx) {
 fn save_as(s: &mut State, next: Option<Next>, tx: &mut Tx) {
     let options = FileDialogOptions { file_name: Some(format!("{}.ligma", s.title())), ..document_dialog(s) };
     tx.save_file(options, move |s: &mut State, answer, tx| {
-        let Some(mut path) = chosen(s, answer) else { return };
+        let Some(mut path) = chosen(s, answer) else { return windows::stay(s) };
         if path.extension().is_none() {
             path.set_extension("ligma");
         }
@@ -918,10 +980,14 @@ pub fn ready(s: &mut State, next: &Next) -> bool {
     if s.cloud.open.is_some() {
         return cloud::ready(s, next);
     }
-    if s.dirty() {
-        s.prompt = Some(Prompt(next.clone()));
+    if !s.dirty() {
+        return true;
     }
-    s.prompt.is_none()
+    s.prompt = Some(Prompt(next.clone()));
+    if let Some(w) = s.window.as_ref().filter(|_| menus::asks(s)) {
+        menus::ask(&w.handle);
+    }
+    false
 }
 
 /// Moves on from this document once it is safe.
@@ -935,32 +1001,55 @@ pub fn leave(s: &mut State, next: Next, tx: &mut Tx) {
 pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
     s.prompt = None;
     match next {
-        Next::New => s.clear(),
-        Next::Cloud(id) => cloud::open(s, &id),
-        Next::NewCloud => cloud::create(s, "Untitled", true),
-        Next::Open(Some(path)) => {
-            let opened = s.open(&path);
-            report(s, opened);
-        }
-        Next::Open(None) => {
-            // Unsaved changes stay until a file was really chosen.
-            let types = [DOCUMENT].into_iter().chain(ARTWORK).map(String::from).collect();
-            let filters = vec![("Documents and artwork".into(), types)];
-            tx.open_file(FileDialogOptions { filters, ..document_dialog(s) }, |s: &mut State, answer, _| {
-                if let Some(path) = chosen(s, answer) {
-                    let opened = s.open(&path);
-                    report(s, opened);
-                }
-            });
-        }
-        Next::Close => {
-            s.forget_backups();
-            tx.close_window();
-        }
-        Next::Quit => {
-            s.forget_backups();
-            tx.quit();
-        }
+        Next::Close => windows::close(s, tx),
+        Next::Quit => windows::quit(s, tx),
+    }
+}
+
+/// What to do with unsaved changes.
+pub enum Answer {
+    Save,
+    Discard,
+    Cancel,
+}
+
+pub fn answer(s: &mut State, answer: Answer, tx: &mut Tx) {
+    let Some(Prompt(next)) = s.prompt.take() else { return };
+    match answer {
+        Answer::Save => save(s, Some(next), tx),
+        Answer::Discard => go(s, next, tx),
+        Answer::Cancel => windows::stay(s),
+    }
+}
+
+/// Goes back to work instead of moving on.
+pub fn call_off(s: &mut State) {
+    s.prompt = None;
+    windows::stay(s);
+}
+
+fn visit(s: &mut State, url: &str, tx: &mut Tx) {
+    if tx.open_url(url).is_err() {
+        s.notice = Some("Your browser can't be opened.".into());
+    }
+}
+
+/// Prints the selected frames, all frames, or else every layer, each on a
+/// page of its own.
+fn print(s: &mut State) {
+    let pages = pages(s);
+    let pages = if pages.is_empty() { s.engine.nodes().iter().map(|n| n.id).collect() } else { pages };
+    let wide = pages.first().and_then(|&id| s.engine.node(id)).is_some_and(|n| n.w > n.h);
+    let orientation = if wide { PageOrientation::Landscape } else { PageOrientation::Portrait };
+    let name = s.title();
+    let pdf = s.pdf(&pages);
+    s.notice = None;
+    let Some(pdf) = report(s, pdf) else { return };
+    let options = PrintOptions::new().job_name(name).orientation(orientation).paper_size(PaperSize::A4);
+    match print_pdf(pdf, options) {
+        Ok(PrintOutcome::Submitted | PrintOutcome::Cancelled) => {}
+        Ok(PrintOutcome::Unsupported) => s.notice = Some("There is no way to print here. Export a PDF instead.".into()),
+        Err(e) => s.notice = Some(format!("This can't be printed: {e}.")),
     }
 }
 
@@ -1049,10 +1138,15 @@ pub fn export(s: &mut State, id: u32, scale: f64, format: ExportFormat, tx: &mut
 }
 
 /// Writes the selected artboards, or else every one, as the pages of one PDF.
-fn export_pages(s: &mut State, tx: &mut Tx) {
+/// The selected frames, or else all of them.
+fn pages(s: &State) -> Vec<u32> {
     let all = artboards(s.engine.nodes());
     let chosen: Vec<u32> = all.iter().copied().filter(|id| s.engine.selection().contains(id)).collect();
-    let pages = if chosen.is_empty() { all } else { chosen };
+    if chosen.is_empty() { all } else { chosen }
+}
+
+fn export_pages(s: &mut State, tx: &mut Tx) {
+    let pages = pages(s);
     export_to(s, &s.title(), "pdf", "PDF document", tx, move |s| s.pdf(&pages));
 }
 

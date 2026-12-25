@@ -4,6 +4,7 @@
 
 - SVG import, what is still reported as left out: clips that aren't a rectangle or circle, masks, filters, patterns, arrowheads (markers), text on a path
 - Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app does this
+- Desktop: a file that another app changes, moves or renames while it is open isn't noticed yet; local files aren't saved by themselves and have no version history; no dark mode
 - Desktop cloud files: others' changes arrive within 10 seconds, not instantly (the web uses a WebSocket); version history and sharing open in the browser
 - PDF import, what is still approximated: clips that aren't a rectangle or circle (need masks), knockout groups, tiling patterns, mesh gradients on shapes other than boxes, and the weight of fonts embedded from a variable font, which PDFs don't record
 - Paste from the web app's Edit menu only knows copied layers; ⌘V also takes pictures, SVG and text from other apps
@@ -15,6 +16,7 @@
 
 # DONE (things are moved here once they are done)
 
+- A real Mac app: a window for each document, menus that follow the selection, Open Recent (also in the Dock), the system's own question about unsaved changes, printing, Show in Finder, Finder icons and Quick Look with the drawing itself, a new icon, and windows that reopen where they were
 - Cloud files on the desktop: optional Google sign-in (session in the keychain), a list of your own and shared files, autosave, opening and editing without a connection, merging with a conflict list, view-only files
 
 - Editing several layers at once, in both apps: the panel shows "Mixed" where layers differ, and an edit reaches all of them as one undo step
@@ -27,6 +29,7 @@
 - PNG and JPEG: layers export as JPG next to PNG (transparent parts turn white, quality 92, doc v6→v7), Edit > Copy as PNG copies at 2x, and the web exports several selected layers at once. Pictures, SVG and text paste on the web, and layers paste between tabs. Several files can be placed or dropped at once. The web makes photos fit the 8 MB upload limit and converts types the browser can read but the server doesn't store (AVIF, BMP, and HEIC in Safari). The desktop keeps the colors of photos in wide color spaces such as Display P3, and File > Open also takes pictures, SVG, PDF and Illustrator files, as a new document
 - PDF export: any layer or selection from the Export panel, or File > Export Frames to PDF… for one page per frame. Shapes stay vector, text stays selectable text with its fonts embedded, pictures keep their quality, and anything that had to change is named in a notice. The web downloads the PDF writer (`ligma-formats-web`) the first time it is used
 - Offline edits merge: per layer and per property, text word by word, undo only takes back your own changes; real conflicts are listed with "Keep mine" / "Keep theirs" and never block; unsaved work survives closing the tab; File > Version history (doc v4→v5, unique layer ids)
+- Choosing pages: a PDF of several pages asks which ones to open, with a preview of each page. Type "1-10, 12", click a page, Shift-click a range, or take all of them (up to 200 at a time). Works for new documents and for files placed in one, on web and desktop. The web's file list has "Open a file" for PDF, Illustrator, SVG and pictures, which can also be dropped there
 - PDF and Illustrator import: File > Import SVG, PDF or Illustrator… (desktop: Place Image, SVG or PDF…) or drop a file. Each page becomes a frame; shapes, gradients, pictures, clips, blend modes and named layers come over, and glyphs are put back together into lines and paragraphs of editable text in the original font, weight and letter spacing. Illustrator files work when saved with “Create PDF Compatible File”, its default. What had to change and which fonts are missing is named in a notice. The file is read in a worker on the web and a thread on the desktop, so a hostile one can't take the editor down
 - SVG import: File > Import SVG, PDF or Illustrator… or drop a file on the canvas; shapes, paths, text, gradients, CSS styles, symbols and embedded bitmaps become editable layers in one undo step, and anything Ligma can't hold is named in a notice. Artwork arrives as a group so it scales with its contents, or as a frame when the page cuts something off
 - Stroke ends, corners and dashes, the non-zero fill rule, gradient placement and per-stop opacity (doc v3→v4); SVG export writes all of them, and embeds bitmaps; SVG and PNG exports leave room for strokes

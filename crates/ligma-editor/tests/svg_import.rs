@@ -137,3 +137,23 @@ fn pages_land_together_in_free_space_and_in_view() {
     assert!(e.import_pages(vec![broken], "Broken", (0.0, 0.0), (800.0, 600.0)).is_err());
     assert_eq!(e.nodes().len(), 1);
 }
+
+#[test]
+fn pages_are_chosen_by_typing_them() {
+    use ligma_editor::{pages_text, parse_pages};
+    for (typed, pages, short) in [
+        ("1-3", vec![0, 1, 2], "1-3"),
+        ("7, 1 – 2;2", vec![0, 1, 6], "1-2, 7"),
+        ("9-", vec![8, 9], "9-10"),
+        ("-2, 4-3,", vec![0, 1, 2, 3], "1-4"),
+    ] {
+        assert_eq!(parse_pages(typed, 10).unwrap(), pages, "{typed}");
+        assert_eq!(pages_text(&pages), short);
+    }
+    for (typed, why) in [("", "at least one"), ("0", "1 to 10"), ("8-11", "1 to 10"), ("two", "“two”"), ("1-2-3", "“1-2-3”"), ("-", "such as")] {
+        let e = parse_pages(typed, 10).unwrap_err();
+        assert!(e.contains(why), "{typed}: {e}");
+    }
+    assert!(parse_pages("1-201", 5000).unwrap_err().contains("up to 200"));
+    assert!(parse_pages("99999999999999999999999", 10).is_err());
+}

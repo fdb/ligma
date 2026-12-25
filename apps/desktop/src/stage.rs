@@ -54,11 +54,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         })
         .accepts_extensions(&[&ARTWORK[..], &[DOCUMENT]].concat())
         .on_drop_move(|s: &mut State, e: PointerEvent, _: &mut Tx| s.pointer = (f64::from(e.x), f64::from(e.y)))
-        .on_drop_files(|s: &mut State, paths: &[PathBuf], tx: &mut Tx| {
+        .on_drop_files(|s: &mut State, paths: &[PathBuf], _: &mut Tx| {
             let (docs, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| is_document(p));
-            if let Some(doc) = docs.into_iter().next() {
-                crate::app::leave(s, crate::app::Next::Open(Some(doc)), tx);
-            } else {
+            crate::windows::open(s, &docs);
+            if !pictures.is_empty() {
                 place_files(s, &pictures, Some(s.pointer));
             }
         })

@@ -107,7 +107,9 @@ test("a PDF comes in as frames with editable text, and damaged ones say so", asy
   await pick(
     "Poster.ai",
     pdf(
-      "1 0 0 rg 20 20 40 40 re f 0 g BT /A 12 Tf 20 80 Td (Hello) Tj ET BT /B 12 Tf 100 20 Td (World) Tj ET q 40 0 0 40 150 50 cm BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q",
+      [
+        "1 0 0 rg 20 20 40 40 re f 0 g BT /A 12 Tf 20 80 Td (Hello) Tj ET BT /B 12 Tf 100 20 Td (World) Tj ET q 40 0 0 40 150 50 cm BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q",
+      ],
       `/Font << /A ${font("Kalam-Bold")} /B ${font("NoSuchFont")} >>`,
     ),
   );
@@ -125,13 +127,63 @@ test("a PDF comes in as frames with editable text, and damaged ones say so", asy
   await expect(page.getByRole("status")).toContainText("Broken.pdf could not be imported. This PDF is damaged.");
 });
 
-/** A PDF of one page, 200 by 100, that draws `content`. */
-function pdf(content: string, resources: string) {
+test("the pages of a PDF are chosen from previews, on the file list and in a file", async ({ page }) => {
+  const colors = ["1 0 0", "0 1 0", "0 0 1", "1 1 0", "0 1 1"];
+  const buffer = pdf(colors.map((c) => `${c} rg 0 0 100 100 re f`), "");
+  const file = { name: "Deck.pdf", mimeType: "application/pdf", buffer };
+  const dialog = page.getByRole("dialog", { name: "Choose pages of Deck" });
+  const pages = dialog.getByLabel("Pages");
+  const layers = page.getByTestId("layers");
+
+  await page.goto("/");
+  await page.getByTestId("open-input").setInputFiles(file);
+  await expect(pages).toHaveValue("1-5");
+  await expect(dialog.locator("canvas[data-drawn]")).toHaveCount(5);
+  const third = await dialog.getByRole("button", { name: "Page 3" }).locator("canvas").evaluate((c) => {
+    const { width, height } = c as HTMLCanvasElement;
+    const ctx = (c as HTMLCanvasElement).getContext("2d")!;
+    return [0.25, 0.75].map((x) => [...ctx.getImageData(width * x, height / 2, 1, 1).data].slice(0, 3));
+  });
+  expect(third).toEqual([[0, 0, 255], [255, 255, 255]]);
+
+  await pages.fill("2-9");
+  await expect(dialog.getByRole("alert")).toHaveText("This file has pages 1 to 5.");
+  await expect(dialog.getByRole("button", { name: "Open", exact: false }).last()).toBeDisabled();
+  await pages.fill("2-3, 5");
+  await expect(dialog.getByRole("button", { pressed: true })).toHaveCount(3);
+  await pages.press("Enter");
+  await expect(page).toHaveURL(/\/d\//);
+  await expect(layers.getByText(/^Page \d$/)).toHaveCount(3);
+  await expect(layers.getByText("Page 5")).toBeVisible();
+  await expect(page.getByTestId("doc-name")).toHaveValue("Deck");
+
+  // In a file, clicking chooses too, and giving up changes nothing.
+  const pick = () => page.getByTestId("artwork-input").setInputFiles(file);
+  await pick();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(layers.getByText(/^Page \d$/)).toHaveCount(3);
+  await pick();
+  await dialog.getByRole("button", { name: "Page 1" }).click();
+  await expect(pages).toHaveValue("1");
+  await dialog.getByRole("button", { name: "Page 3" }).click({ modifiers: ["Shift"] });
+  await expect(pages).toHaveValue("1-3");
+  await dialog.getByRole("button", { name: "Page 2" }).click({ modifiers: ["ControlOrMeta"] });
+  await expect(pages).toHaveValue("1, 3");
+  await dialog.getByRole("button", { name: "Open 2 pages" }).click();
+  await expect(layers.getByText(/^Page \d$/)).toHaveCount(5);
+});
+
+/** A PDF with a page, 200 by 100, for each drawing. */
+function pdf(contents: string[], resources: string) {
+  const kids = contents.map((_, i) => `${3 + 2 * i} 0 R`).join(" ");
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << ${resources} >> >>`,
-    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    `<< /Type /Pages /Kids [${kids}] /Count ${contents.length} >>`,
+    ...contents.flatMap((content, i) => [
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents ${4 + 2 * i} 0 R /Resources << ${resources} >> >>`,
+      `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+    ]),
   ];
   let out = "%PDF-1.7\n";
   let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;

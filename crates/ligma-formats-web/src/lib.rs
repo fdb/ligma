@@ -151,18 +151,58 @@ pub struct PdfPages {
     images: std::vec::IntoIter<EmbeddedImage>,
 }
 
-/// Reads a PDF or an Illustrator file. `families` are the fonts the app has.
-/// Throws a message for the user when there is nothing to import.
+/// A PDF or Illustrator file to choose pages from, which count from 0.
 #[wasm_bindgen]
-pub fn import_pdf(bytes: Vec<u8>, families: Vec<String>) -> Result<PdfPages, JsError> {
-    console_error_panic_hook::set_once();
-    let pdf = pdf_import::import_pdf(bytes, &families).map_err(|e| JsError::new(&e))?;
-    let report = serde_json::json!({ "skipped": pdf.skipped, "missingFonts": pdf.missing_fonts });
-    Ok(PdfPages {
-        pages: serde_json::to_string(&pdf.pages)?,
-        report: report.to_string(),
-        images: pdf.images.into_iter(),
-    })
+pub struct PdfFile(pdf_import::PdfFile);
+
+#[wasm_bindgen]
+impl PdfFile {
+    /// Throws a message for the user when the file has no pages.
+    #[wasm_bindgen(constructor)]
+    pub fn new(bytes: Vec<u8>) -> Result<PdfFile, JsError> {
+        console_error_panic_hook::set_once();
+        pdf_import::PdfFile::open(bytes).map(PdfFile).map_err(|e| JsError::new(&e))
+    }
+
+    /// The width and height of each page, one after the other.
+    pub fn sizes(&self) -> Vec<f32> {
+        self.0.sizes().into_iter().flat_map(|(w, h)| [w, h]).collect()
+    }
+
+    /// Draws a page to fit in a square of `side` pixels.
+    pub fn thumbnail(&self, page: usize, side: u16) -> Option<Thumbnail> {
+        self.0.thumbnail(page, side).map(Thumbnail)
+    }
+
+    /// Turns pages into layers. `families` are the fonts the app has. Throws a
+    /// message for the user when there is nothing to import.
+    pub fn import(&self, pages: Vec<usize>, families: Vec<String>) -> Result<PdfPages, JsError> {
+        let pdf = self.0.import(&pages, &families).map_err(|e| JsError::new(&e))?;
+        let report = serde_json::json!({ "skipped": pdf.skipped, "missingFonts": pdf.missing_fonts });
+        Ok(PdfPages {
+            pages: serde_json::to_string(&pdf.pages)?,
+            report: report.to_string(),
+            images: pdf.images.into_iter(),
+        })
+    }
+}
+
+#[wasm_bindgen]
+pub struct Thumbnail(pdf_import::Thumbnail);
+
+#[wasm_bindgen]
+impl Thumbnail {
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+
+    pub fn rgba(&self) -> Vec<u8> {
+        self.0.rgba.clone()
+    }
 }
 
 #[wasm_bindgen]

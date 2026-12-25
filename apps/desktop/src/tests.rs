@@ -1,7 +1,7 @@
 //! Drives the whole app without a window: real pointer and key events go in,
 //! and the document is what gets checked.
 
-use rune::{Env, Key, KeyEvent, Mods, QuitReason, Runtime, WheelEvent};
+use rune::{CloseResponse, Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime, WheelEvent};
 
 use crate::app::{State, Zone};
 use crate::*;
@@ -20,7 +20,7 @@ impl Rig {
         let app = build();
         let handle = app.handle();
         let mut rt = app.headless_runtime((1280.0, 820.0), Env::default());
-        rt.state.cloud.handle = Some(handle);
+        windows::join(&mut rt.state, handle, true);
         CLIPBOARD.with(|c| rt.use_clipboard(c));
         rt.frame(0.0);
         rt.frame(0.1);
@@ -97,6 +97,12 @@ impl Rig {
         for c in t.chars() {
             self.key(Key::Text(c.to_string()), Mods::NONE);
         }
+    }
+
+    /// Changes the state the way the system's events do.
+    fn update(&mut self, f: impl FnOnce(&mut State) + Send + 'static) {
+        self.s().window.as_ref().unwrap().handle.update(move |s, _| f(s));
+        self.settle();
     }
 
     pub fn click(&mut self, key: &str) {
@@ -449,9 +455,12 @@ fn pdf_pages_become_frames() {
     // Illustrator files are PDFs by another name.
     std::fs::write(d.join("Deck.ai"), &pdf).unwrap();
     std::fs::write(d.join("broken.pdf"), &pdf[..40]).unwrap();
-    for (name, frames) in [("Deck.PDF", 4), ("Deck.ai", 6)] {
-        app::place_files(r.s(), &[d.join(name)], Some((300.0, 200.0)));
-        r.settle();
+    // Two files at once are two questions.
+    let files = [d.join("Deck.PDF"), d.join("Deck.ai")];
+    r.update(move |s| app::place_files(s, &files, Some((300.0, 200.0))));
+    for frames in [4, 6] {
+        assert!(r.s().modal());
+        r.key(Key::Enter, Mods::NONE);
         assert_eq!(r.s().notice.take(), None);
         let nodes = r.s().engine.nodes();
         assert_eq!(nodes.len(), frames);
@@ -461,6 +470,71 @@ fn pdf_pages_become_frames() {
     app::place_files(r.s(), &[d.join("broken.pdf")], None);
     assert!(r.s().notice.take().unwrap().contains("“broken” can't be imported"));
     assert_eq!(r.s().engine.nodes().len(), 6);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A PDF of pages 200 by 100, each in the next color.
+fn deck(path: &std::path::Path, colors: &[&str]) {
+    let mut s = State::new();
+    let mut page = |color: &&str| {
+        let id = s.engine.add_frame("Page", 200.0, 100.0, 800.0, 600.0);
+        s.engine.update_paint(id, "fills", 0, color, 1.0);
+        id
+    };
+    let frames: Vec<u32> = colors.iter().map(&mut page).collect();
+    std::fs::write(path, s.pdf(&frames).unwrap()).unwrap();
+}
+
+#[test]
+fn the_pages_of_a_pdf_are_chosen_from_previews() {
+    let d = temp("pages");
+    let file = d.join("Deck.pdf");
+    deck(&file, &["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff"]);
+    let (path, again) = (file.clone(), file);
+    let open = move |s: &mut State| windows::open(s, std::slice::from_ref(&path));
+    let mut r = Rig::new();
+    r.update(open.clone());
+    assert_eq!(r.s().pages[0].edit.text, "1-5", "all of them, unless the user chooses");
+    let preview = (0..200).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        r.s().pages[0].preview(2)
+    });
+    let (w, h, rgba) = preview.expect("a preview is drawn").to_rgba().unwrap();
+    assert_eq!((w, h, &rgba[..4]), (256, 128, &[0, 0, 255, 255][..]));
+
+    r.click("page-1");
+    assert_eq!(r.s().pages[0].edit.text, "2");
+    let press = |r: &mut Rig, key: &str, mods| {
+        let (x, y) = r.0.find(key).unwrap();
+        r.0.physical_input(rune::PhysicalInput::Modifiers(mods));
+        r.0.pointer_down(x, y);
+        r.0.pointer_up(x, y);
+        r.0.physical_input(rune::PhysicalInput::Modifiers(Mods::NONE));
+        r.settle();
+    };
+    press(&mut r, "page-3", SHIFT);
+    assert_eq!(r.s().pages[0].edit.text, "2-4");
+    press(&mut r, "page-2", Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
+    assert_eq!(r.s().pages[0].edit.text, "2, 4");
+    r.update(|s| s.pages[0].edit = rune::TextEdit::new("9"));
+    r.click("pages-open");
+    assert!(r.s().modal(), "there is no page 9");
+    r.update(|s| s.pages[0].edit = rune::TextEdit::new("2, 4-5"));
+    r.click("pages-open");
+    let names = |r: &mut Rig| r.s().engine.nodes().iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&mut r), ["Page 2", "Page 4", "Page 5"]);
+    assert!(!r.s().dirty() && r.s().path.is_none(), "it is a new document");
+
+    // Giving up changes nothing.
+    r.update(move |s| app::place_files(s, &[again], None));
+    r.key(Key::Escape, Mods::NONE);
+    assert!(!r.s().modal());
+    assert_eq!(names(&mut r).len(), 3);
+
+    // Next to another document, the question has a window of its own.
+    r.update(open.clone());
+    assert!(!r.s().modal());
+    assert_eq!(windows::all().len(), 2);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -493,6 +567,7 @@ fn recent_documents_open_from_the_title() {
     }
     let mut r = Rig::new();
     r.s().data = Some(d.clone());
+    menus::recent_changed(None);
     r.click("title");
     r.0.resolve_popup(Some("recent-1")).unwrap();
     r.settle();
@@ -533,6 +608,74 @@ fn closing_asks_about_unsaved_changes() {
     r.settle();
     assert_eq!(r.0.take_shell_request(), Some(rune::Shell::Close));
     assert!(path.with_extension("ligma").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn quitting_goes_on_from_window_to_window() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Defer);
+    r.settle();
+    r.click("discard");
+    assert!(r.s().dirty() && r.s().settled(), "asked once");
+    // Another window's Cancel keeps the app, and this document in it.
+    windows::stay(r.s());
+    assert!(!r.s().settled());
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Defer);
+    r.settle();
+    r.click("discard");
+    r.rect((300.0, 100.0), (400.0, 200.0));
+    assert!(!r.s().settled(), "this is new since");
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Defer);
+}
+
+#[test]
+fn every_document_gets_its_own_window() {
+    use windows::Showing::{Blank, File, Untitled};
+    let d = temp("windows").canonicalize().unwrap();
+    let file = |n: &str| d.join(format!("{n}.ligma"));
+    for n in ["a", "b", "c"] {
+        let mut r = Rig::new();
+        r.rect((100.0, 100.0), (200.0, 200.0));
+        r.s().save_to(file(n)).unwrap();
+        windows::leave_all();
+    }
+    let mut r = Rig::new();
+    assert_eq!(windows::all(), [Blank]);
+    windows::open(r.s(), &[file("a"), file("b")]);
+    assert_eq!(windows::all(), [File(file("a")), File(file("b"))]);
+    assert_eq!(r.s().title(), "a", "the empty window is used first");
+    windows::open(r.s(), &[d.join("../").join(d.file_name().unwrap()).join("b.ligma")]);
+    assert_eq!(windows::all().len(), 2, "it is open already");
+
+    std::fs::write(file("bad"), "{").unwrap();
+    windows::open(r.s(), &[file("bad")]);
+    assert!(r.s().notice.take().unwrap().contains("“bad”"));
+    assert_eq!(windows::all().len(), 2, "no window for a file that can't be shown");
+
+    windows::leave_all();
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    assert_eq!(windows::all(), [Untitled]);
+    windows::open(r.s(), &[file("c")]);
+    assert_eq!(windows::all(), [Untitled, File(file("c"))]);
+    assert!(r.s().dirty() && r.s().prompt.is_none(), "nobody has to choose");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_saved_file_carries_its_picture() {
+    let d = temp("preview");
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (300.0, 200.0));
+    r.s().save_to(d.join("a.ligma")).unwrap();
+    let file = std::fs::read_to_string(d.join("a.ligma")).unwrap();
+    let (_, picture) = file.rsplit_once(r#","preview":""#).unwrap();
+    use base64::Engine as _;
+    let picture = base64::engine::general_purpose::STANDARD.decode(picture.trim_end_matches("\"}")).unwrap();
+    let picture = image::load_from_memory(&picture).unwrap();
+    assert_eq!((picture.width(), picture.height()), (400, 200), "twice its size at most");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -666,7 +809,7 @@ fn a_crash_loses_nothing() {
 
     let mut next = Rig::new();
     next.s().backup = Some(file::Backup::new(&d).unwrap());
-    let lost = file::orphan(&d).unwrap();
+    let lost = file::orphans(&d).remove(0);
     assert_eq!(lost, left);
     next.s().recover(lost).unwrap();
     assert_eq!(next.s().engine.nodes().len(), 1);
@@ -876,7 +1019,7 @@ fn every_artboard_is_exported_under_its_own_name() {
 
 #[test]
 fn frames_export_as_the_pages_of_a_pdf() {
-    let d = temp("pdf");
+    let d = temp("pdf-export");
     let mut r = Rig::new();
     assert!(!app::available(r.s(), Cmd::ExportPages), "there are no frames yet");
     for x in [100.0, 300.0] {

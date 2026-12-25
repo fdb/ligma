@@ -12,10 +12,12 @@
 	<key>CFBundleVersion</key><string>1</string>
 	<key>LSMinimumSystemVersion</key><string>13.0</string>
 	<key>NSHighResolutionCapable</key><true/>
+	<key>LSApplicationCategoryType</key><string>public.app-category.graphics-design</string>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key><string>Ligma document</string>
+			<key>CFBundleTypeIconFile</key><string>Document</string>
 			<key>CFBundleTypeRole</key><string>Editor</string>
 			<key>LSHandlerRank</key><string>Owner</string>
 			<key>LSItemContentTypes</key><array><string>com.enigmeta.ligma.document</string></array>
@@ -41,7 +43,8 @@
 		<dict>
 			<key>UTTypeIdentifier</key><string>com.enigmeta.ligma.document</string>
 			<key>UTTypeDescription</key><string>Ligma document</string>
-			<key>UTTypeConformsTo</key><array><string>public.json</string></array>
+			<key>UTTypeIconFile</key><string>Document</string>
+			<key>UTTypeConformsTo</key><array><string>public.data</string><string>public.content</string></array>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key><array><string>ligma</string></array>

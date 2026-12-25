@@ -4,7 +4,7 @@
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, RgbaImage};
 use ligma_render::effects::{Effect, Frame};
-use ligma_render::geometry::export_box;
+use ligma_render::geometry::{export_box, ink_bounds};
 use ligma_render::render::{draw_node, Scene};
 use ligma_render::tree::find_node;
 use ligma_render::typeset::{map_el, Typesetter};
@@ -25,6 +25,9 @@ const MAX_SIDE: f64 = 16_384.0;
 /// How much of a picture JPEG keeps, out of 100. The web app uses the same.
 const JPEG_QUALITY: u8 = 92;
 
+/// What shows between the layers of an overview, as on the canvas.
+const BACKDROP: &str = "#e9e9ec";
+
 /// Draws one layer and everything in it, encoded as PNG.
 pub fn export_png(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Vec<u8>, String> {
     let page = export(root, id, scale, assets)?;
@@ -35,12 +38,40 @@ pub fn export_png(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<
 /// transparency, so what shows through is white.
 pub fn export_jpg(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Vec<u8>, String> {
     let page = export(root, id, scale, assets)?;
+    page_as_jpg(&page).map_err(|e| format!("The JPEG can't be written: {e}."))
+}
+
+fn page_as_jpg(page: &Pixmap) -> image::ImageResult<Vec<u8>> {
     let mut rgb = Vec::with_capacity(page.pixels().len() * 3);
     for p in page.pixels() {
         let white = 255 - p.alpha();
         rgb.extend([p.red() + white, p.green() + white, p.blue() + white]);
     }
-    encode_jpg(&rgb, page.width(), page.height()).map_err(|e| format!("The JPEG can't be written: {e}."))
+    encode_jpg(&rgb, page.width(), page.height())
+}
+
+/// A small picture of the whole document, for file browsers: PNG, or JPEG
+/// when that is much smaller. `side` is its longest side in pixels. `None`
+/// when there is nothing to see.
+pub fn overview(root: &[Node], side: f64, assets: Assets) -> Option<Vec<u8>> {
+    let shown: Vec<&Node> = root.iter().filter(|n| n.visible).collect();
+    let boxes = shown.iter().filter_map(|n| ink_bounds(n));
+    let (x0, y0, x1, y1) = boxes.reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))?;
+    let longest = (x1 - x0).max(y1 - y0);
+    if !longest.is_finite() || longest <= 0.0 {
+        return None;
+    }
+    // One artboard fills the picture. Several lie on the canvas.
+    let margin = if shown.len() == 1 { 0.0 } else { longest * 0.04 };
+    let around = (x0 - margin, y0 - margin, x1 + margin, y1 + margin);
+    let scale = (side / (longest + 2.0 * margin)).min(2.0);
+    let page = draw(root, &shown, around, scale, Some(sk_color(BACKDROP, 1.0)), assets).ok()?;
+    let png = page.encode_png().ok()?;
+    if png.len() < 200_000 {
+        return Some(png);
+    }
+    let jpg = page_as_jpg(&page).ok()?;
+    Some(if jpg.len() < png.len() / 2 { jpg } else { png })
 }
 
 /// Encodes red, green and blue bytes as JPEG.
@@ -52,16 +83,32 @@ pub fn encode_jpg(rgb: &[u8], w: u32, h: u32) -> image::ImageResult<Vec<u8>> {
 
 fn export(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Pixmap, String> {
     let n = find_node(root, id).ok_or("This layer no longer exists.")?;
-    let (x0, y0, x1, y1) = export_box(n);
+    draw(root, &[n], export_box(n), scale, None, assets)
+}
+
+/// Draws layers inside a box of the document.
+fn draw(
+    root: &[Node],
+    nodes: &[&Node],
+    (x0, y0, x1, y1): (f64, f64, f64, f64),
+    scale: f64,
+    backdrop: Option<Color>,
+    assets: Assets,
+) -> Result<Pixmap, String> {
     let (w, h) = (x1 - x0, y1 - y0);
     let (w, h) = ((w * scale).ceil().max(1.0), (h * scale).ceil().max(1.0));
     if w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("{w} × {h} pixels is too large to export. The limit is {MAX_SIDE} on each side."));
     }
-    let page = Pixmap::new(w as u32, h as u32).ok_or("There isn't enough memory for a picture this large.")?;
+    let mut page = Pixmap::new(w as u32, h as u32).ok_or("There isn't enough memory for a picture this large.")?;
+    if let Some(color) = backdrop {
+        page.fill(color);
+    }
     let m = Affine::scale(scale, scale).then_inner(Affine::translate(-x0, -y0));
     let mut p = RasterPainter { assets, s: Raster::on(page, m) };
-    draw_node(&mut p, n, 1.0, &Scene { root, zoom: scale, skip_text: None, visible: None }, 0);
+    for n in nodes {
+        draw_node(&mut p, n, 1.0, &Scene { root, zoom: scale, skip_text: None, visible: None }, 0);
+    }
     Ok(p.s.pages.swap_remove(0))
 }
 

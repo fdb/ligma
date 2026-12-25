@@ -11,6 +11,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 moxcms = "0.8"
 imagesize = { version = "0.14", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 tiny-skia = "0.12"
+hayro = "0.10"
 hayro-interpret = "0.10"
 png = "0.18"
 siphasher = "1"

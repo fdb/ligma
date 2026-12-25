@@ -12,24 +12,13 @@ use super::store::Here;
 use super::{
     Dialog, Listed, Open, Stuck, Waiting, ask_name, cancel_sign_in, choose, named, plural, sign_in, sign_out, stop_waiting,
 };
-use crate::app::{Next, State, leave};
+use crate::app::State;
+use crate::windows;
 use crate::icons;
-use crate::ui::{self, BODY, HEADING, SMALL};
+use crate::ui::{self, BODY, button, HEADING, SMALL};
 
 const TITLE: TextStyle = TextStyle::new(14.0, 600.0);
 const WIDTH: f32 = 460.0;
-
-fn button(key: &str, title: &str, main: bool, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el()
-        .key(key.to_string())
-        .h(30.0)
-        .px(14.0)
-        .center()
-        .radius(6.0)
-        .on_press(f)
-        .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
-    if main { b.fill(ui::sky_600()).default_button() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
-}
 
 fn link(key: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     text(title.to_string()).key(key.to_string()).font(BODY).color(ui::sky_600()).keyboard_focus_only().on_press(f)
@@ -197,7 +186,7 @@ fn files(s: &State, user: &User) -> El {
     };
     let mut row = buttons();
     if s.cloud.client.is_some() {
-        row = row.child(button("cloud-new", "New Cloud File", false, |s, tx| leave(s, Next::NewCloud, tx)));
+        row = row.child(button("cloud-new", "New Cloud File", false, |s, _| windows::new_cloud(s)));
         if s.cloud.open.is_none() && !s.engine.nodes().is_empty() {
             row = row.child(button("cloud-save-this", "Save This Document…", false, ask_name));
         }
@@ -248,7 +237,7 @@ fn file(f: &Listed, connected: bool, now: i64) -> El {
         return r;
     }
     let id = meta.id.clone();
-    r.hover_fill(ui::zinc_100()).on_press(move |s: &mut State, tx: &mut Tx| choose(s, id.clone(), tx))
+    r.hover_fill(ui::zinc_100()).on_press(move |s: &mut State| choose(s, id.clone()))
 }
 
 /// How long ago the server's `2026-12-24 22:30:00` was.

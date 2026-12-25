@@ -1,7 +1,7 @@
 //! The whole app against the real server code, run by `e2e.sh`: real
 //! sign-in, real saves, and a connection that goes away.
 
-use rune::{QuitReason, QuitResponse, Shell};
+use rune::{QuitReason, QuitResponse};
 use serde_json::{Value, json};
 use ureq::http::Response;
 use ureq::{Agent, Body};
@@ -40,6 +40,9 @@ impl Person {
     }
 
     fn sign_in(&mut self, name: &str) {
+        // Everyone in these tests has a computer of their own, where nobody
+        // else's windows are.
+        windows::leave_all();
         show_files(self.s());
         self.r.settle();
         self.r.click("cloud-sign-in");
@@ -94,6 +97,7 @@ impl Person {
     }
 
     fn open(&mut self, id: &str) {
+        windows::leave_all();
         show_files(self.s());
         let wanted = id.to_string();
         self.until("the file in the list", |s| s.cloud.files.iter().any(|f| f.meta.id == wanted));
@@ -316,7 +320,7 @@ fn quitting_sends_the_last_change_first() {
     while !quit {
         assert!(start.elapsed() < Duration::from_secs(10));
         alice.pass();
-        quit = alice.r.0.take_shell_request() == Some(Shell::Quit);
+        quit = alice.s().settled();
     }
     assert!(start.elapsed() < GOODBYE, "it doesn't wait longer than it has to");
     let now = alice.client().load(&id).unwrap();

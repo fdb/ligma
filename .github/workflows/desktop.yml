@@ -27,6 +27,9 @@ jobs:
             ~/.cargo/git
             apps/desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
+      - name: Check the Finder extensions
+        working-directory: apps/desktop/mac/quicklook
+        run: for kind in Thumbnail Preview; do xcrun swiftc -typecheck -swift-version 5 -parse-as-library Drawing.swift $kind.swift; done
       - name: Test
         working-directory: apps/desktop
         run: cargo test --locked
@@ -44,6 +47,9 @@ jobs:
       - name: Save, export and open through the real dialogs
         timeout-minutes: 5
         run: ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+      - name: Use the menus, windows and Finder pictures
+        timeout-minutes: 5
+        run: ./apps/desktop/mac/check-native.sh apps/desktop/target/Ligma.app checked
       - name: Sign in with the real browser and Keychain
         timeout-minutes: 5
         run: ./apps/desktop/mac/check-cloud.sh apps/desktop/target/Ligma.app checked
