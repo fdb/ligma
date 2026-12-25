@@ -1,7 +1,8 @@
 //! Resolving gradient elements to paints.
 
 use super::style::{self, Ink, Style};
-use super::{Importer, XmlNode, MAX_COORD};
+use super::{Importer, XmlNode};
+use crate::artwork::place_gradient;
 use crate::model::*;
 use crate::painter::*;
 
@@ -125,59 +126,6 @@ impl<'a, 'i> Importer<'a, 'i> {
         }
         let own = attr("gradientTransform").and_then(super::transform).unwrap_or(Affine::IDENTITY);
         let world = at.to_world.then_inner(units).then_inner(own).then_inner(shape);
-        if world.inverse().is_none() {
-            return Some(flat);
-        }
-
-        // Paints live in the node's box, which its rotation turns.
-        let (cx, cy) = n.center();
-        let boxed = Bounds::of(n);
-        let node_space = Affine::rotate_about(-n.rotation, cx, cy).then_inner(world);
-        let mut paint = Paint {
-            color: stops[0].color.clone(),
-            opacity,
-            kind: if radial { "radial" } else { "linear" }.to_string(),
-            stops,
-            angle: if radial { 0.0 } else { node_space.b.atan2(node_space.a).to_degrees() },
-            transform: None,
-        };
-        // Gradients Ligma would place the same way itself stay simple.
-        let placed = boxed.unit_map().inverse()?.then_inner(node_space).to_array();
-        let simple = gradient_axis(&paint, boxed);
-        paint.transform = Some(placed);
-        let exact = gradient_axis(&paint, boxed);
-        // Too far away to draw, or to store.
-        let drawable = |a| match a {
-            GradientAxis::Linear { x0, y0, x1, y1 } => [x0, y0, x1, y1].iter().all(|v| v.abs() < MAX_COORD),
-            GradientAxis::Radial(m) => m.to_array().iter().all(|v| v.abs() < MAX_COORD),
-        };
-        if !placed.iter().all(|v| v.abs() < MAX_COORD) || !exact.is_some_and(drawable) {
-            return Some(flat);
-        }
-        if simple.zip(exact).is_some_and(|(a, b)| same_axis(a, b, 1e-3 * boxed.w.max(boxed.h))) {
-            paint.transform = None;
-            paint.angle = (paint.angle * 1e3).round() / 1e3;
-        }
-        Some(paint)
-    }
-}
-
-/// Whether an exact gradient lands where the simple one would.
-fn same_axis(simple: GradientAxis, exact: GradientAxis, tolerance: f64) -> bool {
-    let near = |a: f64, b: f64| (a - b).abs() <= tolerance;
-    match (simple, exact) {
-        (
-            GradientAxis::Linear { x0, y0, x1, y1 },
-            GradientAxis::Linear { x0: ex0, y0: ey0, x1: ex1, y1: ey1 },
-        ) => near(x0, ex0) && near(y0, ey0) && near(x1, ex1) && near(y1, ey1),
-        // The simple one is a circle, which looks the same at any turn.
-        (GradientAxis::Radial(c), GradientAxis::Radial(m)) => {
-            near(c.e, m.e)
-                && near(c.f, m.f)
-                && near(c.a, m.a.hypot(m.b))
-                && near(c.a, m.c.hypot(m.d))
-                && near(0.0, (m.a * m.c + m.b * m.d) / c.a)
-        }
-        _ => false,
+        place_gradient(if radial { "radial" } else { "linear" }, stops, opacity, world, n)
     }
 }

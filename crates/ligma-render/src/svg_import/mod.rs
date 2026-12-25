@@ -12,15 +12,16 @@ mod text;
 
 use std::collections::HashMap;
 
-use sha2::{Digest, Sha256};
-
+use crate::artwork::*;
 use crate::geometry::*;
 use crate::model::*;
 use crate::painter::*;
 use crate::tree::*;
 use gradient::Placement;
-use path::{parse_path, Contour};
+use path::parse_path;
 use style::{Ink, Props, Style};
+
+pub use crate::artwork::{EmbeddedImage, Skipped};
 
 type XmlNode<'a, 'i> = roxmltree::Node<'a, 'i>;
 
@@ -33,12 +34,6 @@ const SVG: &str = "http://www.w3.org/2000/svg";
 const MAX_DEPTH: u32 = 200;
 /// `use` elements can expand a small file without bound.
 const MAX_NODES: usize = 100_000;
-/// Coordinates beyond this are garbage, and could overflow to infinity
-/// once edited, which a saved document can't hold.
-const MAX_COORD: f64 = 1e9;
-/// Layers inside layers in the result: more than any real artwork has, and
-/// well within what a document can hold wherever it lands.
-const MAX_NESTING: usize = 40;
 
 pub struct SvgImport {
     /// The artwork as one layer, with the top-left of the SVG's page at
@@ -51,21 +46,6 @@ pub struct SvgImport {
     pub images: Vec<EmbeddedImage>,
     /// What was left out or approximated, and how often.
     pub skipped: Vec<Skipped>,
-}
-
-pub struct EmbeddedImage {
-    /// The first 16 bytes of the SHA-256 of `bytes`, in hex: the name
-    /// assets are stored under, and what image nodes refer to.
-    pub hash: String,
-    pub mime: &'static str,
-    pub bytes: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize)]
-pub struct Skipped {
-    /// A plural noun phrase, such as "pattern fills".
-    pub what: &'static str,
-    pub count: usize,
 }
 
 /// Reads an SVG document. `measure` sizes text boxes. Fails with a message
@@ -160,10 +140,7 @@ enum Shape {
 
 impl<'a, 'i> Importer<'a, 'i> {
     fn skip(&mut self, what: &'static str) {
-        match self.skipped.iter_mut().find(|s| s.what == what) {
-            Some(s) => s.count += 1,
-            None => self.skipped.push(Skipped { what, count: 1 }),
-        }
+        skip(&mut self.skipped, what);
     }
 
     /// The element an `href` points to inside this document.
@@ -416,17 +393,7 @@ impl<'a, 'i> Importer<'a, 'i> {
             }
         }
         let geometry = self.shape(shape, ctx)?;
-        let mut n = place(&geometry, to_world, FillRule::NonZero)?;
-        match n.kind {
-            NodeKind::Rect => {}
-            NodeKind::Ellipse if (n.w - n.h).abs() < 1e-6 * n.w => n.corner_radius = n.w / 2.0,
-            NodeKind::Path if is_upright_box(&n) => {}
-            _ => return None,
-        }
-        n.kind = NodeKind::Frame;
-        n.points.clear();
-        n.closed = false;
-        Some(n)
+        clip_frame(place(&geometry, to_world, FillRule::NonZero)?)
     }
 
     // ----- viewports & references -----
@@ -615,26 +582,13 @@ impl<'a, 'i> Importer<'a, 'i> {
     fn image(&mut self, el: XmlNode, ctx: &Context) -> Option<Node> {
         let href = el.attribute("href").or_else(|| el.attribute((XLINK, "href")))?.trim();
         let (hash, natural) = if let Some(data) = href.strip_prefix("data:") {
-            let decoded = decode_data_uri(data).and_then(|bytes| {
-                let mime = match imagesize::image_type(&bytes).ok()? {
-                    imagesize::ImageType::Png => "image/png",
-                    imagesize::ImageType::Jpeg => "image/jpeg",
-                    imagesize::ImageType::Gif => "image/gif",
-                    imagesize::ImageType::Webp => "image/webp",
-                    #[allow(unreachable_patterns)]
-                    _ => return None,
-                };
-                let size = imagesize::blob_size(&bytes).ok()?;
-                Some((bytes, mime, (size.width as f64, size.height as f64)))
-            });
-            let Some((bytes, mime, size)) = decoded else {
+            let Some((image, size)) = decode_data_uri(data).and_then(EmbeddedImage::new) else {
                 self.skip("images in a format Ligma can't show");
                 return None;
             };
-            let digest = Sha256::digest(&bytes);
-            let hash: String = digest[..16].iter().map(|b| format!("{b:02x}")).collect();
+            let hash = image.hash.clone();
             if self.images.iter().all(|i| i.hash != hash) {
-                self.images.push(EmbeddedImage { hash: hash.clone(), mime, bytes });
+                self.images.push(image);
             }
             (hash, Some(size))
         } else if let Some(hash) = href
@@ -738,14 +692,6 @@ impl Shape {
     }
 }
 
-fn transform_points(points: &mut [Anchor], m: Affine) {
-    for a in points {
-        (a.x, a.y) = m.apply(a.x, a.y);
-        (a.hx_in, a.hy_in) = m.apply(a.hx_in, a.hy_in);
-        (a.hx_out, a.hy_out) = m.apply(a.hx_out, a.hy_out);
-    }
-}
-
 /// An unpainted node for a shape under a transform.
 fn place(shape: &Shape, m: Affine, rule: FillRule) -> Option<Node> {
     let boxed = match *shape {
@@ -768,83 +714,6 @@ fn place(shape: &Shape, m: Affine, rule: FillRule) -> Option<Node> {
         path_node(contours, rule)
     })?;
     is_sane(&n).then_some(n)
-}
-
-/// A box under a transform that keeps its corners square, or `None` when
-/// the transform doesn't.
-fn place_box(kind: NodeKind, b: Bounds, radius: f64, m: Affine) -> Option<Node> {
-    let (sx, sy) = (m.a.hypot(m.b), m.c.hypot(m.d));
-    if sx <= 0.0 || sy <= 0.0 || (m.a * m.c + m.b * m.d).abs() > 1e-6 * sx * sy {
-        return None;
-    }
-    if radius > 0.0 && (sx - sy).abs() > 1e-6 * sx {
-        return None;
-    }
-    let (cx, cy) = m.apply(b.x + b.w / 2.0, b.y + b.h / 2.0);
-    let (mut w, mut h) = (b.w * sx, b.h * sy);
-    // Boxes and ellipses look the same mirrored or turned halfway, so the
-    // turn reduces to (-90, 90], and a quarter turn to swapped sides.
-    let mut turn = snap_angle(m.b.atan2(m.a).to_degrees().rem_euclid(180.0));
-    if turn == 180.0 {
-        turn = 0.0;
-    } else if turn == 90.0 {
-        (w, h, turn) = (h, w, 0.0);
-    } else if turn > 90.0 {
-        turn -= 180.0;
-    }
-    let mut n = Node::new(0, String::new(), kind);
-    (n.x, n.y, n.w, n.h) = (cx - w / 2.0, cy - h / 2.0, w, h);
-    n.rotation = turn;
-    n.corner_radius = radius * sx;
-    Some(n)
-}
-
-/// Removes the noise trigonometry leaves on round angles.
-fn snap_angle(deg: f64) -> f64 {
-    let r = (deg * 1e6).round() / 1e6;
-    if r == 0.0 { 0.0 } else { r }
-}
-
-fn path_node(contours: Vec<Contour>, rule: FillRule) -> Option<Node> {
-    let mut contours = contours.into_iter().filter(|c| c.points.len() >= 2);
-    let first = contours.next()?;
-    let mut n = Node::new(0, String::new(), NodeKind::Path);
-    n.points = first.points;
-    n.closed = first.closed;
-    for (i, c) in contours.enumerate() {
-        n.inner.push(c.points);
-        if !c.closed {
-            n.open_inner.push(i);
-        }
-    }
-    n.fill_rule = rule;
-    sync_path_bounds(&mut n);
-    Some(n)
-}
-
-fn is_sane(n: &Node) -> bool {
-    let ok = |v: f64| v.is_finite() && v.abs() < MAX_COORD;
-    [n.x, n.y, n.w, n.h, n.rotation, n.corner_radius, n.font_size].into_iter().all(ok)
-        && n.contours().flat_map(|(c, _)| c).all(|a| {
-            [a.x, a.y, a.hx_in, a.hy_in, a.hx_out, a.hy_out].into_iter().all(ok)
-        })
-}
-
-/// Whether a path is a plain rectangle with level sides.
-fn is_upright_box(n: &Node) -> bool {
-    if !n.inner.is_empty() || n.points.len() != 4 {
-        return false;
-    }
-    let tolerance = 1e-6 * n.w.max(n.h);
-    let near = |a: f64, b: f64| (a - b).abs() <= tolerance;
-    let p = &n.points;
-    p.iter().all(|a| near(a.hx_in, a.x) && near(a.hy_in, a.y) && near(a.hx_out, a.x) && near(a.hy_out, a.y))
-        && (0..4).all(|i| {
-            let (a, b) = (&p[i], &p[(i + 1) % 4]);
-            // Sides alternate between level and upright.
-            let level = near(p[0].y, p[1].y) == (i % 2 == 0);
-            if level { near(a.y, b.y) } else { near(a.x, b.x) }
-        })
 }
 
 /// A transform list as one matrix.
@@ -913,26 +782,6 @@ fn fit_view(el: XmlNode, view: Bounds, page: Bounds) -> Affine {
     }
 }
 
-/// Dissolves the containers more than `levels` below a node, keeping what is
-/// in them. Returns how many there were.
-fn flatten_below(node: &mut Node, levels: usize) -> usize {
-    if levels > 0 {
-        return node.children.iter_mut().map(|c| flatten_below(c, levels - 1)).sum();
-    }
-    let mut dissolved = 0;
-    while node.children.iter().any(|c| !c.children.is_empty()) {
-        for c in std::mem::take(&mut node.children) {
-            if c.children.is_empty() {
-                node.children.push(c);
-            } else {
-                dissolved += 1;
-                node.children.extend(c.children);
-            }
-        }
-    }
-    dissolved
-}
-
 /// Frames the nodes when any of them paints outside the viewport.
 fn clip_to_viewport(nodes: Vec<Node>, page: Bounds, to_world: Affine) -> Vec<Node> {
     if nodes.is_empty() {
@@ -948,162 +797,6 @@ fn clip_to_viewport(nodes: Vec<Node>, page: Bounds, to_world: Affine) -> Vec<Nod
         return nodes;
     }
     vec![into_frame(frame, nodes)]
-}
-
-/// Whether everything the nodes paint lies inside the frame, give or take
-/// a sliver that isn't worth a clip.
-fn fits(frame: &Node, nodes: &[Node]) -> bool {
-    if frame.rotation != 0.0 || frame.corner_radius > 0.0 {
-        return false;
-    }
-    let slack = 0.005 * frame.w.max(frame.h);
-    nodes.iter().filter_map(ink_bounds).all(|(x0, y0, x1, y1)| {
-        x0 >= frame.x - slack
-            && y0 >= frame.y - slack
-            && x1 <= frame.x + frame.w + slack
-            && y1 <= frame.y + frame.h + slack
-    })
-}
-
-// ----- tidying -----
-
-fn same_box(a: &Node, b: &Node) -> bool {
-    let t = 1e-4 * a.w.max(a.h).max(1.0);
-    let near = |a: f64, b: f64| (a - b).abs() <= t;
-    near(a.x, b.x)
-        && near(a.y, b.y)
-        && near(a.w, b.w)
-        && near(a.h, b.h)
-        && near(a.corner_radius, b.corner_radius)
-        && (a.rotation - b.rotation).abs() < 1e-3
-}
-
-/// Puts nodes inside a frame, which clips them to its box.
-fn into_frame(mut frame: Node, mut nodes: Vec<Node>) -> Node {
-    // A bitmap clipped to its own box only needs the corners.
-    if let [image] = nodes.as_mut_slice() {
-        let radius = std::mem::replace(&mut image.corner_radius, frame.corner_radius);
-        if image.kind == NodeKind::Image && radius == 0.0 && same_box(image, &frame) {
-            return nodes.remove(0);
-        }
-        image.corner_radius = radius;
-    }
-    frame.children = nodes;
-    frame
-}
-
-/// Whether a node carries nothing but its geometry and paint.
-fn is_bare(n: &Node) -> bool {
-    n.name.is_empty() && n.opacity == 1.0 && n.blend_mode == "normal" && n.visible
-}
-
-/// Undoes what SVG needs several elements for: a shape with more than one
-/// paint, a frame with a background, a clip with nothing to cut off.
-fn tidy(nodes: Vec<Node>) -> Vec<Node> {
-    let mut out: Vec<Node> = Vec::with_capacity(nodes.len());
-    for mut n in nodes {
-        if let Some(prev) = out.last_mut() {
-            if absorb(prev, &mut n) {
-                continue;
-            }
-        }
-        out.push(n);
-    }
-    for n in &mut out {
-        let clip_only = n.kind == NodeKind::Frame && n.fills.is_empty() && n.strokes.is_empty();
-        if clip_only && is_bare(n) && fits(n, &n.children) {
-            if n.children.len() == 1 {
-                if let Some(only) = n.children.pop() {
-                    *n = only;
-                }
-            } else {
-                n.kind = NodeKind::Group;
-                recompute_group_bounds(std::slice::from_mut(n));
-            }
-        }
-    }
-    out
-}
-
-/// Merges `n` into the layer right below it when one layer can paint both.
-fn absorb(prev: &mut Node, n: &mut Node) -> bool {
-    if !is_bare(prev) || !is_bare(n) || !same_box(prev, n) {
-        return false;
-    }
-    let background = matches!(prev.kind, NodeKind::Rect) && n.kind == NodeKind::Frame;
-    if background && n.fills.is_empty() && n.strokes.is_empty() {
-        prev.kind = NodeKind::Frame;
-        prev.children = std::mem::take(&mut n.children);
-        return true;
-    }
-    if prev.kind != n.kind || !prev.children.is_empty() || !n.children.is_empty() || !same_outline(prev, n) {
-        return false;
-    }
-    // Fills paint before strokes, so a fill can't follow a stroke.
-    if !prev.strokes.is_empty() && !n.fills.is_empty() {
-        return false;
-    }
-    let same_stroke = StrokeStyle::of(prev) == StrokeStyle::of(n);
-    if !prev.strokes.is_empty() && !n.strokes.is_empty() && !same_stroke {
-        return false;
-    }
-    if !n.strokes.is_empty() {
-        prev.stroke_weight = n.stroke_weight;
-        prev.stroke_cap = n.stroke_cap;
-        prev.stroke_join = n.stroke_join;
-        prev.miter_limit = n.miter_limit;
-        prev.dashes = std::mem::take(&mut n.dashes);
-        prev.dash_offset = n.dash_offset;
-    }
-    if prev.fills.is_empty() {
-        prev.fill_rule = n.fill_rule;
-    }
-    prev.fills.append(&mut n.fills);
-    prev.strokes.append(&mut n.strokes);
-    true
-}
-
-fn same_outline(a: &Node, b: &Node) -> bool {
-    match a.kind {
-        NodeKind::Rect | NodeKind::Ellipse => true,
-        NodeKind::Image => false,
-        NodeKind::Text => {
-            // Run colors only show in fills, and stroke copies omit them.
-            let runs = |n: &Node| -> Vec<_> {
-                let mut spans = n.spans.clone();
-                for s in &mut spans {
-                    s.color.clear();
-                }
-                spans.iter().map(|s| (s.start, s.len, s.weight, s.italic, s.size.to_bits(), s.family.clone())).collect()
-            };
-            a.text == b.text
-                && a.font_size == b.font_size
-                && a.font_family == b.font_family
-                && a.font_weight == b.font_weight
-                && a.letter_spacing == b.letter_spacing
-                && a.text_align == b.text_align
-                && (runs(a) == runs(b) || a.strokes.is_empty() && b.fills.is_empty() && b.spans.is_empty())
-        }
-        NodeKind::Path => {
-            let t = 1e-4 * a.w.max(a.h).max(1.0);
-            let near = |a: f64, b: f64| (a - b).abs() <= t;
-            (a.fill_rule == b.fill_rule || a.fills.is_empty() || b.fills.is_empty())
-                && a.contours().count() == b.contours().count()
-                && a.contours().zip(b.contours()).all(|((p, pc), (q, qc))| {
-                    pc == qc
-                        && p.len() == q.len()
-                        && p.iter().zip(q).all(|(p, q)| {
-                            near(p.x, q.x)
-                                && near(p.y, q.y)
-                                && near(p.hx_in, q.hx_in)
-                                && near(p.hy_in, q.hy_in)
-                                && near(p.hx_out, q.hx_out)
-                                && near(p.hy_out, q.hy_out)
-                        })
-                })
-        }
-        _ => false,
-    }
 }
 
 // ----- names & data -----

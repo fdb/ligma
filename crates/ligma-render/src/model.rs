@@ -198,22 +198,26 @@ pub enum StrokeJoin {
 #[serde(rename_all = "lowercase")]
 pub enum ExportFormat {
     Png,
+    Jpg,
     Svg,
     Pdf,
 }
 
 impl ExportFormat {
+    pub const ALL: [ExportFormat; 4] = [ExportFormat::Png, ExportFormat::Jpg, ExportFormat::Svg, ExportFormat::Pdf];
+
     /// The name in documents, which is also the file extension.
     pub fn name(self) -> &'static str {
         match self {
             ExportFormat::Png => "png",
+            ExportFormat::Jpg => "jpg",
             ExportFormat::Svg => "svg",
             ExportFormat::Pdf => "pdf",
         }
     }
 
     pub fn from_name(name: &str) -> Option<ExportFormat> {
-        [ExportFormat::Png, ExportFormat::Svg, ExportFormat::Pdf].into_iter().find(|f| f.name() == name)
+        Self::ALL.into_iter().find(|f| f.name() == name)
     }
 }
 

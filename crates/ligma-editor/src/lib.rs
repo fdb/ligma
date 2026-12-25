@@ -48,7 +48,7 @@ pub use sync::Update;
 // `uid`, which `give_uids` fills in for older documents. v6 adds font weight,
 // line height, letter spacing, boxes that fit their text, shadows, blur and
 // separate corner radii, again with defaults that change nothing.
-const DOC_VERSION: u32 = 6;
+const DOC_VERSION: u32 = 7;
 
 // ----- tools & interaction -----
 

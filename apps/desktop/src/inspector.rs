@@ -839,7 +839,7 @@ fn exports(nodes: &[&Node]) -> El {
     for (i, p) in n.export_presets.iter().enumerate() {
         let (scale, format) = (p.scale, p.format);
         let scales = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0].map(|k| (k.to_string(), format!("{k}x"))).to_vec();
-        let formats = [ExportFormat::Png, ExportFormat::Svg, ExportFormat::Pdf]
+        let formats = ExportFormat::ALL
             .map(|f| (f.name().to_string(), f.name().to_uppercase()))
             .to_vec();
         out = out.child(

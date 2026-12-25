@@ -10,7 +10,8 @@ use std::time::Instant;
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
 use ligma_formats::pdf_export::{Resources, export_pdf};
-use ligma_formats::raster::{Assets, export_png};
+use ligma_formats::pdf_import::{PdfImport, import_pdf};
+use ligma_formats::raster::{Assets, export_jpg, export_png};
 use ligma_render::tree::artboards;
 use ligma_render::svg_import::Skipped;
 use ligma_render::{ExportFormat, NodeKind};
@@ -133,6 +134,24 @@ pub enum Next {
     NewCloud,
     Close,
     Quit,
+}
+
+/// The extension of the app's own documents.
+pub const DOCUMENT: &str = "ligma";
+
+/// The extensions of files that can be placed in a document.
+pub const ARTWORK: [&str; 8] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "ai"];
+
+/// How large a picture is at most when it is placed among other layers.
+pub const PLACED_SIZE: f64 = 400.0;
+
+pub fn is_document(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(DOCUMENT))
+}
+
+/// Whether the app can open a file, going by its name.
+pub fn can_open(path: &Path) -> bool {
+    is_document(path) || path.extension().is_some_and(|e| ARTWORK.iter().any(|a| e.eq_ignore_ascii_case(a)))
 }
 
 fn new_engine(cache: &Rc<RefCell<DrawCache>>) -> Engine {
@@ -270,11 +289,46 @@ impl State {
     }
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
+        if !is_document(path) {
+            return self.open_artwork(path);
+        }
         self.load(file::read(path)?)?;
         self.path = Some(path.to_path_buf());
         self.remember();
         self.forget_backups();
         Ok(())
+    }
+
+    /// Starts a new document with what is in a picture or another app's file.
+    /// That file itself is never written to.
+    fn open_artwork(&mut self, path: &Path) -> Result<(), String> {
+        let before = std::mem::replace(&mut self.engine, new_engine(&self.cache));
+        let imported = self.import_file(path, None, f64::INFINITY);
+        let made = std::mem::replace(&mut self.engine, before);
+        imported?;
+        let assets = self.cache.borrow().images.used(&made.image_keys());
+        let notice = self.notice.take();
+        self.load(file::Loaded { json: made.to_json(), assets, original: None })?;
+        self.path = None;
+        self.forget_backups();
+        self.notice = notice;
+        Ok(())
+    }
+
+    /// Adds what is in a file to the document. A picture is at most `largest`
+    /// wide and high.
+    fn import_file(&mut self, path: &Path, at: Option<(f64, f64)>, largest: f64) -> Result<(), String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("“{}” can't be opened: {e}.", file::name(path)))?;
+        let is = |kind| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind));
+        let name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let imported = if is("svg") {
+            self.import_svg(&String::from_utf8_lossy(&bytes), &name, at)
+        } else if is("pdf") || is("ai") {
+            self.import_pdf(bytes, &name, at)
+        } else {
+            self.place_image(bytes, at, largest)
+        };
+        imported.map_err(|e| format!("“{}” can't be imported. {e}", file::name(path)))
     }
 
     /// Puts back what a crashed session had not saved.
@@ -347,13 +401,14 @@ impl State {
         })
     }
 
-    /// Places a picture centered on a point of the canvas.
-    pub fn place_image(&mut self, bytes: Vec<u8>, at: Option<(f64, f64)>) -> Result<(), String> {
+    /// Places a picture centered on a point of the canvas, at most `largest`
+    /// wide and high.
+    pub fn place_image(&mut self, bytes: Vec<u8>, at: Option<(f64, f64)>, largest: f64) -> Result<(), String> {
         let pic = self.cache.borrow_mut().images.import(bytes)?;
         let (vw, vh) = self.view();
         let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
         let (w, h) = (f64::from(pic.width), f64::from(pic.height));
-        let k = (400.0 / w.max(h)).min(1.0);
+        let k = (largest / w.max(h)).min(1.0);
         let (w, h) = ((w * k).round().max(1.0), (h * k).round().max(1.0));
         let (x, y) = self.to_world(sx, sy);
         self.engine.add_image(&pic.key, x - w / 2.0, y - h / 2.0, w, h);
@@ -377,6 +432,29 @@ impl State {
         Ok(())
     }
 
+    /// Imports the pages of a PDF or Illustrator file as frames.
+    pub fn import_pdf(&mut self, bytes: Vec<u8>, name: &str, at: Option<(f64, f64)>) -> Result<(), String> {
+        let pdf = read_pdf(bytes, self.families.clone())?;
+        let (vw, vh) = self.view();
+        let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
+        let to = self.to_world(sx, sy);
+        self.engine.import_pages(pdf.pages, name, to, (vw, vh))?;
+        for image in pdf.images {
+            self.cache.borrow_mut().images.insert(image.hash, image.bytes.into());
+        }
+        let mut problems = Vec::new();
+        if !pdf.skipped.is_empty() {
+            problems.push(format!("Ligma left out or simplified: {}.", listed(&pdf.skipped)));
+        }
+        if !pdf.missing_fonts.is_empty() {
+            problems.push(format!("Fonts it uses that aren't installed: {}.", pdf.missing_fonts.join(", ")));
+        }
+        if !problems.is_empty() {
+            self.notice = Some(format!("“{name}” is imported. {}", problems.join(" ")));
+        }
+        Ok(())
+    }
+
     pub fn to_world(&self, sx: f64, sy: f64) -> (f64, f64) {
         let ((px, py), z) = (self.engine.pan(), self.engine.zoom());
         ((sx - px) / z, (sy - py) / z)
@@ -386,9 +464,10 @@ impl State {
     pub fn exported(&mut self, id: u32, scale: f64, format: ExportFormat) -> Result<Vec<u8>, String> {
         match format {
             ExportFormat::Pdf => self.pdf(&[id]),
-            ExportFormat::Png => {
+            ExportFormat::Png | ExportFormat::Jpg => {
                 let DrawCache { type_, images, .. } = &mut *self.cache.borrow_mut();
-                export_png(self.engine.nodes(), id, scale, Assets { type_, image: &|key| images.rgba(key) })
+                let write = if format == ExportFormat::Jpg { export_jpg } else { export_png };
+                write(self.engine.nodes(), id, scale, Assets { type_, image: &|key| images.rgba(key) })
             }
             ExportFormat::Svg => Ok(self.svg(id).into_bytes()),
         }
@@ -506,7 +585,7 @@ commands! {
     SaveCloud "File" "Save to Cloud…" "" Local,
     RenameCloud "File" "Rename Cloud File…" "" Editor,
     ShareCloud "File" "Share in Browser…" "" Cloud,
-    PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
+    PlaceImage "File" "Place Image, SVG or PDF…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
     ExportAll "File" "Export All Frames…" "" Frames,
     ExportPages "File" "Export Frames to PDF…" "mod+alt+e" Frames,
@@ -514,6 +593,7 @@ commands! {
     Redo "Edit" "Redo" "mod+shift+z" Redo,
     Cut "Edit" "Cut" "mod+x" Some,
     Copy "Edit" "Copy" "mod+c" Some,
+    CopyPng "Edit" "Copy as PNG" "mod+shift+c" One,
     CopySvg "Edit" "Copy as SVG" "" One,
     Paste "Edit" "Paste" "mod+v" Nothing,
     PasteHere "Edit" "Paste in Place" "mod+shift+v" Nothing,
@@ -630,12 +710,12 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::Save => save(s, None, tx),
         Cmd::SaveAs => save_as(s, None, tx),
         Cmd::PlaceImage => {
-            let types = ["png", "jpg", "jpeg", "gif", "webp", "svg"].map(String::from).to_vec();
+            let types = ARTWORK.map(String::from).to_vec();
             let options =
                 FileDialogOptions { filters: vec![("Pictures".into(), types)], ..FileDialogOptions::default() };
-            tx.open_file(options, |s: &mut State, answer, _| {
-                if let Some(path) = chosen(s, answer) {
-                    place_files(s, &[path], None);
+            tx.open_files(options, |s: &mut State, answer, _| {
+                if let Some(paths) = all_chosen(s, answer) {
+                    place_files(s, &paths, None);
                 }
             });
         }
@@ -660,6 +740,11 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
             s.engine.delete_selection();
         }
         Cmd::Copy => clipboard::copy(s, tx),
+        Cmd::CopyPng => {
+            if let Some(&id) = e.selection().first() {
+                clipboard::copy_png(s, id, tx);
+            }
+        }
         Cmd::CopySvg => {
             if let Some(&id) = e.selection().first() {
                 let svg = s.svg(id);
@@ -722,6 +807,18 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
     s.reveal_selection();
 }
 
+/// Reads a PDF on a thread of its own, with room for deeply nested files.
+/// Nothing in a file from elsewhere may end the app: a crash of the reader
+/// only ends that thread.
+fn read_pdf(bytes: Vec<u8>, families: Vec<String>) -> Result<PdfImport, String> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || import_pdf(bytes, &families))
+        .map_err(|e| format!("The PDF reader can't start: {e}."))?
+        .join()
+        .unwrap_or_else(|_| Err("This PDF is damaged.".to_string()))
+}
+
 /// What an import or export couldn't keep, as a phrase.
 fn listed(skipped: &[Skipped]) -> String {
     let what = |s: &Skipped| match s.count {
@@ -746,32 +843,33 @@ fn chosen(s: &mut State, answer: rune::FileDialogResult) -> Option<PathBuf> {
     report(s, answer.map_err(|e| format!("The file dialog can't be shown: {e}."))).flatten()
 }
 
-/// Drops or picks files: pictures are placed, a document is opened.
+fn all_chosen(s: &mut State, answer: rune::FileDialogFilesResult) -> Option<Vec<PathBuf>> {
+    report(s, answer.map_err(|e| format!("The file dialog can't be shown: {e}."))).flatten()
+}
+
+/// Drops or picks files, each a step further than the last. The view's middle
+/// is where they go without a point.
 pub fn place_files(s: &mut State, paths: &[PathBuf], at: Option<(f64, f64)>) {
     if s.cloud.read_only() {
         s.notice = Some("You can only look at this file.".into());
         return;
     }
+    let (vw, vh) = s.view();
+    let (x, y) = at.unwrap_or((vw / 2.0, vh / 2.0));
+    let mut notices = Vec::new();
     for (i, path) in paths.iter().enumerate() {
-        let at = at.map(|(x, y)| (x + 24.0 * i as f64, y + 24.0 * i as f64));
-        let read = std::fs::read(path).map_err(|e| format!("“{}” can't be opened: {e}.", file::name(path)));
-        let placed = read.and_then(|bytes| {
-            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                let name = path.file_stem().unwrap_or_default().to_string_lossy();
-                s.import_svg(&String::from_utf8_lossy(&bytes), &name, at)
-                    .map_err(|e| format!("“{}” can't be imported. {e}", file::name(path)))
-            } else {
-                s.place_image(bytes, at)
-            }
-        });
+        let step = 24.0 * i as f64;
+        let placed = s.import_file(path, Some((x + step, y + step)), PLACED_SIZE);
         report(s, placed);
+        notices.extend(s.notice.take());
     }
+    s.notice = (!notices.is_empty()).then(|| notices.join(" "));
 }
 
 fn document_dialog(s: &State) -> FileDialogOptions {
     FileDialogOptions {
         directory: folder(s),
-        filters: vec![("Ligma documents".into(), vec!["ligma".into()])],
+        filters: vec![("Ligma documents".into(), vec![DOCUMENT.into()])],
         ..FileDialogOptions::default()
     }
 }
@@ -846,7 +944,9 @@ pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
         }
         Next::Open(None) => {
             // Unsaved changes stay until a file was really chosen.
-            tx.open_file(document_dialog(s), |s: &mut State, answer, _| {
+            let types = [DOCUMENT].into_iter().chain(ARTWORK).map(String::from).collect();
+            let filters = vec![("Documents and artwork".into(), types)];
+            tx.open_file(FileDialogOptions { filters, ..document_dialog(s) }, |s: &mut State, answer, _| {
                 if let Some(path) = chosen(s, answer) {
                     let opened = s.open(&path);
                     report(s, opened);
@@ -927,25 +1027,21 @@ fn safe(name: &str) -> String {
 
 /// A file name for a layer, and its extension.
 fn export_name(s: &State, f: &Export) -> (String, &'static str) {
-    let ext = match f.format {
-        ExportFormat::Png => "png",
-        ExportFormat::Svg => "svg",
-        ExportFormat::Pdf => "pdf",
-    };
     let mut stem = safe(s.engine.node(f.id).map_or("Layer", |n| n.name.trim()));
     if stem.is_empty() {
         stem = "Layer".into();
     }
-    if f.format == ExportFormat::Png && f.scale != 1.0 {
+    if matches!(f.format, ExportFormat::Png | ExportFormat::Jpg) && f.scale != 1.0 {
         stem += &format!("@{}x", f.scale);
     }
-    (stem, ext)
+    (stem, f.format.name())
 }
 
 pub fn export(s: &mut State, id: u32, scale: f64, format: ExportFormat, tx: &mut Tx) {
     let (stem, ext) = export_name(s, &Export { id, scale, format });
     let kind = match format {
         ExportFormat::Png => "PNG picture",
+        ExportFormat::Jpg => "JPEG picture",
         ExportFormat::Svg => "SVG drawing",
         ExportFormat::Pdf => "PDF document",
     };

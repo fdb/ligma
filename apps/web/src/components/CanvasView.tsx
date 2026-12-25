@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { fontMetrics } from "../lib/fontMetrics";
 import { TextEditorOverlay } from "./TextEditorOverlay";
-import { placementSize, uploadImage } from "../lib/images";
+import { copyLayers, handleClipboard, isTyping } from "../lib/clipboard";
+import { copyPng } from "../lib/exporter";
+import { placeFiles } from "../lib/import";
 import { drawings } from "../lib/redraw";
-import { importSvg, isSvg } from "../lib/svg";
 import type { Peer } from "../lib/usePresence";
 import type { CommentRow } from "../lib/useComments";
 import { CommentsLayer } from "./Comments";
@@ -190,11 +191,6 @@ export function CanvasView({
   // Keyboard: tools, delete, undo/redo, duplicate, nudge, space-pan, save.
   // A layout effect, so that a key pressed as soon as the canvas shows counts.
   useLayoutEffect(() => {
-    const isTyping = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement;
-      return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
-    };
-
     /** Shows what holding a key changes at once, not when the pointer
      * moves next. */
     const refreshPointer = (e: KeyboardEvent) => {
@@ -215,7 +211,7 @@ export function CanvasView({
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isTyping(e)) return;
+      if (isTyping(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (readOnly && !isViewKey(e, mod)) return;
 
@@ -259,16 +255,6 @@ export function CanvasView({
       } else if (mod && letter === "s") {
         e.preventDefault();
         onSave();
-      } else if (mod && letter === "c") {
-        e.preventDefault();
-        engine.copy_selection();
-      } else if (mod && letter === "x") {
-        e.preventDefault();
-        engine.cut_selection();
-      } else if (mod && letter === "v") {
-        e.preventDefault();
-        const wrap = wrapRef.current!;
-        engine.paste_in_view(wrap.clientWidth, wrap.clientHeight);
       } else if (mod && e.key === "]") {
         e.preventDefault();
         engine.bring_forward();
@@ -352,7 +338,7 @@ export function CanvasView({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
-      if ((e.key === "Alt" || e.key === "Shift") && !isTyping(e) && !readOnly) refreshPointer(e);
+      if ((e.key === "Alt" || e.key === "Shift") && !isTyping(e.target) && !readOnly) refreshPointer(e);
       if (e.key === " " && prevTool.current) {
         engine.set_tool(prevTool.current);
         prevTool.current = null;
@@ -366,6 +352,16 @@ export function CanvasView({
       window.removeEventListener("keyup", onKeyUp);
     };
   }, [engine, readOnly, onSave, wrapRef, onToggleCommentMode, onExitCommentMode]);
+
+  // Copy, cut and paste arrive as events of their own, with the clipboard.
+  useEffect(() => {
+    if (readOnly) return;
+    const viewport = () => {
+      const wrap = wrapRef.current!;
+      return { w: wrap.clientWidth, h: wrap.clientHeight };
+    };
+    return handleClipboard(engine, viewport, onNotice);
+  }, [engine, readOnly, onNotice, wrapRef]);
 
   const pos = (e: React.PointerEvent | React.MouseEvent) => {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -429,8 +425,8 @@ export function CanvasView({
     const some = sel.length > 0;
     const first = some ? findNode(scene.nodes, sel[0]) : null;
     return [
-      { label: "Copy", shortcut: "⌘C", disabled: !some, action: () => engine.copy_selection() },
-      { label: "Cut", shortcut: "⌘X", disabled: !some, action: () => engine.cut_selection() },
+      { label: "Copy", shortcut: "⌘C", disabled: !some, action: () => copyLayers(engine) },
+      { label: "Cut", shortcut: "⌘X", disabled: !some, action: () => copyLayers(engine, true) },
       {
         label: "Paste",
         shortcut: "⌘V",
@@ -445,6 +441,11 @@ export function CanvasView({
         shortcut: "⇧⌘V",
         disabled: engine.clipboard_len() === 0,
         action: () => engine.paste_in_place(),
+      },
+      {
+        label: "Copy as PNG",
+        disabled: sel.length !== 1,
+        action: async () => onNotice(await copyPng(engine, sel[0])),
       },
       { label: "Copy style", shortcut: "⌥⌘C", disabled: !some, action: () => engine.copy_style() },
       {
@@ -576,23 +577,13 @@ export function CanvasView({
   const onDrop = async (e: React.DragEvent) => {
     e.preventDefault();
     if (readOnly) return;
-    const file = e.dataTransfer.files?.[0];
-    if (!file || !(isSvg(file) || file.type.startsWith("image/"))) return;
+    const files = [...e.dataTransfer.files];
+    if (files.length === 0) return;
     const r = canvasRef.current!.getBoundingClientRect();
-    const sx = e.clientX - r.left;
-    const sy = e.clientY - r.top;
-    if (isSvg(file)) {
-      const { panX, panY, zoom } = sceneRef.current;
-      onNotice(await importSvg(engine, file, (sx - panX) / zoom, (sy - panY) / zoom));
-      return;
-    }
-    const up = await uploadImage(file);
-    if (!up) return;
-    const s = sceneRef.current;
-    const { w, h } = placementSize(up.width, up.height);
-    const wx = (sx - s.panX) / s.zoom - w / 2;
-    const wy = (sy - s.panY) / s.zoom - h / 2;
-    engine.add_image(up.hash, wx, wy, w, h);
+    const { panX, panY, zoom } = sceneRef.current;
+    const x = (e.clientX - r.left - panX) / zoom;
+    const y = (e.clientY - r.top - panY) / zoom;
+    onNotice(await placeFiles(engine, files, { x, y, viewport: { w: r.width, h: r.height } }));
   };
 
   return (

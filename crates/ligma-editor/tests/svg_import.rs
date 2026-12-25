@@ -74,7 +74,7 @@ fn version_3_documents_open_looking_the_same() {
     assert_eq!((&n["strokeCap"], &n["strokeJoin"], &n["miterLimit"]), (&json!("butt"), &json!("miter"), &json!(10.0)));
     assert_eq!((&n["dashes"], &n["openInner"]), (&json!([]), &json!([])));
     let saved: Value = serde_json::from_str(&e.to_json()).unwrap();
-    assert_eq!(saved["version"], 6);
+    assert_eq!(saved["version"], 7);
     let mut again = Engine::new();
     assert!(again.load_json(&saved.to_string()));
     assert_eq!(scene(&again)["nodes"], scene(&e)["nodes"]);
@@ -106,4 +106,34 @@ fn outlining_a_stroke_keeps_every_line() {
     let s = scene(&e);
     let filled = s["nodes"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(filled["inner"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn pages_land_together_in_free_space_and_in_view() {
+    use ligma_render::{Node, NodeKind};
+    let page = |x: f64, name: &str| {
+        let text = Node { x: x + 10.0, text: "Hi".into(), ..Node::new(0, String::new(), NodeKind::Text) };
+        Node { x, w: 100.0, h: 50.0, children: vec![text], ..Node::new(0, name.into(), NodeKind::Frame) }
+    };
+    let mut e = Engine::new();
+    let ids = e.import_pages(vec![page(0.0, "")], "Poster", (0.0, 0.0), (800.0, 600.0)).unwrap();
+    let s = scene(&e);
+    assert_eq!((&s["nodes"][0]["name"], &s["nodes"][0]["children"][0]["name"]), (&json!("Poster"), &json!("Hi")));
+    assert_eq!((&s["nodes"][0]["x"], &s["selection"]), (&json!(-50.0), &json!(ids)));
+
+    // The same spot is taken now, so the next pages stand beside it.
+    let ids = e.import_pages(vec![page(0.0, "Page 1"), page(180.0, "Page 2")], "Deck", (0.0, 0.0), (800.0, 600.0)).unwrap();
+    assert_eq!(ids.len(), 2);
+    let xs: Vec<f64> = e.nodes().iter().map(|n| n.x).collect();
+    assert_eq!(xs, [-50.0, 90.0, 270.0]);
+    let left = 90.0 * e.zoom() + e.pan().0;
+    let right = 370.0 * e.zoom() + e.pan().0;
+    assert!(left >= 0.0 && right <= 800.0, "{left} {right}");
+    e.undo();
+    assert_eq!(e.nodes().len(), 1);
+
+    assert!(e.import_pages(vec![], "Empty", (0.0, 0.0), (800.0, 600.0)).is_err());
+    let broken = Node { w: f64::NAN, ..page(0.0, "") };
+    assert!(e.import_pages(vec![broken], "Broken", (0.0, 0.0), (800.0, 600.0)).is_err());
+    assert_eq!(e.nodes().len(), 1);
 }

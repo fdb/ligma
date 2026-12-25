@@ -432,7 +432,7 @@ fn unchanged_documents_take_theirs_and_unreadable_ones_are_left_alone() {
     assert_eq!(a.update(&b, &b), Update::Same);
     assert_eq!(c.update(&base, &base), Update::Ahead);
     assert_eq!(c.update(&base, "{"), Update::Unreadable);
-    let newer = base.replacen(r#""version":6"#, r#""version":99"#, 1);
+    let newer = base.replacen(r#""version":7"#, r#""version":99"#, 1);
     assert_eq!(c.update(&base, &newer), Update::Unreadable);
     assert!(!Engine::new().load_json(&newer));
     assert_eq!(at(&c, "Two"), (155.0, 50.0));
