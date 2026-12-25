@@ -515,7 +515,7 @@ fn a_cancelled_save_keeps_the_document_open() {
     r.rect((100.0, 100.0), (200.0, 200.0));
     r.0.request_close();
     r.settle();
-    r.click("save");
+    r.key(Key::Enter, Mods::NONE); // Save is the default button
     r.0.resolve_file_dialog(None).unwrap();
     r.settle();
     assert!(r.0.take_shell_request().is_none() && r.s().dirty());
@@ -670,4 +670,21 @@ fn time_a_large_document() {
         assert_ne!(r.s().engine.pan(), start);
         println!("{name}: median {:.1} ms, slowest {:.1} ms", times[4], times[8]);
     }
+}
+
+#[test]
+fn signing_in_starts_from_the_keyboard() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.key(Key::Command('o'), Mods { cmd: true, shift: true, ..Mods::NONE });
+    r.settle();
+    assert!(r.s().modal());
+    r.key(Key::Enter, Mods::NONE);
+    r.settle();
+    assert!(r.0.take_url_requests()[0].contains("/api/auth/google/start?native_port="));
+    r.key(Key::Escape, Mods::NONE);
+    r.settle();
+    r.key(Key::Escape, Mods::NONE);
+    r.settle();
+    assert!(!r.s().modal(), "Escape gives up, then closes");
 }

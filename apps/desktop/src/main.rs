@@ -246,7 +246,7 @@ fn unsaved(s: &State, next: &Next) -> El {
             .radius(6.0)
             .on_press(f)
             .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
-        if main { b.fill(ui::sky_600()).autofocus() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
+        if main { b.fill(ui::sky_600()).default_button().autofocus() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
     };
     let verb = match next {
         Next::New => "making a new document",

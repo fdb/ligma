@@ -28,7 +28,7 @@ fn button(key: &str, title: &str, main: bool, f: impl Fn(&mut State, &mut Tx) + 
         .radius(6.0)
         .on_press(f)
         .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
-    if main { b.fill(ui::sky_600()) } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
+    if main { b.fill(ui::sky_600()).default_button() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
 }
 
 fn link(key: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
