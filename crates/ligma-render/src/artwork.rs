@@ -14,6 +14,8 @@ pub const MAX_COORD: f64 = 1e9;
 /// Layers inside layers in the result: more than any real artwork has, and
 /// well within what a document can hold wherever it lands.
 pub const MAX_NESTING: usize = 40;
+/// How many pages of a file are opened at a time: a design file, not a book.
+pub const MAX_PAGES: usize = 200;
 
 pub struct EmbeddedImage {
     /// The first 16 bytes of the SHA-256 of `bytes`, in hex: the name

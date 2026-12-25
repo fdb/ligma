@@ -99,6 +99,12 @@ impl Rig {
         }
     }
 
+    /// Changes the state the way the system's events do.
+    fn update(&mut self, f: impl FnOnce(&mut State) + Send + 'static) {
+        self.s().window.as_ref().unwrap().handle.update(move |s, _| f(s));
+        self.settle();
+    }
+
     pub fn click(&mut self, key: &str) {
         self.0.click(key);
         self.settle();
@@ -449,9 +455,12 @@ fn pdf_pages_become_frames() {
     // Illustrator files are PDFs by another name.
     std::fs::write(d.join("Deck.ai"), &pdf).unwrap();
     std::fs::write(d.join("broken.pdf"), &pdf[..40]).unwrap();
-    for (name, frames) in [("Deck.PDF", 4), ("Deck.ai", 6)] {
-        app::place_files(r.s(), &[d.join(name)], Some((300.0, 200.0)));
-        r.settle();
+    // Two files at once are two questions.
+    let files = [d.join("Deck.PDF"), d.join("Deck.ai")];
+    r.update(move |s| app::place_files(s, &files, Some((300.0, 200.0))));
+    for frames in [4, 6] {
+        assert!(r.s().modal());
+        r.key(Key::Enter, Mods::NONE);
         assert_eq!(r.s().notice.take(), None);
         let nodes = r.s().engine.nodes();
         assert_eq!(nodes.len(), frames);
@@ -461,6 +470,71 @@ fn pdf_pages_become_frames() {
     app::place_files(r.s(), &[d.join("broken.pdf")], None);
     assert!(r.s().notice.take().unwrap().contains("“broken” can't be imported"));
     assert_eq!(r.s().engine.nodes().len(), 6);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// A PDF of pages 200 by 100, each in the next color.
+fn deck(path: &std::path::Path, colors: &[&str]) {
+    let mut s = State::new();
+    let mut page = |color: &&str| {
+        let id = s.engine.add_frame("Page", 200.0, 100.0, 800.0, 600.0);
+        s.engine.update_paint(id, "fills", 0, color, 1.0);
+        id
+    };
+    let frames: Vec<u32> = colors.iter().map(&mut page).collect();
+    std::fs::write(path, s.pdf(&frames).unwrap()).unwrap();
+}
+
+#[test]
+fn the_pages_of_a_pdf_are_chosen_from_previews() {
+    let d = temp("pages");
+    let file = d.join("Deck.pdf");
+    deck(&file, &["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff"]);
+    let (path, again) = (file.clone(), file);
+    let open = move |s: &mut State| windows::open(s, std::slice::from_ref(&path));
+    let mut r = Rig::new();
+    r.update(open.clone());
+    assert_eq!(r.s().pages[0].edit.text, "1-5", "all of them, unless the user chooses");
+    let preview = (0..200).find_map(|_| {
+        std::thread::sleep(Duration::from_millis(20));
+        r.s().pages[0].preview(2)
+    });
+    let (w, h, rgba) = preview.expect("a preview is drawn").to_rgba().unwrap();
+    assert_eq!((w, h, &rgba[..4]), (256, 128, &[0, 0, 255, 255][..]));
+
+    r.click("page-1");
+    assert_eq!(r.s().pages[0].edit.text, "2");
+    let press = |r: &mut Rig, key: &str, mods| {
+        let (x, y) = r.0.find(key).unwrap();
+        r.0.physical_input(rune::PhysicalInput::Modifiers(mods));
+        r.0.pointer_down(x, y);
+        r.0.pointer_up(x, y);
+        r.0.physical_input(rune::PhysicalInput::Modifiers(Mods::NONE));
+        r.settle();
+    };
+    press(&mut r, "page-3", SHIFT);
+    assert_eq!(r.s().pages[0].edit.text, "2-4");
+    press(&mut r, "page-2", Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
+    assert_eq!(r.s().pages[0].edit.text, "2, 4");
+    r.update(|s| s.pages[0].edit = rune::TextEdit::new("9"));
+    r.click("pages-open");
+    assert!(r.s().modal(), "there is no page 9");
+    r.update(|s| s.pages[0].edit = rune::TextEdit::new("2, 4-5"));
+    r.click("pages-open");
+    let names = |r: &mut Rig| r.s().engine.nodes().iter().map(|n| n.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&mut r), ["Page 2", "Page 4", "Page 5"]);
+    assert!(!r.s().dirty() && r.s().path.is_none(), "it is a new document");
+
+    // Giving up changes nothing.
+    r.update(move |s| app::place_files(s, &[again], None));
+    r.key(Key::Escape, Mods::NONE);
+    assert!(!r.s().modal());
+    assert_eq!(names(&mut r).len(), 3);
+
+    // Next to another document, the question has a window of its own.
+    r.update(open.clone());
+    assert!(!r.s().modal());
+    assert_eq!(windows::all().len(), 2);
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -945,7 +1019,7 @@ fn every_artboard_is_exported_under_its_own_name() {
 
 #[test]
 fn frames_export_as_the_pages_of_a_pdf() {
-    let d = temp("pdf");
+    let d = temp("pdf-export");
     let mut r = Rig::new();
     assert!(!app::available(r.s(), Cmd::ExportPages), "there are no frames yet");
     for x in [100.0, 300.0] {

@@ -2,15 +2,16 @@
 //! shortcuts and buttons all go through [`run`].
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Instant;
 
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
 use ligma_formats::pdf_export::{Resources, export_pdf};
-use ligma_formats::pdf_import::{PdfImport, import_pdf};
+use ligma_formats::pdf_import::PdfFile;
 use ligma_formats::raster::{Assets, export_jpg, export_png, overview};
 use ligma_render::tree::artboards;
 use ligma_render::svg_import::Skipped;
@@ -24,6 +25,7 @@ use crate::cloud::{self, Cloud};
 use crate::file::{self, Backup};
 use crate::painter::{DrawCache, EngineMeasure, Measure};
 use crate::typing::Typing;
+use crate::pages::{self, Question};
 use crate::{menus, windows};
 
 pub struct State {
@@ -65,6 +67,8 @@ pub struct State {
     pub layer_drag: Option<LayerDrag>,
     pub prompt: Option<Prompt>,
     pub notice: Option<String>,
+    /// Files whose pages the user still has to choose, one after the other.
+    pub pages: VecDeque<Question>,
     /// What this window put on the clipboard last, or pasted from it.
     pub copied: Option<String>,
     /// Where recent documents are kept, if they are.
@@ -194,6 +198,7 @@ impl State {
             layer_drag: None,
             prompt: None,
             notice: None,
+            pages: VecDeque::new(),
             copied: None,
             data: None,
             popup: None,
@@ -204,7 +209,7 @@ impl State {
 
     /// Whether a question or a wait covers the window.
     pub fn modal(&self) -> bool {
-        self.prompt.is_some() || self.cloud.modal()
+        self.prompt.is_some() || !self.pages.is_empty() || self.cloud.modal()
     }
 
     /// Whether there are changes that aren't on disk, or in the cloud for a
@@ -259,6 +264,7 @@ impl State {
         self.revealed.clear();
         self.expanded.clear();
         self.notice = None;
+        self.pages.clear();
         self.cache.borrow_mut().images.clear();
     }
 
@@ -293,7 +299,7 @@ impl State {
 
     pub fn open(&mut self, path: &Path) -> Result<(), String> {
         if !is_document(path) {
-            return self.open_artwork(path);
+            return self.start_with(|s| s.import_file(path, None, f64::INFINITY));
         }
         self.load(file::read(path)?)?;
         self.path = Some(path.to_path_buf());
@@ -302,13 +308,18 @@ impl State {
         Ok(())
     }
 
-    /// Starts a new document with what is in a picture or another app's file.
-    /// That file itself is never written to.
-    fn open_artwork(&mut self, path: &Path) -> Result<(), String> {
+    /// Starts a new document with what is imported from a picture or another
+    /// app's file. That file itself is never written to.
+    pub fn start_with(&mut self, import: impl FnOnce(&mut State) -> Result<(), String>) -> Result<(), String> {
         let before = std::mem::replace(&mut self.engine, new_engine(&self.cache));
-        let imported = self.import_file(path, None, f64::INFINITY);
+        let imported = import(self);
         let made = std::mem::replace(&mut self.engine, before);
         imported?;
+        if let Some(q) = self.pages.back_mut() {
+            // The user chooses first.
+            q.starts = true;
+            return Ok(());
+        }
         let assets = self.cache.borrow().images.used(&made.image_keys());
         let notice = self.notice.take();
         self.load(file::Loaded { json: made.to_json(), assets, original: None })?;
@@ -327,7 +338,13 @@ impl State {
         let imported = if is("svg") {
             self.import_svg(&String::from_utf8_lossy(&bytes), &name, at)
         } else if is("pdf") || is("ai") {
-            self.import_pdf(bytes, &name, at)
+            pages::read(bytes).and_then(|file| {
+                if file.sizes().len() == 1 {
+                    return self.import_pages(&file, vec![0], &name, at);
+                }
+                self.pages.push_back(Question::new(file, &name, at));
+                Ok(())
+            })
         } else {
             self.place_image(bytes, at, largest)
         };
@@ -450,9 +467,15 @@ impl State {
         Ok(())
     }
 
-    /// Imports the pages of a PDF or Illustrator file as frames.
-    pub fn import_pdf(&mut self, bytes: Vec<u8>, name: &str, at: Option<(f64, f64)>) -> Result<(), String> {
-        let pdf = read_pdf(bytes, self.families.clone())?;
+    /// Imports pages of a PDF or Illustrator file, counted from 0, as frames.
+    pub fn import_pages(
+        &mut self,
+        file: &Arc<PdfFile>,
+        pages: Vec<usize>,
+        name: &str,
+        at: Option<(f64, f64)>,
+    ) -> Result<(), String> {
+        let pdf = pages::import(file, pages, self.families.clone())?;
         let (vw, vh) = self.view();
         let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
         let to = self.to_world(sx, sy);
@@ -856,18 +879,6 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::SpreadV => e.distribute_selection("v"),
     }
     s.reveal_selection();
-}
-
-/// Reads a PDF on a thread of its own, with room for deeply nested files.
-/// Nothing in a file from elsewhere may end the app: a crash of the reader
-/// only ends that thread.
-fn read_pdf(bytes: Vec<u8>, families: Vec<String>) -> Result<PdfImport, String> {
-    std::thread::Builder::new()
-        .stack_size(64 << 20)
-        .spawn(move || import_pdf(bytes, &families))
-        .map_err(|e| format!("The PDF reader can't start: {e}."))?
-        .join()
-        .unwrap_or_else(|_| Err("This PDF is damaged.".to_string()))
 }
 
 /// What an import or export couldn't keep, as a phrase.

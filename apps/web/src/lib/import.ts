@@ -2,19 +2,13 @@ import type { Engine } from "../engine/pkg/ligma_core";
 import { FONT_FAMILIES, hasFont } from "./fonts";
 import { placementSize, uploadImage } from "./images";
 import type { Scene } from "../types";
-import type { PdfAnswer } from "./pdf.worker";
+import { choosePages } from "./choosePages";
+import type { PdfPages } from "./pdf.worker";
+import { PdfReader } from "./pdfReader";
 import { importSvg, isSvg, listSkipped, storeImages, type Skipped } from "./svg";
 
 /** What the file dialog offers to import. */
 export const IMPORTABLE = "image/svg+xml,.svg,application/pdf,.pdf,.ai";
-
-/** A file that takes longer than this was made to. */
-const TIME_LIMIT = 60_000;
-
-/** Whether a file becomes layers, rather than one picture. */
-function isArtwork(file: File) {
-  return isSvg(file) || isPdf(file);
-}
 
 function isPdf(file: File) {
   return file.type === "application/pdf" || /\.(pdf|ai)$/i.test(file.name);
@@ -28,6 +22,18 @@ export interface Place {
   viewport: { w: number; h: number };
 }
 
+/** Puts something on the canvas. Resolves to a message for the user, or null
+ * when everything came through. */
+export type Insert = (engine: Engine, place: Place) => Promise<string | null>;
+
+/** Reads a file and asks what the user wants from it. Resolves to null when
+ * they changed their mind, and rejects with a message when it can't be read. */
+export async function prepare(file: File): Promise<Insert | null> {
+  if (isPdf(file)) return preparePdf(file);
+  if (isSvg(file)) return (engine, { x, y }) => importSvg(engine, file, x, y);
+  return (engine, place) => placePicture(engine, file, place);
+}
+
 /** Places files on the canvas, each a step further than the last: pictures as
  * they are, artwork as layers. Resolves to a message for the user, or null
  * when everything came through. */
@@ -35,9 +41,13 @@ export async function placeFiles(engine: Engine, files: File[], place: Place) {
   const problems: string[] = [];
   const step = 24 / engine.zoom();
   for (const [i, file] of files.entries()) {
-    const at = { ...place, x: place.x + i * step, y: place.y + i * step };
-    const problem = await (isArtwork(file) ? importArtwork : placePicture)(engine, file, at);
-    if (problem) problems.push(problem);
+    try {
+      const insert = await prepare(file);
+      const problem = await insert?.(engine, { ...place, x: place.x + i * step, y: place.y + i * step });
+      if (problem) problems.push(problem);
+    } catch (e) {
+      problems.push(message(e));
+    }
   }
   return problems.join(" ") || null;
 }
@@ -49,7 +59,7 @@ async function placePicture(engine: Engine, file: File, { x, y }: Place) {
     engine.add_image(hash, x - w / 2, y - h / 2, w, h);
     return null;
   } catch (e) {
-    return `${file.name} could not be placed. ${e instanceof Error ? e.message : ""}`.trim();
+    return `${file.name} could not be placed. ${message(e)}`.trim();
   }
 }
 
@@ -59,23 +69,33 @@ export function middleOf(engine: Engine, viewport: Place["viewport"]): Place {
   return { x: (viewport.w / 2 - panX) / zoom, y: (viewport.h / 2 - panY) / zoom, viewport };
 }
 
-/** Imports a file as layers. Resolves to a message for the user, or null
- * when everything came through. */
-function importArtwork(engine: Engine, file: File, place: Place): Promise<string | null> {
-  return isPdf(file) ? importPdf(engine, file, place) : importSvg(engine, file, place.x, place.y);
+async function preparePdf(file: File): Promise<Insert | null> {
+  const reader = new PdfReader(file);
+  const name = file.name.replace(/\.(pdf|ai)$/i, "");
+  const failed = (e: unknown) => `${file.name} could not be imported. ${message(e)}`.trim();
+  try {
+    const sizes = await reader.sizes();
+    const pages = sizes.length > 1 ? await choosePages({ name, reader, sizes }) : [0];
+    if (!pages) return null;
+    const pdf = await reader.import(pages, FONT_FAMILIES);
+    return async (engine, { x, y, viewport }) => {
+      try {
+        engine.import_pages(pdf.pages, name, x, y, viewport.w, viewport.h);
+      } catch (e) {
+        return failed(e);
+      }
+      const problem = await finishPdf(pdf);
+      return problem && `Imported ${file.name}. ${problem}`;
+    };
+  } catch (e) {
+    throw new Error(failed(e));
+  } finally {
+    reader.close();
+  }
 }
 
-async function importPdf(engine: Engine, file: File, { x, y, viewport }: Place) {
-  const failed = (why: string) => `${file.name} could not be imported. ${why}`;
-  const pdf = await readPdf(new Uint8Array(await file.arrayBuffer()));
-  if ("error" in pdf) return failed(pdf.error);
-  try {
-    const name = file.name.replace(/\.(pdf|ai)$/i, "");
-    engine.import_pages(pdf.pages, name, x, y, viewport.w, viewport.h);
-  } catch (e) {
-    return failed(e instanceof Error ? e.message : "");
-  }
-
+/** Stores the pictures of imported pages, and says what is missing. */
+async function finishPdf(pdf: PdfPages) {
   const { skipped, missingFonts }: { skipped: Skipped[]; missingFonts: string[] } = JSON.parse(pdf.report);
   const problems: string[] = [];
   if (skipped.length > 0) problems.push(`Ligma left out or simplified: ${listSkipped(skipped)}.`);
@@ -86,21 +106,7 @@ async function importPdf(engine: Engine, file: File, { x, y, viewport }: Place) 
   const missing = missingFonts.filter((_, i) => !found[i]);
   if (missing.length > 0) problems.push(`Fonts it uses that aren't available: ${missing.join(", ")}.`);
   if (lost) problems.push(lost);
-  return problems.length > 0 ? `Imported ${file.name}. ${problems.join(" ")}` : null;
+  return problems.join(" ") || null;
 }
 
-/** Reads a PDF away from the page, where a hostile file can't freeze or
- * crash the editor. */
-function readPdf(bytes: Uint8Array<ArrayBuffer>): Promise<PdfAnswer> {
-  const worker = new Worker(new URL("./pdf.worker.ts", import.meta.url), { type: "module" });
-  let timer: ReturnType<typeof setTimeout>;
-  return new Promise<PdfAnswer>((resolve) => {
-    timer = setTimeout(() => resolve({ error: "It is too complicated." }), TIME_LIMIT);
-    worker.onmessage = (e: MessageEvent<PdfAnswer>) => resolve(e.data);
-    worker.onerror = () => resolve({ error: "The PDF reader couldn't be loaded." });
-    worker.postMessage({ bytes, families: FONT_FAMILIES }, [bytes.buffer]);
-  }).finally(() => {
-    clearTimeout(timer);
-    worker.terminate();
-  });
-}
+const message = (e: unknown) => (e instanceof Error ? e.message : "");

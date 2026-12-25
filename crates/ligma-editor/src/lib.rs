@@ -38,7 +38,8 @@ use fit::rewrite;
 use resize::{Grip, settle_box};
 
 pub use artboards::{FRAME_SIZES, FrameSize};
-pub use import::Imported;
+pub use import::{Imported, pages_text, parse_pages};
+pub use ligma_render::artwork::MAX_PAGES;
 pub use mirror::Mirror;
 pub use sync::Update;
 

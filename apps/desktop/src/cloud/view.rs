@@ -15,22 +15,10 @@ use super::{
 use crate::app::State;
 use crate::windows;
 use crate::icons;
-use crate::ui::{self, BODY, HEADING, SMALL};
+use crate::ui::{self, BODY, button, HEADING, SMALL};
 
 const TITLE: TextStyle = TextStyle::new(14.0, 600.0);
 const WIDTH: f32 = 460.0;
-
-fn button(key: &str, title: &str, main: bool, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    let b = el()
-        .key(key.to_string())
-        .h(30.0)
-        .px(14.0)
-        .center()
-        .radius(6.0)
-        .on_press(f)
-        .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
-    if main { b.fill(ui::sky_600()).default_button() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
-}
 
 fn link(key: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     text(title.to_string()).key(key.to_string()).font(BODY).color(ui::sky_600()).keyboard_focus_only().on_press(f)

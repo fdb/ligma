@@ -71,7 +71,7 @@ impl State {
     fn blank(&self) -> bool {
         self.path.is_none()
             && self.cloud.open.is_none()
-            && !self.cloud.modal()
+            && !self.modal()
             && self.recovered.is_none()
             && !self.dirty()
             && self.engine.nodes().is_empty()
@@ -226,6 +226,9 @@ fn spawn(s: &mut State, fill: impl FnOnce(&mut State) -> Result<(), String>) {
     let filled = fill(&mut new);
     if report(s, filled).is_none() {
         return;
+    }
+    if let Some(q) = new.pages.front_mut() {
+        q.alone = true;
     }
     keep_backup(&mut new);
     let app = crate::build();

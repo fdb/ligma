@@ -29,6 +29,7 @@ palette! {
     zinc_500 "#71717a"
     zinc_700 "#3f3f46"
     zinc_800 "#27272a"
+    red_600 "#dc2626"
     sky_50 "#f0f9ff"
     sky_400 "#38bdf8"
     sky_500 "#0ea5e9"
@@ -72,6 +73,19 @@ pub fn icon_button(
         })
         .child(icon(i, 14.0).color(ink));
     if on { e.fill(sky_50()) } else { e.hover_fill(zinc_100()) }
+}
+
+/// A button of a dialog. The main one also answers Return.
+pub fn button(key: &str, title: &str, main: bool, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let b = el()
+        .key(key.to_string())
+        .h(30.0)
+        .px(14.0)
+        .center()
+        .radius(6.0)
+        .on_press(f)
+        .child(text(title.to_string()).font(BODY).color(if main { white() } else { zinc_800() }));
+    if main { b.fill(sky_600()).default_button() } else { b.border(1.0, zinc_300()).hover_fill(zinc_50()) }
 }
 
 /// The rounded gray box inputs sit in.
