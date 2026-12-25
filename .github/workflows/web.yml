@@ -1,0 +1,63 @@
+name: Web app
+
+# No path filter: main goes live by itself, so every pull request gets here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: core-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --workspace --all-features --locked
+
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: browser-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      # What Cloudflare runs before it deploys, so a build that breaks there
+      # breaks here first.
+      - run: ./scripts/cf-build.sh
+      - run: npm ci
+        working-directory: apps/worker
+      - run: npm run typecheck
+        working-directory: apps/worker
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: npx playwright test --reporter=list,html
+        working-directory: apps/web
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: browser-report
+          path: |
+            apps/web/playwright-report
+            apps/web/test-results
+          if-no-files-found: ignore
