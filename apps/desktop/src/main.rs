@@ -505,6 +505,10 @@ fn demo_asking(s: &mut State) {
     s.prompt = Some(app::Prompt(Next::Quit));
 }
 
+/// Rune also builds without its file dialogs, and then every Open, Save and
+/// Export fails when it is used. This makes the build fail instead.
+const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
+
 /// The app without its background work.
 fn build() -> App<State> {
     let spec = AppSpec::<State> {
