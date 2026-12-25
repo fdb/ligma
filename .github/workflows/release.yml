@@ -6,7 +6,6 @@ name: Release
 on:
   push:
     tags: ["v*"]
-    branches: [claude/project-thread-4s02gk] # TEMPORARY: try the signing before merging
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
