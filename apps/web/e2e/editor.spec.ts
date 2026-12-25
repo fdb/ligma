@@ -1128,6 +1128,8 @@ test("outliner: dragging one row of a multi-selection moves the whole stack", as
   const s2 = await sceneOf(page);
   expect(s2.nodes.length).toBe(3);
   expect(s2.nodes[0].children.length).toBe(0);
+  // Undoing moves the rows, so aim only once they are back.
+  await expect(layers(page).locator("[data-layer]").last()).toContainText("Frame 1");
 
   // A plain click on one row of the still-multi-selection narrows to it.
   expect((await sceneOf(page)).selection.length).toBe(2);

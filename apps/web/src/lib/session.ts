@@ -18,12 +18,25 @@ export interface Session {
 let current: Session | null = null;
 let pending: Promise<Session> | undefined;
 
+/** Asks the server who is signed in. A short hiccup should not make someone
+ * look signed out for as long as the page is open, so it asks again twice. */
+async function askServer(): Promise<Session> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const res = await fetch("/api/me", { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) throw new Error(`session: ${res.status}`);
+      return (await res.json()) as Session;
+    } catch (e) {
+      if (attempt === 3 || !navigator.onLine) throw e;
+      await new Promise((r) => setTimeout(r, attempt * 400));
+    }
+  }
+}
+
 /** Who is signed in. Asked once per page load; signing in or out reloads. */
 export function loadSession(): Promise<Session> {
   return (pending ??= (async () => {
-    const res = await fetch("/api/me");
-    if (!res.ok) throw new Error(`session: ${res.status}`);
-    const session = (await res.json()) as Session;
+    const session = await askServer();
     // Files made in this browser before signing in move to the account.
     if (session.user) await claimRecents();
     return (current = session);

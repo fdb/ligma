@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
-import { test as base, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test as base, expect, type BrowserContext, type Page, type Request } from "@playwright/test";
 
 const APP = "http://localhost:5173";
 const API = "http://127.0.0.1:8787";
@@ -14,8 +14,10 @@ const EXPECTED = /Failed to load resource.*(401|403|404)|WebSocket connection/;
 type Person = (account: string | null) => Promise<Page>;
 
 const test = base.extend<{ person: Person }>({
-  person: async ({ browser }, use) => {
+  person: async ({ browser }, use, testInfo) => {
     const errors: string[] = [];
+    const waiting = new Set<Request>();
+    const failed: string[] = [];
     const contexts: BrowserContext[] = [];
     await use(async (account) => {
       const context = await browser.newContext({ baseURL: APP });
@@ -25,10 +27,23 @@ const test = base.extend<{ person: Person }>({
       page.on("console", (m) => {
         if (m.type() === "error" && !EXPECTED.test(m.text())) errors.push(m.text());
       });
+      page.on("request", (r) => waiting.add(r));
+      page.on("requestfinished", (r) => waiting.delete(r));
+      page.on("requestfailed", (r) => {
+        waiting.delete(r);
+        failed.push(`${r.url()} ${r.failure()?.errorText}`);
+      });
+      page.on("response", (r) => {
+        if (r.status() >= 500) failed.push(`${r.url()} ${r.status()}`);
+      });
       await page.goto("/");
       if (account) await signIn(page, account);
       return page;
     });
+    if (testInfo.status !== testInfo.expectedStatus) {
+      const open = [...waiting].map((r) => r.url());
+      console.log("Requests without an answer:", open, "failed:", failed, "errors:", errors);
+    }
     // Left open, their render loops would slow down every later test.
     await Promise.all(contexts.map((c) => c.close()));
     expect(errors).toEqual([]);
@@ -75,6 +90,16 @@ async function invite(page: Page, email: string, role: "Can edit" | "Can view") 
     page.getByTestId("share-member").filter({ hasText: email.toLowerCase() }),
   ).toBeVisible();
 }
+
+test("the sign-in button comes back after a hiccup of the server", async ({ page }) => {
+  let asked = 0;
+  await page.route("**/api/me", (route) =>
+    ++asked === 1 ? route.fulfill({ status: 503 }) : route.continue(),
+  );
+  await page.goto("/");
+  await expect(page.getByRole("button", { name: "Sign in with Google" })).toBeVisible();
+  expect(asked).toBe(2);
+});
 
 test("sign in, cancel, sign out", async ({ person }) => {
   const page = await person(null);

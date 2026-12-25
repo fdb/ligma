@@ -54,10 +54,6 @@ jobs:
         working-directory: apps/worker
       - run: npx playwright install --with-deps chromium
         working-directory: apps/web
-      - name: LAB
-        run: |
-          for i in $(seq 40); do rm -rf node_modules/.vite; npx playwright test e2e/zz.spec.ts --reporter=line > c.log 2>&1 || true; if grep -aq 'RESULT.*true' c.log; then grep -a RESULT c.log; else echo "BAD $i"; cat c.log; fi; done
-        working-directory: apps/web
       - run: npx playwright test --reporter=list,html
         working-directory: apps/web
       - uses: actions/upload-artifact@v7
