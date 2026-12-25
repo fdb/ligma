@@ -38,6 +38,7 @@ icons! {
     LOCK r#"<rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2"/>"#
     UNLOCK r#"<rect x="3.5" y="7" width="9" height="6.5" rx="1"/><path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.6"/>"#
     CHEVRON_RIGHT r#"<path d="M6 4.5L10 8l-4 3.5"/>"#
+    CLOUD r#"<path d="M4.8 12.5h6.6a2.6 2.6 0 0 0 .4-5.2 3.9 3.9 0 0 0-7.5-.6 3 3 0 0 0 .5 5.8z"/>"#
     CHEVRON_DOWN r#"<path d="M4.5 6L8 10l3.5-4"/>"#
     DOWNLOAD r#"<path d="M8 2.5V10M5 7.5L8 10.5l3-3M3 13h10"/>"#
     GRADIENT r#"<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5 5v6M7.3 5v6M9.4 7v2"/>"#

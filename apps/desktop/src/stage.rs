@@ -142,7 +142,7 @@ fn mods(tx: &Tx) -> Mods {
 /// Shift, Alt and Cmd change what a drag does, also when the pointer stays
 /// where it is.
 pub fn modifiers_changed(s: &mut State, tx: &mut Tx) {
-    if s.prompt.is_some() || !matches!(s.press, Press::None | Press::Engine) {
+    if s.modal() || !matches!(s.press, Press::None | Press::Engine) {
         return;
     }
     let (x, y) = s.pointer;
@@ -168,7 +168,7 @@ pub fn cancel_drag(s: &mut State) -> bool {
 fn hover(s: &mut State, x: f32, y: f32, tx: &mut Tx) {
     let (x, y) = (f64::from(x), f64::from(y));
     s.pointer = (x, y);
-    if s.press == Press::None && s.prompt.is_none() {
+    if s.press == Press::None && !s.modal() {
         s.engine.pointer_move_with(x, y, mods(tx));
     }
     set_cursor(s);

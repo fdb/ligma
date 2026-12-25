@@ -14,6 +14,10 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
 - `apps/desktop` is the native app on Rune, in its own cargo workspace so the
   web build never fetches Rune. Every menu item, shortcut and button goes
   through `run` in `src/app.rs`. Rune is pre-release: it is pinned to a rev.
+- `apps/desktop/src/cloud` syncs cloud files. The disk comes first, the server
+  next: a change is kept in `store.rs` before it is sent. Network and disk
+  work runs in `job`s, never on the UI thread. Nothing here may get in the way
+  of local files or of working without an account.
 - The engine owns all document state, tools, camera, hit-testing, undo, and
   rendering. React forwards input events and reads scene snapshots (generation
   counter); it never mutates document data itself. React's copy is updated from
@@ -55,4 +59,6 @@ Only hand off code that has been tested. "It compiles" is not tested.
 - Desktop app: `cd apps/desktop && cargo test`. For anything visible, also look
   at a picture: `cargo run -- --snap out.png --scene demo`.
   `mac/check.sh` drives the built Mac app and its real dialogs; CI runs it.
+- Desktop cloud files: `cd apps/desktop && ./e2e.sh` runs the app against the
+  real worker code. Run it for changes to `src/cloud`, the API or merging.
 - Worker typecheck: `cd apps/worker && npm run typecheck`.

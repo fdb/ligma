@@ -38,6 +38,8 @@ The app needs no Google client id of its own.
 | `GET /api/documents/:id/versions` | Editors only: the history, newest first: `[{key, saved_at, author, size, copy}]` |
 | `GET /api/documents/:id/versions/:key` | Content of one entry. `v12` is version 12 |
 | `POST /api/documents/:id/copies` | Adds a document to the history without making it current |
+| `POST /api/assets` | Adds a picture (8 MB at most), with its `Content-Type` → `{hash}`. Send pictures before the document that uses them |
+| `GET /api/assets/:hash` | A picture |
 | `GET` / `PUT /api/documents/:id/sharing` | Owner only: `{link_role, members}` / `{link_role: none\|view\|edit}` |
 | `PUT` / `DELETE /api/documents/:id/members/:email` | Owner only: `{role: view\|edit}` / remove |
 
@@ -49,5 +51,12 @@ ETag. `update` merges both sets of changes; what it can't combine is in
 `Engine::conflicts`. If there are conflicts, or the changes were made offline,
 first post what you had to `copies`, so that nobody's work is lost. Without
 `If-Match` the last writer wins.
+
+An answer can get lost after the save arrived. Before saving again, load the
+file: if the version after your base is exactly what you sent, that version is
+your base now. Otherwise your own changes look like someone else's.
+
+There are no push messages for native apps. Ask `meta` for `current_version`
+now and then.
 
 401 means signing in could help. 403 means this account has no access.

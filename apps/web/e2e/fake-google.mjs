@@ -1,6 +1,6 @@
 // Stand-in for Google's OpenID Connect endpoints, for E2E tests only. It
 // checks what Google checks (client, redirect URI, PKCE) and lets a test
-// pick an account by clicking its name.
+// pick an account by clicking its name. FAKE_GOOGLE_ACCOUNT picks it right away.
 import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 
@@ -13,7 +13,7 @@ createServer(async (req, res) => {
   const send = (status, body, headers = {}) => res.writeHead(status, headers).end(body);
 
   if (url.pathname === "/auth") {
-    const account = url.searchParams.get("account");
+    const account = url.searchParams.get("account") ?? process.env.FAKE_GOOGLE_ACCOUNT;
     const back = new URL(url.searchParams.get("redirect_uri"));
     back.searchParams.set("state", url.searchParams.get("state"));
     if (!account) {
