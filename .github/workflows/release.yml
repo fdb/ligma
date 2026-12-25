@@ -163,24 +163,24 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/asc.p8" "$RUNNER_TEMP/id.p12"
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
-      - name: Open a document in the app from the disk image
-        timeout-minutes: 3
+      - name: Use the app from the disk image
+        timeout-minutes: 5
         run: |
           hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" "$DMG"
-          ditto "$RUNNER_TEMP/dmg/Ligma.app" "$RUNNER_TEMP/Ligma.app"
+          rm -rf apps/desktop/target/Ligma.app
+          ditto "$RUNNER_TEMP/dmg/Ligma.app" apps/desktop/target/Ligma.app
           hdiutil detach "$RUNNER_TEMP/dmg"
-          cp apps/desktop/demo.json Demo.ligma
-          open -a "$RUNNER_TEMP/Ligma.app" Demo.ligma
-          sleep 10
-          pgrep -x ligma
-          screencapture -x screen.png
-          pkill -x ligma
+          ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures
+          path: checked
+          if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
           name: signed
-          path: |
-            ${{ env.DMG }}
-            screen.png
+          path: ${{ env.DMG }}
           if-no-files-found: error
 
   publish:
