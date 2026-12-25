@@ -126,7 +126,7 @@ function LayerRow({
         // Pressing an already-selected row keeps the stack so a drag
         // moves all of it; a click without a drag narrows below.
         const add = e.metaKey || e.ctrlKey;
-        if (!e.shiftKey && !add && engine.selection().includes(node.id)) return;
+        if (!e.shiftKey && !add && scene.selection.includes(node.id)) return;
         if (e.shiftKey) onSelectTo(node.id);
         else engine.select(node.id, add);
       }}
@@ -315,13 +315,10 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
   const rangeFrom = useRef<number | null>(null);
   if (scene.selection.length === 1) rangeFrom.current = scene.selection[0];
   const selectTo = (id: number) => {
-    // The engine knows about a click that this panel hasn't been drawn for.
-    const selection = engine.selection();
-    if (selection.length === 1) rangeFrom.current = selection[0];
     const ids = rows.map((r) => r.node.id);
     const from = ids.indexOf(rangeFrom.current ?? -1);
     const to = ids.indexOf(id);
-    if (from < 0 || selection.length === 0) {
+    if (from < 0 || scene.selection.length === 0) {
       engine.select(id, false);
       return;
     }
@@ -393,8 +390,7 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
             onDragStartRow={(id) => {
               // Dragging a row that is part of the selection drags the
               // whole selection; an unselected row drags alone.
-              const selection = engine.selection();
-              const ids = selection.includes(id) ? selection : [id];
+              const ids = scene.selection.includes(id) ? scene.selection : [id];
               dragIds.current = dragSet(scene.nodes, new Set(ids));
             }}
             onDragOverRow={(id, zone) => {

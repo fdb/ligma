@@ -1136,6 +1136,24 @@ test("outliner: dragging one row of a multi-selection moves the whole stack", as
   expect(s3.selection.length).toBe(1);
 });
 
+test("a button pressed right after typing a long text still works", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("t");
+  await drag(page, 300, 250, 460, 290);
+  await page.keyboard.press("Escape");
+  await page.locator("textarea").fill("the quick brown fox jumps over the lazy dog repeatedly");
+
+  // Pressing the button is what applies the text, and names the layer after it.
+  const center = page.getByTestId("text-align-center");
+  await center.scrollIntoViewIfNeeded();
+  const b = (await center.boundingBox())!;
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await expect(layers(page).getByText("the quick brown fox")).toBeVisible();
+  await page.mouse.up();
+  await expect.poll(async () => (await sceneOf(page)).nodes[0].textAlign).toBe("center");
+});
+
 test("outliner: a click counts right away, before the panel is drawn again", async ({ page }) => {
   await openNewDocument(page);
   for (const y of [100, 200, 300]) {
@@ -1152,7 +1170,7 @@ test("outliner: a click counts right away, before the panel is drawn again", asy
       row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey }));
     press(bottom);
     press(middle, true);
-    const range = engine.selection().length;
+    const range = JSON.parse(engine.scene()).selection.length;
 
     const dataTransfer = new DataTransfer();
     const box = top.getBoundingClientRect();

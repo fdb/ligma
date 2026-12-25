@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import init, { Engine } from "./pkg/ligma_core";
 import { fetchContent, type Saved } from "../lib/content";
 import { ensureSceneFonts } from "../lib/fonts";
@@ -12,12 +13,28 @@ import { readScene } from "./mirror";
 // rebinds the module's memory — corrupting every live Engine pointer.
 let wasmReady: Promise<unknown> | undefined;
 
+// What people do, as opposed to what follows from it. "input", "change" and
+// "click" are left out: the browser has already changed the field by then, and
+// drawing it again would undo that before anyone reads it.
+const ACTIONS = [
+  "pointerdown",
+  "pointerup",
+  "dblclick",
+  "contextmenu",
+  "keydown",
+  "dragstart",
+  "drop",
+  "paste",
+];
+
 /**
  * Boots the WASM engine, loads the document, and keeps a React snapshot of
  * the scene in sync. The engine is the source of truth; `scene` is a
  * read-only mirror refreshed whenever the engine's generation counter
- * changes. `loaded` is what the server had. `failed` is set when the content could not be loaded: opening an
- * empty canvas instead would let autosave overwrite the real file.
+ * changes: every frame, and before each click or key press, so that nobody
+ * acts on what was there a frame ago. `loaded` is what the server had.
+ * `failed` is set when the content could not be loaded: opening an empty
+ * canvas instead would let autosave overwrite the real file.
  */
 export function useEngine(docId: string) {
   const [engine, setEngine] = useState<Engine | null>(null);
@@ -59,23 +76,32 @@ export function useEngine(docId: string) {
 
   useEffect(() => {
     if (!engine) return;
+    const sync = () => {
+      const gen = engine.generation();
+      if (gen === generation.current) return;
+      generation.current = gen;
+      const next = readScene(engine, latest.current);
+      if (next.nodes !== latest.current?.nodes) {
+        ensureSceneImages(next); // start fetching any newly referenced assets
+        ensureSceneFonts(next);
+      }
+      latest.current = next;
+      setScene(next);
+    };
     let raf = 0;
     const tick = () => {
-      const gen = engine.generation();
-      if (gen !== generation.current) {
-        generation.current = gen;
-        const next = readScene(engine, latest.current);
-        if (next.nodes !== latest.current?.nodes) {
-          ensureSceneImages(next); // start fetching any newly referenced assets
-          ensureSceneFonts(next);
-        }
-        latest.current = next;
-        setScene(next);
-      }
+      sync();
       raf = requestAnimationFrame(tick);
     };
     tick();
-    return () => cancelAnimationFrame(raf);
+    // This runs before React's handlers. Not on the window: listeners there
+    // that are replaced by the drawing would miss the event.
+    const catchUp = () => flushSync(sync);
+    ACTIONS.forEach((a) => document.addEventListener(a, catchUp, true));
+    return () => {
+      cancelAnimationFrame(raf);
+      ACTIONS.forEach((a) => document.removeEventListener(a, catchUp, true));
+    };
   }, [engine]);
 
   return { engine, scene, loaded, failed };
