@@ -1,9 +1,7 @@
 //! Duplicating layers, and carrying a look from one layer to others.
 
+use super::artboards::FRAME_GAP;
 use super::*;
-
-/// Room left between a frame and its duplicate.
-const FRAME_GAP: f64 = 40.0;
 
 /// The last duplicates made, and where the first of them came from.
 pub(super) struct Copied {

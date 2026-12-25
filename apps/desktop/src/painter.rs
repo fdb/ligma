@@ -3,6 +3,7 @@
 //! elements around them. Glyph outlines go to Rune's curve shader, so text
 //! stays sharp at every zoom without being rasterized first.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
@@ -706,6 +707,15 @@ pub struct Measure<'a>(pub &'a mut Typesetter);
 impl TextMeasure for Measure<'_> {
     fn text_width(&mut self, text: &str, font: &Font) -> f64 {
         self.0.width(text, font)
+    }
+}
+
+/// Lets an engine size texts with the fonts the canvas draws them in.
+pub struct EngineMeasure(pub Rc<RefCell<DrawCache>>);
+
+impl TextMeasure for EngineMeasure {
+    fn text_width(&mut self, text: &str, font: &Font) -> f64 {
+        self.0.borrow_mut().type_.width(text, font)
     }
 }
 

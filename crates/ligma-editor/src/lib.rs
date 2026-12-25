@@ -19,6 +19,7 @@ use ligma_render::text::*;
 use ligma_render::tree::*;
 
 mod access;
+mod artboards;
 mod copies;
 mod fit;
 mod import;
@@ -32,6 +33,7 @@ mod sync;
 
 use resize::{Grip, settle_box};
 
+pub use artboards::{FRAME_SIZES, FrameSize};
 pub use import::Imported;
 pub use sync::Update;
 
@@ -1917,7 +1919,7 @@ impl Engine {
                 "letterSpacing" => n.letter_spacing = value.clamp(-0.5, 10.0),
                 "fontSize" => n.font_size = value.max(1.0),
                 "strokeWeight" => n.stroke_weight = value.max(0.0),
-                _ => look::set_corner(n, field, value),
+                _ => look::set_look(n, field, value),
             }
             // A size typed for a text is one to keep.
             match field {

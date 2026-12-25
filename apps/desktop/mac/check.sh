@@ -44,7 +44,9 @@ keys 'keystroke "Saved"'
 keys 'key code 36'
 wait_for Saved.ligma
 
+# One layer: several would be exported to a folder.
 keys 'keystroke "a" using command down'
+keys 'key code 48'
 keys 'keystroke "e" using {command down, shift down}'
 sleep 3
 keys 'keystroke "Exported"'

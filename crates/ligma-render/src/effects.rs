@@ -50,7 +50,7 @@ impl Effect<'_> {
     pub fn frame(&self, ink: Bounds, scale: f64) -> Frame {
         let sigma = self.sigma();
         let (pad, sharp, shift) = match self {
-            Effect::Shadow(s) if s.inner => (0.0, true, (0.0, 0.0)),
+            Effect::Shadow(s) if s.inner => (sigma * 3.0, true, (0.0, 0.0)),
             Effect::Shadow(s) => (sigma * 3.0 + s.spread.max(0.0), sigma == 0.0, (s.x, s.y)),
             Effect::Blur(_) => (sigma * 3.0, sigma == 0.0, (0.0, 0.0)),
         };
@@ -301,6 +301,11 @@ mod tests {
         let s = shadow(true, 0.0, 3.0);
         let (f, px) = picture(Effect::Shadow(&s), 2.0);
         assert_eq!([1.0, 5.0].map(|y| alpha(&f, &px, 10.0, y)), [1.0, 0.0]);
+        // It fades from the edge on, also where it was moved to.
+        let s = Shadow { y: 4.0, ..shadow(true, 8.0, 0.0) };
+        let (f, px) = picture(Effect::Shadow(&s), 4.0);
+        let fade: Vec<f64> = (0..8).map(|y| alpha(&f, &px, 10.0, f64::from(y) + 0.1)).collect();
+        assert!(fade.windows(2).all(|w| w[0] > w[1] && w[0] - w[1] < 0.15), "{fade:?}");
     }
 
     #[test]

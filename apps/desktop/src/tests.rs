@@ -182,8 +182,9 @@ fn the_caret_follows_clicks_and_arrows_through_wrapped_lines() {
     let caret = r.s().typing.as_ref().unwrap().edit.focus;
     assert!(caret > 3 && caret < at, "{caret}");
     // A press past the last line's end puts the caret at the end.
-    r.press((218.0, 298.0));
-    r.release((218.0, 298.0));
+    let end = (218.0, r.only().y as f32 + r.only().h as f32 - 3.0);
+    r.press(end);
+    r.release(end);
     r.text("!");
     assert!(r.only().text.ends_with("six!"), "{}", r.only().text);
     // Select the first letter by dragging, and replace it.
@@ -398,7 +399,7 @@ fn layers_pictures_and_text_paste_from_the_clipboard() {
     CLIPBOARD.with(|c| c.set_text("two\nlines"));
     b.cmd('v');
     b.settle();
-    assert_eq!((b.only().text.as_str(), b.only().h), ("two\nlines", 48.0));
+    assert_eq!((b.only().text.as_str(), b.only().h), ("two\nlines", 44.8));
 }
 
 const POSTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40">
@@ -667,4 +668,145 @@ fn time_a_large_document() {
         assert_ne!(r.s().engine.pan(), start);
         println!("{name}: median {:.1} ms, slowest {:.1} ms", times[4], times[8]);
     }
+}
+
+const ALT: Mods = Mods { alt: true, ..Mods::NONE };
+
+#[test]
+fn escape_puts_a_drag_back() {
+    let mut r = Rig::new();
+    let id = r.rect((100.0, 100.0), (200.0, 200.0));
+    r.press((150.0, 150.0));
+    r.move_to((250.0, 250.0));
+    r.key(Key::Right, Mods::NONE);
+    assert_eq!(r.only().x, 200.0, "arrows wait until the drag is over");
+    r.key(Key::Escape, Mods::NONE);
+    assert_eq!((r.only().id, r.only().x), (id, 100.0));
+    r.move_to((300.0, 300.0));
+    r.release((300.0, 300.0));
+    assert_eq!(r.only().x, 100.0);
+}
+
+#[test]
+fn return_and_tab_walk_the_layers() {
+    let mut r = Rig::new();
+    let a = r.rect((100.0, 100.0), (200.0, 200.0));
+    let b = r.rect((300.0, 100.0), (400.0, 200.0));
+    r.cmd('a');
+    r.cmd('g');
+    let group = r.only().id;
+    r.key(Key::Enter, Mods::NONE);
+    assert_eq!(r.s().engine.selection(), [a, b]);
+    r.key(Key::Tab, Mods::NONE);
+    let first = r.only().id;
+    r.key(Key::Tab, Mods::NONE);
+    assert!(first != r.only().id && [a, b].contains(&r.only().id));
+    r.key(Key::Enter, SHIFT);
+    assert_eq!(r.only().id, group);
+}
+
+#[test]
+fn digits_set_the_opacity_in_one_step() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.text("4");
+    assert_eq!(r.only().opacity, 0.4);
+    r.text("5");
+    assert_eq!(r.only().opacity, 0.45);
+    r.cmd('z');
+    assert_eq!(r.only().opacity, 1.0);
+    r.s().digit = None;
+    r.text("0");
+    assert_eq!(r.only().opacity, 1.0);
+}
+
+#[test]
+fn several_layers_are_edited_together() {
+    let mut r = Rig::new();
+    let a = r.rect((100.0, 100.0), (200.0, 200.0));
+    let b = r.rect((300.0, 100.0), (400.0, 260.0));
+    r.cmd('a');
+    r.click(&format!("h-{a}"));
+    r.text("50");
+    r.key(Key::Enter, Mods::NONE);
+    r.click("add-shadow");
+    let look = |r: &mut Rig, id| r.s().engine.node(id).map(|n| (n.h, n.shadows.len())).unwrap();
+    assert_eq!((look(&mut r, a), look(&mut r, b)), ((50.0, 1), (50.0, 1)));
+    // Dragging a label moves both by as much.
+    let (x, y) = r.0.find("scrub-x").unwrap();
+    r.0.pointer_down(x, y);
+    r.0.pointer_move(x + 10.0, y);
+    r.settle();
+    r.0.pointer_up(x + 10.0, y);
+    r.settle();
+    let at: Vec<f64> = r.s().engine.nodes().iter().map(|n| n.x).collect();
+    assert_eq!(at, [110.0, 310.0]);
+    r.cmd('z');
+    r.cmd('z');
+    r.cmd('z');
+    assert_eq!((look(&mut r, a), look(&mut r, b)), ((100.0, 0), (160.0, 0)));
+}
+
+#[test]
+fn a_frame_of_a_known_size_is_one_press() {
+    let mut r = Rig::new();
+    r.text("f");
+    r.click("frame-A4");
+    assert_eq!((r.only().name.as_str(), r.only().w, r.only().h), ("A4", 595.0, 842.0));
+    assert_eq!(r.s().engine.tool(), "select");
+}
+
+#[test]
+fn every_artboard_is_exported_under_its_own_name() {
+    let d = temp("export-all");
+    let mut r = Rig::new();
+    for _ in 0..2 {
+        r.text("f");
+        r.click("frame-iPhone 17");
+    }
+    let id = r.only().id;
+    r.s().engine.add_export_preset(id);
+    r.s().engine.set_export_preset(id, 0, 2.0, "png");
+    r.s().engine.add_export_preset(id);
+    r.s().engine.set_export_preset(id, 1, 1.0, "svg");
+    r.click("title");
+    r.0.resolve_popup(Some("Export All Artboards…")).unwrap();
+    r.0.resolve_file_dialog(Some(d.clone())).unwrap();
+    r.settle();
+    let mut names: Vec<String> =
+        std::fs::read_dir(&d).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["iPhone 17.png", "iPhone 17.svg", "iPhone 17@2x.png"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn clicked_text_grows_and_its_words_get_their_own_look() {
+    let mut r = Rig::new();
+    r.text("t");
+    r.press((100.0, 100.0));
+    r.release((100.0, 100.0));
+    r.text("Hi");
+    let short = r.only().w;
+    r.text(" there");
+    assert!(r.only().w > short * 2.0 && r.only().h < 30.0);
+    let id = r.only().id;
+    r.key(Key::Left, Mods { alt: true, shift: true, ..Mods::NONE });
+    r.key(Key::Home, SHIFT);
+    r.click(&format!("span-hex-{id}"));
+    r.text("ff0000");
+    r.key(Key::Enter, Mods::NONE);
+    assert_eq!(r.only().spans[0].color, "#ff0000");
+}
+
+#[test]
+fn alt_shows_distances_without_moving_the_pointer() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.rect((300.0, 100.0), (400.0, 200.0));
+    r.move_to((150.0, 150.0));
+    assert!(r.s().engine.measured().is_empty());
+    r.0.physical_input(rune::PhysicalInput::Modifiers(ALT));
+    r.settle();
+    assert_eq!(r.s().engine.measured(), [100.0]);
 }

@@ -45,7 +45,7 @@ pub fn section(key: &str, title: &str, add: Option<Rc<dyn Fn(&mut State)>>) -> E
         .justify_between()
         .child(text(title.to_string()).font(HEADING).color(zinc_500()).truncate().shrink().min_w(0.0));
     if let Some(add) = add {
-        head = head.child(icon_button("add", &icons::PLUS, &format!("Add {}", title.to_lowercase()), false, move |s, _| add(s)));
+        head = head.child(icon_button(&format!("add-{key}"), &icons::PLUS, &format!("Add {}", title.to_lowercase()), false, move |s, _| add(s)));
     }
     col().key(key.to_string()).w_full().px(16.0).py(12.0).gap(8.0).border_sides([0.0, 0.0, 1.0, 0.0], zinc_100()).child(head)
 }

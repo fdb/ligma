@@ -45,6 +45,18 @@ impl Engine {
         });
     }
 
+    /// Colors a range of characters while a color is being picked, within
+    /// `begin_edit` and `commit_edit`.
+    pub fn set_span_color_live(&mut self, id: u32, start: usize, len: usize, color: &str) {
+        if let Some(n) = find_node_mut(&mut self.nodes, id) {
+            let mut styles = char_styles(n);
+            styles.iter_mut().skip(start).take(len).for_each(|c| c.color = color.to_string());
+            n.spans = run_length_spans(&styles);
+        }
+        self.touch_doc();
+        self.touch();
+    }
+
     /// Sizes a layer's texts by what is in them, where they ask for it.
     pub(super) fn refit(&mut self, id: u32) {
         let Some(m) = &mut self.measure else { return };

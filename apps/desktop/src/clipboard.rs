@@ -20,12 +20,13 @@ pub fn copy(s: &mut State, tx: &mut Tx) {
 }
 
 /// Pastes layers, or else whatever picture, file or text the clipboard has.
-pub fn paste(tx: &mut Tx) {
-    tx.read_clipboard_format(LAYERS, |s: &mut State, layers, tx| {
+/// Layers can go exactly where they were copied from.
+pub fn paste(in_place: bool, tx: &mut Tx) {
+    tx.read_clipboard_format(LAYERS, move |s: &mut State, layers, tx| {
         let layers = layers.and_then(|b| String::from_utf8(b).ok());
         match layers {
             Some(layers) => {
-                paste_layers(s, layers);
+                paste_layers(s, layers, in_place);
                 s.reveal_selection();
             }
             None => tx.read_clipboard(|s: &mut State, content, _| {
@@ -36,7 +37,7 @@ pub fn paste(tx: &mut Tx) {
     });
 }
 
-fn paste_layers(s: &mut State, layers: String) {
+fn paste_layers(s: &mut State, layers: String, in_place: bool) {
     // The engine moves its copy along with every paste, so that copies don't
     // cover each other. Only something new replaces it.
     if s.copied.as_ref() != Some(&layers) || s.engine.clipboard_len() == 0 {
@@ -45,12 +46,16 @@ fn paste_layers(s: &mut State, layers: String) {
             return;
         }
         for (key, bytes) in doc.assets {
-            s.cache.get_mut().images.insert(key, bytes);
+            s.cache.borrow_mut().images.insert(key, bytes);
         }
         s.copied = Some(layers);
     }
     let (vw, vh) = s.view();
-    s.engine.paste_in_view(vw, vh);
+    if in_place {
+        s.engine.paste_in_place();
+    } else {
+        s.engine.paste_in_view(vw, vh);
+    }
 }
 
 /// Whether text is an SVG file, or an `<svg>` element copied from a page.
@@ -71,7 +76,7 @@ fn paste_content(s: &mut State, content: &ClipboardContent) {
         let text = content.text().trim_end().replace("\r\n", "\n");
         let (vw, vh) = s.view();
         let (x, y) = s.to_world(vw / 2.0, vh / 2.0);
-        let (w, h) = (320.0, 24.0 * text.lines().count() as f64);
-        s.engine.add_text(&text, x - w / 2.0, y - h / 2.0, w, h);
+        let h = 22.0 * text.lines().count() as f64;
+        s.engine.add_text(&text, x - 160.0, y - h / 2.0, 480.0, h);
     }
 }

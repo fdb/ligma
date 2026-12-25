@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::Instant;
 
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
@@ -15,13 +16,13 @@ use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx}
 
 use crate::clipboard;
 use crate::file::{self, Backup};
-use crate::painter::{DrawCache, Measure};
+use crate::painter::{DrawCache, EngineMeasure, Measure};
 use crate::raster;
 use crate::typing::Typing;
 
 pub struct State {
     pub engine: Engine,
-    pub cache: RefCell<DrawCache>,
+    pub cache: Rc<RefCell<DrawCache>>,
     pub families: Vec<String>,
 
     pub path: Option<PathBuf>,
@@ -43,9 +44,15 @@ pub struct State {
     pub typing: Option<Typing>,
     pub field: Option<Field>,
     pub picker: Option<Picker>,
-    /// The value a number had when its label was pressed, and whether the drag
-    /// has changed it.
-    pub scrub: (f64, bool),
+    /// The value each layer had when a number's label was pressed, and
+    /// whether the drag has changed them.
+    pub scrub: (Vec<f64>, bool),
+    /// Whether the corners show one radius each.
+    pub corners: bool,
+    /// The digit typed last to set the opacity, and when.
+    pub digit: Option<(u32, Instant)>,
+    /// The layer that a range of rows is selected from.
+    pub range_from: Option<u32>,
     pub expanded: HashSet<u32>,
     pub revealed: Vec<u32>,
     pub renaming: Option<u32>,
@@ -84,7 +91,9 @@ pub struct Field {
 pub type Commit = Rc<dyn Fn(&mut State, &str)>;
 
 pub struct Picker {
-    pub id: u32,
+    pub ids: Rc<[u32]>,
+    /// What is colored: `fills`, `strokes`, `shadows`, or `span` for the
+    /// selected characters.
     pub kind: &'static str,
     pub index: usize,
     /// The gradient stop being edited, or the flat color.
@@ -119,13 +128,20 @@ pub enum Next {
     Quit,
 }
 
+fn new_engine(cache: &Rc<RefCell<DrawCache>>) -> Engine {
+    let mut engine = Engine::new();
+    engine.set_measure(Box::new(EngineMeasure(cache.clone())));
+    engine
+}
+
 impl State {
     pub fn new() -> State {
-        let engine = Engine::new();
+        let cache = Rc::new(RefCell::new(DrawCache::new(Box::new(BundledFonts))));
+        let engine = new_engine(&cache);
         let saved = engine.doc_generation();
         State {
             engine,
-            cache: RefCell::new(DrawCache::new(Box::new(BundledFonts))),
+            cache,
             families: vec![DEFAULT_FAMILY.to_string()],
             path: None,
             saved,
@@ -140,7 +156,10 @@ impl State {
             typing: None,
             field: None,
             picker: None,
-            scrub: (0.0, false),
+            scrub: (Vec::new(), false),
+            corners: false,
+            digit: None,
+            range_from: None,
             expanded: HashSet::new(),
             revealed: Vec::new(),
             renaming: None,
@@ -204,14 +223,14 @@ impl State {
     }
 
     fn load(&mut self, doc: file::Loaded) -> Result<(), String> {
-        let mut engine = Engine::new();
+        let mut engine = new_engine(&self.cache);
         if !engine.load_json(&doc.json) {
             return Err("This file was made by a newer version of Ligma. Update the app to open it.".into());
         }
         self.reset();
         self.engine = engine;
         for (key, bytes) in doc.assets {
-            self.cache.get_mut().images.insert(key, bytes);
+            self.cache.borrow_mut().images.insert(key, bytes);
         }
         let (w, h) = self.view();
         self.engine.zoom_to_fit(w, h);
@@ -294,7 +313,7 @@ impl State {
 
     /// Places a picture centered on a point of the canvas.
     pub fn place_image(&mut self, bytes: Vec<u8>, at: Option<(f64, f64)>) -> Result<(), String> {
-        let pic = self.cache.get_mut().images.import(bytes)?;
+        let pic = self.cache.borrow_mut().images.import(bytes)?;
         let (vw, vh) = self.view();
         let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
         let (w, h) = (f64::from(pic.width), f64::from(pic.height));
@@ -310,7 +329,7 @@ impl State {
         let (vw, vh) = self.view();
         let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
         let (x, y) = self.to_world(sx, sy);
-        let cache = self.cache.get_mut();
+        let cache = &mut *self.cache.borrow_mut();
         let art = self.engine.import_svg(svg, name, x, y, &mut Measure(&mut cache.type_))?;
         for image in art.images {
             cache.images.insert(image.hash, image.bytes.into());
@@ -418,6 +437,10 @@ pub enum Needs {
     Three,
     /// Layers to align, or one inside a frame.
     Align,
+    /// A layer to give the copied style.
+    Style,
+    /// At least one artboard.
+    Frames,
 }
 
 commands! {
@@ -427,22 +450,29 @@ commands! {
     SaveAs "File" "Save As…" "mod+shift+s" File,
     PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
+    ExportAll "File" "Export All Artboards…" "" Frames,
     Undo "Edit" "Undo" "mod+z" Undo,
     Redo "Edit" "Redo" "mod+shift+z" Redo,
     Cut "Edit" "Cut" "mod+x" Some,
     Copy "Edit" "Copy" "mod+c" Some,
     CopySvg "Edit" "Copy as SVG" "" One,
     Paste "Edit" "Paste" "mod+v" Nothing,
+    PasteHere "Edit" "Paste in Place" "mod+shift+v" Nothing,
+    CopyStyle "Edit" "Copy Style" "mod+alt+c" Some,
+    PasteStyle "Edit" "Paste Style" "mod+alt+v" Style,
     Duplicate "Edit" "Duplicate" "mod+d" Some,
     Delete "Edit" "Delete" "" Some,
     SelectAll "Edit" "Select All" "mod+a" Nothing,
+    Rename "Edit" "Rename" "mod+r" One,
     ZoomIn "View" "Zoom In" "mod+=" File,
     ZoomOut "View" "Zoom Out" "mod+-" File,
     ZoomActual "View" "Zoom to 100%" "mod+0" File,
     ZoomFit "View" "Zoom to Fit" "mod+1" File,
     ZoomSelection "View" "Zoom to Selection" "mod+2" File,
-    Front "Object" "Bring to Front" "mod+]" Some,
-    Back "Object" "Send to Back" "mod+[" Some,
+    Forward "Object" "Bring Forward" "mod+]" Some,
+    Front "Object" "Bring to Front" "mod+alt+]" Some,
+    Backward "Object" "Send Backward" "mod+[" Some,
+    Back "Object" "Send to Back" "mod+alt+[" Some,
     Group "Object" "Group Selection" "mod+g" Two,
     Ungroup "Object" "Ungroup" "mod+shift+g" Some,
     Frame "Object" "Frame Selection" "mod+alt+g" Some,
@@ -467,7 +497,7 @@ commands! {
 
 /// Commands that a separator goes before in the menus.
 pub const GROUP_STARTS: &[Cmd] = &[
-    Cmd::Save, Cmd::PlaceImage, Cmd::Cut, Cmd::Duplicate, Cmd::SelectAll, Cmd::Group, Cmd::Union, Cmd::Component,
+    Cmd::Save, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::Group, Cmd::Union, Cmd::Component,
     Cmd::Hide, Cmd::ZoomActual, Cmd::AlignTop, Cmd::SpreadH,
 ];
 
@@ -488,6 +518,8 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::Two => n >= 2,
         Needs::Three => n >= 3,
         Needs::Align => s.engine.can_align(),
+        Needs::Style => s.engine.can_paste_style(),
+        Needs::Frames => artboards(s).next().is_some(),
     }
 }
 
@@ -531,7 +563,14 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
                 }
             });
         }
-        Cmd::Export => export_selection(s, tx),
+        Cmd::Export => {
+            let ids = e.selection().to_vec();
+            export_layers(s, &ids, tx);
+        }
+        Cmd::ExportAll => {
+            let ids: Vec<u32> = artboards(s).collect();
+            export_layers(s, &ids, tx);
+        }
         Cmd::Undo => {
             if e.pen_active() {
                 e.pen_commit();
@@ -550,16 +589,27 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
                 tx.copy(svg);
             }
         }
-        Cmd::Paste => clipboard::paste(tx),
+        Cmd::Paste => clipboard::paste(false, tx),
+        Cmd::PasteHere => clipboard::paste(true, tx),
+        Cmd::CopyStyle => e.copy_style(),
+        Cmd::PasteStyle => e.paste_style(),
         Cmd::Duplicate => e.duplicate_selection(),
         Cmd::Delete => e.delete_selection(),
         Cmd::SelectAll => e.select_all(),
+        Cmd::Rename => {
+            if let Some(&id) = e.selection().first() {
+                s.renaming = Some(id);
+                tx.focus(format!("name-{id}"), false);
+            }
+        }
         Cmd::ZoomIn => e.set_zoom(e.zoom() * 1.25, vw / 2.0, vh / 2.0),
         Cmd::ZoomOut => e.set_zoom(e.zoom() / 1.25, vw / 2.0, vh / 2.0),
         Cmd::ZoomActual => e.set_zoom(1.0, vw / 2.0, vh / 2.0),
         Cmd::ZoomFit => e.zoom_to_fit(vw, vh),
         Cmd::ZoomSelection => e.zoom_to_selection(vw, vh),
+        Cmd::Forward => e.bring_forward(),
         Cmd::Front => e.bring_to_front(),
+        Cmd::Backward => e.send_backward(),
         Cmd::Back => e.send_to_back(),
         Cmd::Group => e.group_selection(),
         Cmd::Ungroup => e.ungroup_selection(),
@@ -574,12 +624,12 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::Hide => {
             let ids = e.selection().to_vec();
             let show = ids.first().and_then(|&i| e.node(i)).is_some_and(|n| !n.visible);
-            ids.iter().for_each(|&i| e.set_visible(i, show));
+            e.together(|e| ids.iter().for_each(|&i| e.set_visible(i, show)));
         }
         Cmd::Lock => {
             let ids = e.selection().to_vec();
             let lock = ids.first().and_then(|&i| e.node(i)).is_some_and(|n| !n.locked);
-            ids.iter().for_each(|&i| e.set_locked(i, lock));
+            e.together(|e| ids.iter().for_each(|&i| e.set_locked(i, lock)));
         }
         Cmd::AlignLeft => e.align_selection("left"),
         Cmd::AlignCenter => e.align_selection("hcenter"),
@@ -628,7 +678,7 @@ pub fn place_files(s: &mut State, paths: &[PathBuf], at: Option<(f64, f64)>) {
 
 fn document_dialog(s: &State) -> FileDialogOptions {
     FileDialogOptions {
-        directory: s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf),
+        directory: folder(s),
         filters: vec![("Ligma documents".into(), vec!["ligma".into()])],
         ..FileDialogOptions::default()
     }
@@ -680,7 +730,7 @@ pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
     match next {
         Next::New => {
             s.reset();
-            s.engine = Engine::new();
+            s.engine = new_engine(&s.cache);
             s.path = None;
             s.saved = s.engine.doc_generation();
             s.forget_backups();
@@ -709,26 +759,90 @@ pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
     }
 }
 
-/// Writes every saved export setting of the selection, or one PNG when a
-/// layer has none.
-fn export_selection(s: &mut State, tx: &mut Tx) {
-    let Some(&id) = s.engine.selection().first() else { return };
-    let preset = s.engine.node(id).and_then(|n| n.export_presets.first().cloned());
-    let (scale, format) = preset.map_or((1.0, ExportFormat::Png), |p| (p.scale, p.format));
-    export(s, id, scale, format, tx);
+/// The frames that lie directly on the canvas.
+fn artboards(s: &State) -> impl Iterator<Item = u32> + '_ {
+    s.engine.nodes().iter().filter(|n| n.kind == NodeKind::Frame && n.visible).map(|n| n.id)
+}
+
+/// One file to export.
+struct Export {
+    id: u32,
+    scale: f64,
+    format: ExportFormat,
+}
+
+/// Exports layers at every size saved with them, or as a PNG when they have
+/// none. One file gets a name in a dialog; several go to a folder.
+fn export_layers(s: &mut State, ids: &[u32], tx: &mut Tx) {
+    let nodes = ids.iter().filter_map(|&id| s.engine.node(id));
+    let files: Vec<Export> = nodes
+        .flat_map(|n| {
+            let plain = Export { id: n.id, scale: 1.0, format: ExportFormat::Png };
+            let saved = n.export_presets.iter().map(|p| Export { id: n.id, scale: p.scale, format: p.format });
+            let none = n.export_presets.is_empty().then_some(plain);
+            saved.chain(none).collect::<Vec<_>>()
+        })
+        .collect();
+    if let [ref one] = files[..] {
+        return export(s, one.id, one.scale, one.format, tx);
+    }
+    let options = FileDialogOptions { directory: folder(s), ..FileDialogOptions::default() };
+    tx.open_folder(options, move |s: &mut State, answer, _| {
+        let Some(dir) = chosen(s, answer) else { return };
+        let written = write_all(s, &files, &dir);
+        if let Some(count) = report(s, written) {
+            s.notice = Some(format!("{count} files are exported to “{}”.", file::name(&dir)));
+        }
+    });
+}
+
+/// Writes files under the names of their layers. A name that is taken, on
+/// disk or by another layer, gets a number.
+fn write_all(s: &State, files: &[Export], dir: &Path) -> Result<usize, String> {
+    let mut used = HashSet::new();
+    for f in files {
+        let (stem, ext) = export_name(s, f);
+        let mut path = dir.join(format!("{stem}.{ext}"));
+        for n in 2.. {
+            if used.insert(path.clone()) && !path.exists() {
+                break;
+            }
+            path = dir.join(format!("{stem} {n}.{ext}"));
+        }
+        let bytes = s.exported(f.id, f.scale, f.format)?;
+        file::write(&path, &bytes).map_err(|e| format!("“{}” can't be saved: {e}.", file::name(&path)))?;
+    }
+    Ok(files.len())
+}
+
+fn folder(s: &State) -> Option<PathBuf> {
+    s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)
+}
+
+/// A file name for a layer, and its extension.
+fn export_name(s: &State, f: &Export) -> (String, &'static str) {
+    let ext = match f.format {
+        ExportFormat::Png => "png",
+        ExportFormat::Svg => "svg",
+    };
+    let name = s.engine.node(f.id).map_or("Layer", |n| n.name.trim());
+    let bad = |c: char| "/\\:*?\"<>|".contains(c) || c.is_control();
+    let mut stem: String = name.chars().map(|c| if bad(c) { '-' } else { c }).collect();
+    if stem.is_empty() {
+        stem = "Layer".into();
+    }
+    if f.format == ExportFormat::Png && f.scale != 1.0 {
+        stem += &format!("@{}x", f.scale);
+    }
+    (stem, ext)
 }
 
 pub fn export(s: &mut State, id: u32, scale: f64, format: ExportFormat, tx: &mut Tx) {
-    let Some(name) = s.engine.node(id).map(|n| n.name.clone()) else { return };
-    let (ext, kind) = match format {
-        ExportFormat::Png => ("png", "PNG picture"),
-        ExportFormat::Svg => ("svg", "SVG drawing"),
-    };
-    let suffix = if format == ExportFormat::Png && scale != 1.0 { format!("@{scale}x") } else { String::new() };
-    let safe: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
+    let (stem, ext) = export_name(s, &Export { id, scale, format });
+    let kind = if ext == "svg" { "SVG drawing" } else { "PNG picture" };
     let options = FileDialogOptions {
-        file_name: Some(format!("{safe}{suffix}.{ext}")),
-        directory: s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf),
+        file_name: Some(format!("{stem}.{ext}")),
+        directory: folder(s),
         filters: vec![(kind.into(), vec![ext.into()])],
         ..FileDialogOptions::default()
     };

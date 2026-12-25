@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 
+use ligma_editor::Mods;
 use ligma_render::NodeKind;
 use rune::{
     Color, Cursor, Cx, Drag, El, InputPress, MagnifyEvent, Phase, PointerButton, PointerEvent, PopupMenu,
@@ -133,11 +134,42 @@ fn aim_handle(s: &State) -> Option<((f64, f64), (f64, f64))> {
     Some(((cx, cy), (cx + cos * len, cy + sin * len)))
 }
 
-fn hover(s: &mut State, x: f32, y: f32, _: &mut Tx) {
+fn mods(tx: &Tx) -> Mods {
+    let m = tx.mods();
+    Mods { shift: m.shift, alt: m.alt, ctrl: m.cmd }
+}
+
+/// Shift, Alt and Cmd change what a drag does, also when the pointer stays
+/// where it is.
+pub fn modifiers_changed(s: &mut State, tx: &mut Tx) {
+    if s.prompt.is_some() || !matches!(s.press, Press::None | Press::Engine) {
+        return;
+    }
+    let (x, y) = s.pointer;
+    s.engine.pointer_move_with(x, y, mods(tx));
+    set_cursor(s);
+}
+
+/// Stops a drag on the canvas and puts everything back.
+pub fn cancel_drag(s: &mut State) -> bool {
+    match s.press {
+        Press::Engine if s.engine.cancel_drag() => {}
+        Press::Aim(true) => {
+            s.engine.commit_edit();
+            s.engine.undo();
+        }
+        _ => return false,
+    }
+    s.press = Press::None;
+    set_cursor(s);
+    true
+}
+
+fn hover(s: &mut State, x: f32, y: f32, tx: &mut Tx) {
     let (x, y) = (f64::from(x), f64::from(y));
     s.pointer = (x, y);
     if s.press == Press::None && s.prompt.is_none() {
-        s.engine.pointer_move(x, y, false, false);
+        s.engine.pointer_move_with(x, y, mods(tx));
     }
     set_cursor(s);
 }
@@ -166,7 +198,6 @@ fn set_cursor(s: &mut State) {
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
     let (x, y) = (f64::from(d.x), f64::from(d.y));
-    let mods = tx.mods();
     match d.phase {
         Phase::Down => press(s, x, y, d.clicks, tx),
         Phase::Move => match s.press {
@@ -177,8 +208,9 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx) {
             }
             Press::Aim(moved) => aim(s, x, y, moved),
             Press::Text => s.drag_text(x, y),
-            Press::Engine => s.engine.pointer_move(x, y, mods.shift, mods.cmd),
+            Press::Engine => s.engine.pointer_move_with(x, y, mods(tx)),
         },
+        Phase::Up if d.cancelled() && cancel_drag(s) => {}
         Phase::Up => {
             let was = std::mem::replace(&mut s.press, Press::None);
             match was {
@@ -291,8 +323,7 @@ fn wheel(s: &mut State, e: WheelEvent, tx: &mut Tx) -> bool {
     }
     s.engine.wheel(dx, dy, zooming, x, y);
     if s.press == Press::Engine {
-        let m = tx.mods();
-        s.engine.pointer_move(x, y, m.shift, m.cmd);
+        s.engine.pointer_move_with(x, y, mods(tx));
     }
     true
 }
@@ -306,13 +337,14 @@ fn context_menu(s: &mut State, x: f64, y: f64, tx: &mut Tx) {
     }
     s.reveal_selection();
     let items = [
-        Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::Duplicate, Cmd::Delete, Cmd::CopySvg, Cmd::Front, Cmd::Back, Cmd::Group,
+        Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteHere, Cmd::CopySvg, Cmd::CopyStyle, Cmd::PasteStyle, Cmd::Duplicate,
+        Cmd::Delete, Cmd::Forward, Cmd::Front, Cmd::Backward, Cmd::Back, Cmd::Group,
         Cmd::Ungroup, Cmd::Frame, Cmd::Flatten, Cmd::Union, Cmd::Subtract, Cmd::Intersect, Cmd::Outline,
         Cmd::Component, Cmd::Instance, Cmd::Hide, Cmd::Lock, Cmd::Export,
     ];
     let mut menu = PopupMenu::new();
     for cmd in items {
-        if GROUP_STARTS.contains(&cmd) && cmd != Cmd::Cut || matches!(cmd, Cmd::Front | Cmd::Export) {
+        if GROUP_STARTS.contains(&cmd) && cmd != Cmd::Cut || matches!(cmd, Cmd::Forward | Cmd::Export) {
             menu = menu.separator();
         }
         menu = menu.item(menu_item(s, cmd));

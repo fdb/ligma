@@ -173,3 +173,37 @@ fn shadows_are_edited_in_undo_steps() {
     e.undo();
     assert!(first(&e).shadows.is_empty());
 }
+
+#[test]
+fn a_look_field_reaches_into_shadows() {
+    let mut e = engine();
+    e.set_tool("rect");
+    drag(&mut e, (0.0, 0.0), (100.0, 40.0));
+    let id = first(&e).id;
+    e.add_shadow(id, true);
+    e.set_field(id, "shadow.0.y", 9.0);
+    e.set_field(id, "shadow.0.opacity", 3.0);
+    e.set_field(id, "shadow.7.y", 1.0);
+    let s = &first(&e).shadows[0];
+    assert_eq!((s.inner, s.y, s.opacity), (true, 9.0, 1.0));
+}
+
+#[test]
+fn frames_of_a_known_size_line_up() {
+    let mut e = engine();
+    let a = e.add_frame("Phone", 400.0, 800.0, 1000.0, 1000.0);
+    assert_eq!((first(&e).x, first(&e).y), (300.0, 100.0));
+    let b = e.add_frame("Phone", 400.0, 800.0, 1000.0, 1000.0);
+    let n = e.node(b).unwrap();
+    assert_eq!((n.x, n.y), (740.0, 100.0));
+    assert_eq!(e.selection(), [b]);
+    // The view follows to where the new frame is.
+    let ((px, _), z) = (e.pan(), e.zoom());
+    assert!(740.0 * z + px >= 0.0 && 1140.0 * z + px <= 1000.0);
+    e.undo();
+    assert_eq!(e.nodes().len(), 1);
+    e.set_frame_size(a, 100.0, 200.0);
+    assert_eq!(size(&e), (100.0, 200.0));
+    e.undo();
+    assert_eq!(size(&e), (400.0, 800.0));
+}

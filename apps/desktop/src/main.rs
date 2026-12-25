@@ -20,8 +20,9 @@ mod typing;
 mod ui;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use ligma_editor::Engine;
 use ligma_render::NodeKind;
 use ligma_render::typeset::DEFAULT_FAMILY;
 use rune::{
@@ -168,7 +169,7 @@ fn document_menu(s: &mut State, tx: &mut Tx) {
     s.settle();
     let recent: Vec<PathBuf> = s.data.as_deref().map(file::recent).unwrap_or_default();
     let recent: Vec<PathBuf> = recent.into_iter().filter(|p| s.path.as_ref() != Some(p)).collect();
-    let cmds = [Cmd::New, Cmd::Open, Cmd::Save, Cmd::SaveAs, Cmd::PlaceImage, Cmd::Export];
+    let cmds = [Cmd::New, Cmd::Open, Cmd::Save, Cmd::SaveAs, Cmd::PlaceImage, Cmd::Export, Cmd::ExportAll];
     let mut menu = PopupMenu::new();
     for cmd in cmds {
         if cmd == Cmd::Save {
@@ -322,6 +323,10 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if in_field || ev.mods.cmd || ev.mods.ctrl {
         return false;
     }
+    if s.press != app::Press::None {
+        // Keys would change what is being dragged; Escape gives it up.
+        return ev.key == Key::Escape && stage::cancel_drag(s);
+    }
     let step = if ev.mods.shift { 10.0 } else { 1.0 };
     match &ev.key {
         Key::Left => s.engine.nudge(-step, 0.0),
@@ -331,12 +336,17 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         Key::Backspace | Key::Delete => run(s, Cmd::Delete, tx),
         Key::Enter if s.engine.pen_active() => s.engine.pen_commit(),
         Key::Enter => {
-            // Return opens the selected text for typing.
-            let Some(id) = s.engine.selected().filter(|n| n.kind == NodeKind::Text).map(|n| n.id) else {
-                return false;
-            };
-            s.start_typing(id, tx);
+            // Return goes in: to type, to edit points, or to what a layer holds.
+            if ev.mods.shift {
+                return go(s, Engine::select_parent);
+            }
+            match s.engine.selected().map(|n| (n.id, n.kind)) {
+                Some((id, NodeKind::Text)) => s.start_typing(id, tx),
+                Some((id, NodeKind::Path)) => s.engine.enter_path_edit(id),
+                _ => return go(s, Engine::select_children),
+            }
         }
+        Key::Tab => return go(s, |e| e.select_sibling(!ev.mods.shift)),
         Key::Escape if s.engine.path_edit_active() => s.engine.exit_path_edit(),
         Key::Escape => {
             s.settle();
@@ -352,6 +362,11 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(t) if ev.mods.shift && (t == "1" || t == "!") => run(s, Cmd::ZoomFit, tx),
         Key::Text(t) if ev.mods.shift && (t == "2" || t == "@") => run(s, Cmd::ZoomSelection, tx),
+        Key::Text(t) if t == "]" => run(s, Cmd::Front, tx),
+        Key::Text(t) if t == "[" => run(s, Cmd::Back, tx),
+        Key::Text(t) if !ev.mods.alt && !ev.mods.shift && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() => {
+            return opacity_digit(s, u32::from(t.as_bytes()[0] - b'0'));
+        }
         Key::Text(t) if !ev.mods.alt => {
             let t = t.to_lowercase();
             let Some((tool, ..)) = TOOLS.iter().find(|(_, _, _, key)| *key == t) else { return false };
@@ -359,6 +374,39 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         _ => return false,
     }
+    true
+}
+
+/// Selects along the layer tree, and shows where that led.
+fn go(s: &mut State, step: impl Fn(&mut Engine) -> bool) -> bool {
+    s.settle();
+    let moved = step(&mut s.engine);
+    s.reveal_selection();
+    moved
+}
+
+/// 5 makes the selection half see-through and 0 solid. Two digits in quick
+/// succession are a percentage.
+fn opacity_digit(s: &mut State, digit: u32) -> bool {
+    let ids = s.engine.selection().to_vec();
+    if ids.is_empty() {
+        return false;
+    }
+    s.settle();
+    let now = Instant::now();
+    let first = s.digit.take().filter(|(_, at)| now.duration_since(*at) < Duration::from_millis(700));
+    let percent = match first {
+        Some((tens, _)) => {
+            // Both digits are one edit.
+            s.engine.undo();
+            tens * 10 + digit
+        }
+        None => {
+            s.digit = Some((digit, now));
+            if digit == 0 { 100 } else { digit * 10 }
+        }
+    };
+    s.engine.together(|e| ids.iter().for_each(|&id| e.set_field(id, "opacity", f64::from(percent) / 100.0)));
     true
 }
 
@@ -424,7 +472,7 @@ fn load_fonts(handle: AppHandle<State>) {
     let _ = rune::task::spawn("fonts", move || {
         let (db, names) = fonts::scan();
         handle.update_if(move |s: &mut State, _| {
-            s.cache.get_mut().type_.set_source(Box::new(SystemFonts::new(db)));
+            s.cache.borrow_mut().type_.set_source(Box::new(SystemFonts::new(db)));
             s.families = names;
             true
         });
@@ -491,10 +539,29 @@ fn demo_typing(s: &mut State) {
     }
 }
 
+/// Type, shadows and corners, with one layer selected.
+fn demo_looks(s: &mut State) {
+    assert!(s.engine.load_json(include_str!("../looks.json")));
+    s.engine.select(2, false);
+    s.saved = s.engine.doc_generation();
+    s.engine.zoom_to_fit(800.0, 776.0);
+}
+
+fn demo_frames(s: &mut State) {
+    demo(s);
+    s.engine.clear_selection();
+    s.engine.set_tool("frame");
+}
+
+fn demo_many(s: &mut State) {
+    demo_looks(s);
+    s.engine.set_selection(&[3, 4]);
+}
+
 fn demo_picker(s: &mut State) {
     demo(s);
     let hsv = rune_kit::Hsv { h: 200.0, s: 0.8, v: 0.9 };
-    s.picker = Some(app::Picker { id: 3, kind: "fills", index: 0, stop: Some(0), hsv, live: false });
+    s.picker = Some(app::Picker { ids: [3].into(), kind: "fills", index: 0, stop: Some(0), hsv, live: false });
 }
 
 fn demo_asking(s: &mut State) {
@@ -513,7 +580,10 @@ const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
 fn build() -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((820.0, 520.0)),
-        scenes: &[("demo", demo), ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking)],
+        scenes: &[
+            ("demo", demo), ("looks", demo_looks), ("frames", demo_frames), ("many", demo_many),
+            ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking),
+        ],
         fonts: FONTS,
         families: (DEFAULT_FAMILY, "monospace"),
         on_key: Some(on_key),
@@ -524,6 +594,7 @@ fn build() -> App<State> {
         .color_scheme(rune::ColorScheme::Light)
         .titlebar(Titlebar::new(BAR))
         .on_key_up_capture(on_key_up)
+        .on_modifiers(|s, _, tx| stage::modifiers_changed(s, tx))
         .on_focus(on_focus)
         .on_close_request(on_close)
         .on_quit_request(on_quit)
