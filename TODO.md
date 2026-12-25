@@ -2,7 +2,17 @@
 
 - work more on refining the design: tighten up in some spaces, where you can, make the UI feel nice and usable
 
+- SVG import, what is still reported as left out: clips that aren't a rectangle or circle, masks, filters, patterns, arrowheads (markers), text on a path
+- Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app has no cloud files yet; `Engine::update` is ready for it
+- Import by pasting SVG code on the web (desktop does)
+- The desktop canvas draws elliptical gradients as circles and gradient strokes in one color (its exports are exact)
+- Group opacity and blend modes apply to each child separately instead of to the group as a whole
+
 # DONE (things are moved here once they are done)
+
+- Offline edits merge: per layer and per property, text word by word, undo only takes back your own changes; real conflicts are listed with "Keep mine" / "Keep theirs" and never block; unsaved work survives closing the tab; File > Version history (doc v4→v5, unique layer ids)
+- SVG import: File > Import SVG… or drop a file on the canvas; shapes, paths, text, gradients, CSS styles, symbols and embedded bitmaps become editable layers in one undo step, and anything Ligma can't hold is named in a notice. Artwork arrives as a group so it scales with its contents, or as a frame when the page cuts something off
+- Stroke ends, corners and dashes, the non-zero fill rule, gradient placement and per-stop opacity (doc v3→v4); SVG export writes all of them, and embeds bitmaps; SVG and PNG exports leave room for strokes
 
 - Path tool niceties + general rotation (see HANDOFF.md): pen anchors snap to the in-progress path's x/y lines with red guides (Ctrl/Cmd bypasses snapping everywhere — pen, anchor drags, moves, resize); vector edit gained a segment-hover highlight with a midpoint insert dot (true de Casteljau split), segment-body drag (moves both endpoints), and a transform box around a multi-anchor selection (corner scales, outer ring rotates; Shift = proportional / 15°); general rotation via a new `rotation` Node field (doc v2→v3) with rotate rings outside every selection's corners and a `∠` panel field — rendering/hit-testing/snapping/bounds/labels/zoom-fit/booleans/SVG all follow the rotated geometry while stored coordinates stay world-true (rotation cascades to children and bakes into path anchors); double-clicking a rect/ellipse converts it to an editable path
 

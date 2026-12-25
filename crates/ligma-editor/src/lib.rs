@@ -19,12 +19,21 @@ use ligma_render::text::*;
 use ligma_render::tree::*;
 
 mod access;
+mod import;
+mod merge;
 mod overlay;
 mod spacing;
+mod sync;
 
-// v3 adds the optional `rotation` field; v2 documents load through the
-// same serde path (the field defaults to 0).
-const DOC_VERSION: u32 = 3;
+pub use import::Imported;
+pub use sync::Update;
+
+// v3 adds `rotation`; v4 adds stroke caps, joins, dashes, fill rules, open
+// inner contours and gradient placement. Older documents load through the
+// same serde path, with defaults that draw them exactly as before. v5 adds
+// `uid`, which `give_uids` fills in for older documents.
+const DOC_VERSION: u32 = 5;
+
 // ----- tools & interaction -----
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -275,14 +284,46 @@ fn parse_deep(json: &str) -> Option<serde_json::Value> {
     Some(value)
 }
 
-/// Reads a document, migrating older formats forward as needed.
+/// Reads a document, migrating older formats forward as needed. Refuses
+/// formats newer than this build, which it would save without the parts it
+/// doesn't know.
 fn read_document(json: &str) -> Option<Document> {
     let value = parse_deep(json)?;
     let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
-    if version >= 2 {
-        serde_json::from_value(value).ok()
+    if version > DOC_VERSION as u64 {
+        return None;
+    }
+    let mut doc = if version >= 2 {
+        serde_json::from_value(value).ok()?
     } else {
-        serde_json::from_value(value).ok().map(migrate_v1)
+        migrate_v1(serde_json::from_value(value).ok()?)
+    };
+    if version < 5 {
+        clear_uids(&mut doc.nodes);
+    }
+    give_uids(&mut doc.nodes, &mut Default::default());
+    Some(doc)
+}
+
+fn clear_uids(nodes: &mut [Node]) {
+    for n in nodes {
+        n.uid = Uid::default();
+        clear_uids(&mut n.children);
+    }
+}
+
+/// Fills in missing layer identities, and replaces repeated ones. The result
+/// depends only on the document, so that everyone who opens the same old
+/// file gives its layers the same identities.
+fn give_uids(nodes: &mut [Node], seen: &mut std::collections::HashSet<Uid>) {
+    for n in nodes {
+        if n.uid.is_missing() {
+            n.uid = Uid(n.id as u64);
+        }
+        while n.uid.is_missing() || !seen.insert(n.uid) {
+            n.uid = Uid((n.uid.0 ^ n.id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1));
+        }
+        give_uids(&mut n.children, seen);
     }
 }
 
@@ -291,41 +332,21 @@ fn migrate_v1(doc: v1::Document) -> Document {
         .nodes
         .into_iter()
         .map(|n| Node {
-            id: n.id,
-            name: n.name,
-            kind: match n.kind.as_str() {
-                "frame" => NodeKind::Frame,
-                "ellipse" => NodeKind::Ellipse,
-                "text" => NodeKind::Text,
-                _ => NodeKind::Rect,
-            },
             x: n.x,
             y: n.y,
             w: n.w,
             h: n.h,
-            rotation: 0.0,
-            visible: true,
-            locked: false,
             fills: vec![Paint::solid(&n.fill, 1.0)],
-            strokes: Vec::new(),
-            stroke_weight: 1.0,
             opacity: n.opacity,
-            blend_mode: default_blend_mode(),
             corner_radius: n.corner_radius,
             text: n.text,
             font_size: n.font_size,
-            font_family: default_font_family(),
-            text_align: default_text_align(),
-            text_valign: default_text_valign(),
-            image: String::new(),
-            points: Vec::new(),
-            closed: false,
-            inner: Vec::new(),
-            spans: Vec::new(),
-            component: 0,
-            bool_op: String::new(),
-            export_presets: Vec::new(),
-            children: Vec::new(),
+            ..Node::new(n.id, n.name, match n.kind.as_str() {
+                "frame" => NodeKind::Frame,
+                "ellipse" => NodeKind::Ellipse,
+                "text" => NodeKind::Text,
+                _ => NodeKind::Rect,
+            })
         })
         .collect();
     Document { version: DOC_VERSION, nodes, next_id: doc.next_id }
@@ -380,6 +401,8 @@ struct Step {
     /// The document to go back to, or `None` if only the selection changed.
     nodes: Option<Vec<Node>>,
     selection: Vec<u32>,
+    /// How many merges the document had been through; see `Engine::merges`.
+    merges: usize,
 }
 
 impl Step {
@@ -403,6 +426,22 @@ fn doc_weight(nodes: &[Node]) -> usize {
                 + doc_weight(&n.children)
         })
         .sum()
+}
+
+/// What a new layer of a kind is called, before its number.
+fn kind_label(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Frame => "Frame",
+        NodeKind::Group => "Group",
+        NodeKind::Rect => "Rectangle",
+        NodeKind::Ellipse => "Ellipse",
+        NodeKind::Text => "Text",
+        NodeKind::Image => "Image",
+        NodeKind::Path => "Path",
+        NodeKind::Component => "Component",
+        NodeKind::Instance => "Instance",
+        NodeKind::Bool => "Boolean",
+    }
 }
 
 pub struct Engine {
@@ -429,6 +468,13 @@ pub struct Engine {
     /// An edit was recorded since; the selection it left belongs to it.
     edited: bool,
     clipboard: Vec<Node>,
+    /// What the last merges could not combine, until someone decides.
+    conflicts: Vec<merge::Conflict>,
+    /// The document before and after each merge that some undo step
+    /// predates. Going back to such a step repeats the merges on it.
+    merges: Vec<sync::MergeRecord>,
+    /// Merges whose record is gone, because no step needs them.
+    forgotten_merges: usize,
     generation: u32,
     doc_generation: u32,
 }
@@ -456,6 +502,9 @@ impl Engine {
             settled: Vec::new(),
             edited: false,
             clipboard: Vec::new(),
+            conflicts: Vec::new(),
+            merges: Vec::new(),
+            forgotten_merges: 0,
             generation: 0,
             doc_generation: 0,
         }
@@ -511,6 +560,9 @@ impl Engine {
         self.redo.clear();
         self.settled.clear();
         self.edited = false;
+        self.conflicts.clear();
+        self.forgotten_merges += self.merges.len();
+        self.merges.clear();
         self.touch();
         true
     }
@@ -1964,6 +2016,7 @@ impl Engine {
                 p.opacity = opacity.clamp(0.0, 1.0);
                 p.kind = default_paint_kind();
                 p.stops.clear();
+                p.transform = None;
             }
         }
         self.touch();
@@ -2027,10 +2080,48 @@ impl Engine {
     ) {
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             if let Some(p) = n.fills.get_mut(index) {
+                // Recoloring keeps an exact placement; re-aiming drops it.
+                if p.kind != kind || p.angle != angle {
+                    p.transform = None;
+                }
                 p.kind = kind.to_string();
                 p.angle = angle;
                 p.color = stops[0].color.clone();
                 p.stops = stops;
+            }
+        }
+        self.touch();
+    }
+
+    /// Sets how a node's stroke is drawn: `cap` ("butt", "round",
+    /// "square"), `join` ("miter", "round", "bevel") or `dashes`, a list
+    /// of lengths like "4 2" that is empty for a solid stroke. Values that
+    /// don't parse are ignored.
+    pub fn set_stroke_style(&mut self, id: u32, field: &str, value: &str) {
+        let quoted = serde_json::Value::from(value);
+        let (cap, join) = (serde_json::from_value(quoted.clone()), serde_json::from_value(quoted));
+        let dashes: Result<Vec<f64>, _> = value
+            .split([' ', ','])
+            .filter(|s| !s.is_empty())
+            .map(str::parse)
+            .collect();
+        let valid = match field {
+            "cap" => cap.is_ok(),
+            "join" => join.is_ok(),
+            "dashes" => dashes.as_ref().is_ok_and(|l| {
+                l.iter().all(|d| d.is_finite() && *d >= 0.0) && (l.is_empty() || l.iter().sum::<f64>() > 0.0)
+            }),
+            _ => false,
+        };
+        if !valid || find_node(&self.nodes, id).is_none() {
+            return;
+        }
+        self.snapshot_now();
+        if let Some(n) = find_node_mut(&mut self.nodes, id) {
+            match field {
+                "cap" => n.stroke_cap = cap.unwrap_or_default(),
+                "join" => n.stroke_join = join.unwrap_or_default(),
+                _ => n.dashes = dashes.unwrap_or_default(),
             }
         }
         self.touch();
@@ -2289,36 +2380,8 @@ impl Engine {
         self.next_id += 1;
         let name = format!("Group {}", count_kind(&self.nodes, NodeKind::Group) + 1);
         let mut group = Node {
-            id,
-            name,
-            kind: NodeKind::Group,
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-            rotation: 0.0,
-            visible: true,
-            locked: false,
-            fills: Vec::new(),
-            strokes: Vec::new(),
-            stroke_weight: 1.0,
-            opacity: 1.0,
-            blend_mode: default_blend_mode(),
-            corner_radius: 0.0,
-            text: String::new(),
-            font_size: 16.0,
-            font_family: default_font_family(),
-            text_align: default_text_align(),
-            text_valign: default_text_valign(),
-            image: String::new(),
-            points: Vec::new(),
-            closed: false,
-            inner: Vec::new(),
-            spans: Vec::new(),
-            component: 0,
-            bool_op: String::new(),
-            export_presets: Vec::new(),
             children,
+            ..Node::new(id, name, NodeKind::Group)
         };
         recompute_group_bounds(std::slice::from_mut(&mut group));
 
@@ -2394,16 +2457,6 @@ impl Engine {
         let id = self.next_id;
         self.next_id += 1;
         let mut node = Node {
-            id,
-            name: format!("Path {}", count_kind(&self.nodes, NodeKind::Path) + 1),
-            kind: NodeKind::Path,
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-            rotation: 0.0,
-            visible: true,
-            locked: false,
             fills: if style.fills.is_empty() && style.kind != NodeKind::Path {
                 vec![Paint::solid("#d4d4d8", 1.0)]
             } else {
@@ -2413,21 +2466,10 @@ impl Engine {
             stroke_weight: style.stroke_weight,
             opacity: style.opacity,
             blend_mode: style.blend_mode.clone(),
-            corner_radius: 0.0,
-            text: String::new(),
-            font_size: 16.0,
-            font_family: default_font_family(),
-            text_align: default_text_align(),
-            text_valign: default_text_valign(),
-            image: String::new(),
             points: contours.remove(0),
             closed: true,
             inner: contours,
-            spans: Vec::new(),
-            component: 0,
-            bool_op: String::new(),
-            export_presets: Vec::new(),
-            children: Vec::new(),
+            ..Node::new(id, format!("Path {}", count_kind(&self.nodes, NodeKind::Path) + 1), NodeKind::Path)
         };
         sync_path_bounds(&mut node);
         let list = list_at(&mut self.nodes, &insert_path);
@@ -2499,16 +2541,6 @@ impl Engine {
             count_kind(&self.nodes, NodeKind::Bool) + 1
         );
         let node = Node {
-            id,
-            name,
-            kind: NodeKind::Bool,
-            x: 0.0,
-            y: 0.0,
-            w: 0.0,
-            h: 0.0,
-            rotation: 0.0,
-            visible: true,
-            locked: false,
             fills: if style.fills.is_empty() {
                 vec![Paint::solid("#d4d4d8", 1.0)]
             } else {
@@ -2518,21 +2550,8 @@ impl Engine {
             stroke_weight: style.stroke_weight,
             opacity: style.opacity,
             blend_mode: style.blend_mode.clone(),
-            corner_radius: 0.0,
-            text: String::new(),
-            font_size: 16.0,
-            font_family: default_font_family(),
-            text_align: default_text_align(),
-            text_valign: default_text_valign(),
-            image: String::new(),
-            points: Vec::new(),
-            closed: false,
-            inner: Vec::new(),
-            spans: Vec::new(),
-            component: 0,
             bool_op: op.to_string(),
-            export_presets: Vec::new(),
-            children: Vec::new(),
+            ..Node::new(id, name, NodeKind::Bool)
         };
         let list = list_at(&mut self.nodes, &insert_path);
         list.insert(insert_at.min(list.len()), node);
@@ -2569,7 +2588,15 @@ impl Engine {
                 continue;
             }
             let rings = if n.kind == NodeKind::Path && !n.closed && n.points.len() >= 2 {
-                stroke_polyline(&flatten_path(&n.points, false), n.stroke_weight / 2.0)
+                // Every open contour counts: an icon is often one path
+                // made of several separate lines.
+                n.contours().filter(|(c, closed)| !closed && c.len() >= 2).fold(
+                    Vec::new(),
+                    |acc, (c, _)| {
+                        let line = stroke_polyline(&flatten_path(c, false), n.stroke_weight / 2.0);
+                        if acc.is_empty() { line } else { region_clip(&acc, &line, 1) }
+                    },
+                )
             } else {
                 let mut contours = Vec::new();
                 collect_contours(n, &mut contours);
@@ -2606,36 +2633,15 @@ impl Engine {
             let nid = self.next_id;
             self.next_id += 1;
             let mut node = Node {
-                id: nid,
-                name: format!("{} (stroke)", style.name),
-                kind: NodeKind::Path,
-                x: 0.0,
-                y: 0.0,
-                w: 0.0,
-                h: 0.0,
-                rotation: 0.0,
                 visible: style.visible,
-                locked: false,
                 fills: vec![paint],
-                strokes: Vec::new(),
                 stroke_weight: 0.0,
                 opacity: style.opacity,
                 blend_mode: style.blend_mode.clone(),
-                corner_radius: 0.0,
-                text: String::new(),
-                font_size: 16.0,
-                font_family: default_font_family(),
-                text_align: default_text_align(),
-                text_valign: default_text_valign(),
-                image: String::new(),
                 points: to_anchors(&outer),
                 closed: true,
                 inner: rings.iter().map(|r| to_anchors(r)).collect(),
-                spans: Vec::new(),
-                component: 0,
-            bool_op: String::new(),
-                export_presets: Vec::new(),
-                children: Vec::new(),
+                ..Node::new(nid, format!("{} (stroke)", style.name), NodeKind::Path)
             };
             sync_path_bounds(&mut node);
             if let Some(p) = path_to(&self.nodes, id) {
@@ -2737,36 +2743,13 @@ impl Engine {
             _ => format!("Frame {}", count_kind(&self.nodes, NodeKind::Frame) + 1),
         };
         let frame = Node {
-            id,
-            name,
-            kind,
             x: bx,
             y: by,
             w: bx2 - bx,
             h: by2 - by,
-            rotation: 0.0,
-            visible: true,
-            locked: false,
             fills: vec![Paint::solid("#ffffff", 1.0)],
-            strokes: Vec::new(),
-            stroke_weight: 1.0,
-            opacity: 1.0,
-            blend_mode: default_blend_mode(),
-            corner_radius: 0.0,
-            text: String::new(),
-            font_size: 16.0,
-            font_family: default_font_family(),
-            text_align: default_text_align(),
-            text_valign: default_text_valign(),
-            image: String::new(),
-            points: Vec::new(),
-            closed: false,
-            inner: Vec::new(),
-            spans: Vec::new(),
-            component: 0,
-            bool_op: String::new(),
-            export_presets: Vec::new(),
             children,
+            ..Node::new(id, name, kind)
         };
         let list = list_at(&mut self.nodes, &full_parent_path);
         list.insert(insert_at.min(list.len()), frame);
@@ -3346,11 +3329,18 @@ impl Engine {
 
     // ----- export rendering -----
 
-    /// Draws one node's subtree at `scale`, with the node's top-left at the
+    /// The size of one node's export at 1×, strokes included.
+    pub fn export_size(&self, id: u32) -> Option<(f64, f64)> {
+        let (x0, y0, x1, y1) = export_box(find_node(&self.nodes, id)?);
+        Some((x1 - x0, y1 - y0))
+    }
+
+    /// Draws one node's subtree at `scale`, with its top-left ink at the
     /// origin. Transparent background; no selection chrome.
     pub fn render_export(&self, p: &mut dyn Painter, id: u32, scale: f64) {
         if let Some(n) = find_node(&self.nodes, id) {
-            p.push_transform(Affine::scale(scale, scale).then_inner(Affine::translate(-n.x, -n.y)));
+            let (x, y, ..) = export_box(n);
+            p.push_transform(Affine::scale(scale, scale).then_inner(Affine::translate(-x, -y)));
             let scene = Scene { root: &self.nodes, zoom: scale, skip_text: None, visible: None };
             draw_node(p, n, 1.0, &scene, 0);
             p.pop();
@@ -3382,6 +3372,7 @@ impl Engine {
 
     /// Goes to a step of the history, and returns the step that leads back.
     fn restore(&mut self, step: Step) -> Step {
+        let step = self.catch_up(step);
         let selection = std::mem::replace(&mut self.selection, step.selection);
         let nodes = step.nodes.map(|nodes| {
             self.touch_doc();
@@ -3392,7 +3383,7 @@ impl Engine {
         self.settled = self.selection.clone();
         self.edited = false;
         self.touch();
-        Step { nodes, selection }
+        Step { nodes, selection, merges: self.merge_count() }
     }
 
     /// Records a changed selection as an undo step of its own, so that undo
@@ -3404,7 +3395,7 @@ impl Engine {
             self.settled = self.selection.clone();
         } else if self.settled != self.selection {
             let selection = std::mem::replace(&mut self.settled, self.selection.clone());
-            self.undo.push(Step { nodes: None, selection });
+            self.undo.push(Step { nodes: None, selection, merges: self.merge_count() });
         }
     }
 
@@ -3715,49 +3706,21 @@ impl Engine {
         let id = self.next_id;
         self.next_id += 1;
         let count = count_kind(&self.nodes, kind) + 1;
-        let (name, fill) = match kind {
-            NodeKind::Frame => (format!("Frame {count}"), "#ffffff"),
-            NodeKind::Group => (format!("Group {count}"), "#ffffff"),
-            NodeKind::Rect => (format!("Rectangle {count}"), "#d4d4d8"),
-            NodeKind::Ellipse => (format!("Ellipse {count}"), "#d4d4d8"),
-            NodeKind::Text => (format!("Text {count}"), "#18181b"),
-            NodeKind::Image => (format!("Image {count}"), "#f4f4f5"),
-            NodeKind::Path => (format!("Path {count}"), "#d4d4d8"),
-            NodeKind::Component => (format!("Component {count}"), "#ffffff"),
-            NodeKind::Instance => (format!("Instance {count}"), "#ffffff"),
-            NodeKind::Bool => (format!("Boolean {count}"), "#d4d4d8"),
+        let name = format!("{} {count}", kind_label(kind));
+        let fill = match kind {
+            NodeKind::Frame | NodeKind::Group | NodeKind::Component | NodeKind::Instance => "#ffffff",
+            NodeKind::Text => "#18181b",
+            NodeKind::Image => "#f4f4f5",
+            _ => "#d4d4d8",
         };
         self.nodes.push(Node {
-            id,
-            name,
-            kind,
             x,
             y,
             w,
             h,
-            rotation: 0.0,
-            visible: true,
-            locked: false,
             fills: vec![Paint::solid(fill, 1.0)],
-            strokes: Vec::new(),
-            stroke_weight: 1.0,
-            opacity: 1.0,
-            blend_mode: default_blend_mode(),
-            corner_radius: 0.0,
             text: if kind == NodeKind::Text { "Text".to_string() } else { String::new() },
-            font_size: 16.0,
-            font_family: default_font_family(),
-            text_align: default_text_align(),
-            text_valign: default_text_valign(),
-            image: String::new(),
-            points: Vec::new(),
-            closed: false,
-            inner: Vec::new(),
-            spans: Vec::new(),
-            component: 0,
-            bool_op: String::new(),
-            export_presets: Vec::new(),
-            children: Vec::new(),
+            ..Node::new(id, name, kind)
         });
         id
     }
@@ -3792,7 +3755,11 @@ impl Engine {
     /// the oldest ones go once the history holds too much; the most recent
     /// steps always stay.
     fn push_undo(&mut self, snap: Vec<Node>) {
-        self.undo.push(Step { nodes: Some(snap), selection: self.settled.clone() });
+        self.undo.push(Step {
+            nodes: Some(snap),
+            selection: self.settled.clone(),
+            merges: self.merge_count(),
+        });
         self.edited = true;
         self.redo.clear();
         let mut weight = 0;
@@ -3808,6 +3775,7 @@ impl Engine {
             })
             .count();
         self.undo.drain(..self.undo.len() - keep);
+        self.forget_merges();
     }
 
     fn touch(&mut self) {

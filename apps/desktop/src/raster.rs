@@ -6,12 +6,13 @@ use std::cell::RefCell;
 use ligma_editor::Engine;
 use ligma_render::typeset::map_el;
 use ligma_render::{
-    Affine, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, TextMeasure, TextRun,
-    gradient_axis,
+    Affine, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, StrokeCap,
+    StrokeJoin, StrokeStyle, TextMeasure, TextRun, gradient_axis,
 };
 use tiny_skia::{
     BlendMode, Color, FillRule as SkRule, FilterQuality, GradientStop, IntSize, LineCap, LineJoin, LinearGradient,
-    Mask, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, RadialGradient, Shader, SpreadMode, Stroke, Transform,
+    Mask, Path, PathBuilder, Pattern, Pixmap, PixmapPaint, RadialGradient, Shader, SpreadMode, Stroke, StrokeDash,
+    Transform,
 };
 
 use crate::painter::{DrawCache, rounded_path};
@@ -22,8 +23,8 @@ const MAX_SIDE: f64 = 16_384.0;
 
 /// Draws one layer and everything in it, encoded as PNG.
 pub fn export_png(engine: &Engine, id: u32, scale: f64, cache: &RefCell<DrawCache>) -> Result<Vec<u8>, String> {
-    let n = engine.node(id).ok_or("This layer no longer exists.")?;
-    let (w, h) = ((n.w * scale).ceil().max(1.0), (n.h * scale).ceil().max(1.0));
+    let (w, h) = engine.export_size(id).ok_or("This layer no longer exists.")?;
+    let (w, h) = ((w * scale).ceil().max(1.0), (h * scale).ceil().max(1.0));
     if w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("{w} × {h} pixels is too large to export. The limit is {MAX_SIDE} on each side."));
     }
@@ -92,7 +93,7 @@ impl RasterPainter<'_> {
         let stops: Vec<GradientStop> = paint
             .stops
             .iter()
-            .map(|s| GradientStop::new(s.position.clamp(0.0, 1.0) as f32, sk_color(&s.color, alpha)))
+            .map(|s| GradientStop::new(s.position.clamp(0.0, 1.0) as f32, sk_color(&s.color, alpha * s.opacity)))
             .collect();
         let at = |x: f64, y: f64| tiny_skia::Point::from_xy(x as f32, y as f32);
         let flat = Shader::SolidColor(sk_color(&paint.color, alpha));
@@ -101,8 +102,9 @@ impl RasterPainter<'_> {
             Some(GradientAxis::Linear { x0, y0, x1, y1 }) => {
                 LinearGradient::new(at(x0, y0), at(x1, y1), stops, SpreadMode::Pad, sk(self.m)).unwrap_or(flat)
             }
-            Some(GradientAxis::Radial { cx, cy, r }) => {
-                RadialGradient::new(at(cx, cy), 0.0, at(cx, cy), r as f32, stops, SpreadMode::Pad, sk(self.m))
+            Some(GradientAxis::Radial(m)) => {
+                let to_page = sk(self.m.then_inner(m));
+                RadialGradient::new(at(0.0, 0.0), 0.0, at(0.0, 0.0), 1.0, stops, SpreadMode::Pad, to_page)
                     .unwrap_or(flat)
             }
         }
@@ -119,22 +121,40 @@ impl RasterPainter<'_> {
         page.fill_path(&path, &paint, rule, Transform::identity(), self.clip.as_ref());
     }
 
-    fn stroke_els(&mut self, els: &[PathEl], css: &str, width: f64, alpha: f64) {
+    fn stroke_els(&mut self, els: &[PathEl], style: &StrokeStyle, shader: Shader) {
         let Some(path) = self.path(els) else { return };
+        let k = self.m.mean_scale();
+        // Dashes come in pairs, so an odd list goes around twice.
+        let rounds = if style.dashes.len() % 2 == 1 { 2 } else { 1 };
+        let dashes: Vec<f32> = style.dashes.repeat(rounds).iter().map(|d| (d * k) as f32).collect();
         let stroke = Stroke {
-            width: (width * self.m.mean_scale()) as f32,
-            miter_limit: 10.0,
-            line_cap: LineCap::Butt,
-            line_join: LineJoin::Miter,
-            dash: None,
+            width: (style.width * k) as f32,
+            miter_limit: style.miter_limit as f32,
+            line_cap: match style.cap {
+                StrokeCap::Butt => LineCap::Butt,
+                StrokeCap::Round => LineCap::Round,
+                StrokeCap::Square => LineCap::Square,
+            },
+            line_join: match style.join {
+                StrokeJoin::Miter => LineJoin::Miter,
+                StrokeJoin::Round => LineJoin::Round,
+                StrokeJoin::Bevel => LineJoin::Bevel,
+            },
+            dash: StrokeDash::new(dashes, (style.dash_offset * k) as f32),
         };
         if stroke.width <= 0.0 {
             return;
         }
-        let shader = Shader::SolidColor(sk_color(css, alpha));
         let paint = tiny_skia::Paint { shader, anti_alias: true, ..Default::default() };
         let page = self.pages.last_mut().expect("the page is never popped");
         page.stroke_path(&path, &paint, &stroke, Transform::identity(), self.clip.as_ref());
+    }
+
+    fn stroke_outline(&mut self, o: Outline, style: &StrokeStyle, shader: Shader) {
+        match o {
+            Outline::Rect(r) => self.stroke_els(&rounded_path(r), style, shader),
+            Outline::Path(path, _) => self.stroke_els(path, style, shader),
+        }
     }
 }
 
@@ -200,10 +220,12 @@ impl Painter for RasterPainter<'_> {
     }
 
     fn stroke(&mut self, o: Outline, css: &str, width: f64, alpha: f64) {
-        match o {
-            Outline::Rect(r) => self.stroke_els(&rounded_path(r), css, width, alpha),
-            Outline::Path(path, _) => self.stroke_els(path, css, width, alpha),
-        }
+        self.stroke_outline(o, &StrokeStyle::plain(width), Shader::SolidColor(sk_color(css, alpha)));
+    }
+
+    fn stroke_styled(&mut self, o: Outline, paint: &Paint, bounds: Bounds, style: &StrokeStyle, alpha: f64) {
+        let shader = self.shader(paint, bounds, alpha);
+        self.stroke_outline(o, style, shader);
     }
 
     /// The shadow lifts frames off the editor's canvas; an export has none.
@@ -218,7 +240,7 @@ impl Painter for RasterPainter<'_> {
 
     fn stroke_text(&mut self, run: &TextRun, css: &str, width: f64, alpha: f64) {
         let path = self.cache.type_.run_path(run);
-        self.stroke_els(&path, css, width, alpha);
+        self.stroke_els(&path, &StrokeStyle::plain(width), Shader::SolidColor(sk_color(css, alpha)));
     }
 
     fn image(&mut self, key: &str, r: RoundedRect, alpha: f64) -> bool {

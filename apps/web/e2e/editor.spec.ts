@@ -2304,6 +2304,137 @@ test("double-click converts a rect to an editable path", async ({ page }) => {
   await expect.poll(async () => (await sceneOf(page)).nodes[0].kind).toBe("rect");
 });
 
+/** Color the canvas shows at a world point. */
+function canvasColor(page: Page, x: number, y: number) {
+  return page.evaluate(
+    ([wx, wy]) => {
+      const s = JSON.parse((window as any).__engine.scene());
+      const canvas = document.querySelector("canvas")!;
+      const dpr = canvas.width / canvas.getBoundingClientRect().width;
+      const px = (wx * s.zoom + s.panX) * dpr;
+      const py = (wy * s.zoom + s.panY) * dpr;
+      return [...canvas.getContext("2d")!.getImageData(px, py, 1, 1).data.slice(0, 3)];
+    },
+    [x, y],
+  );
+}
+
+test("import SVG: editable layers, embedded bitmap, one undo, persists", async ({ page }) => {
+  await openNewDocument(page);
+  const png = await page.evaluate(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 8;
+    const ctx = c.getContext("2d")!;
+    ctx.fillStyle = "#ff0000";
+    ctx.fillRect(0, 0, 8, 8);
+    return c.toDataURL("image/png");
+  });
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+    <defs><linearGradient id="g"><stop stop-color="#00f"/><stop offset="1" stop-color="#0f0"/></linearGradient></defs>
+    <rect id="Sky" width="100" height="100" fill="url(#g)"/>
+    <image x="120" y="20" width="60" height="60" href="${png}"/>
+    <path id="Ring" d="M10 10H60V60H10Z M20 20H50V50H20Z" fill="#fff"/>
+  </svg>`;
+  await page.getByRole("button", { name: "File" }).click();
+  await page.getByRole("button", { name: "Import SVG…" }).click();
+  await page.getByTestId("svg-input").setInputFiles({
+    name: "Poster.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from(svg),
+  });
+  await expect(layers(page).getByText("Poster")).toBeVisible();
+  // Everything came through, so there is nothing to report.
+  await expect(page.getByRole("status")).toHaveCount(0);
+
+  const art = (await sceneOf(page)).nodes[0];
+  expect([art.kind, art.w, art.h]).toEqual(["group", 180, 100]);
+  expect(art.children.map((n: any) => [n.name, n.kind])).toEqual([
+    ["Sky", "rect"],
+    ["Image 1", "image"],
+    ["Ring", "path"],
+  ]);
+  await expect.poll(() => canvasColor(page, art.x + 150, art.y + 50)).toEqual([255, 0, 0]);
+  // Both contours wind the same way, so SVG's default rule leaves no hole.
+  expect(await canvasColor(page, art.x + 35, art.y + 35)).toEqual([255, 255, 255]);
+  const [r, g, b] = await canvasColor(page, art.x + 95, art.y + 90);
+  expect(r === 0 && g > 220 && b < 35, `${r},${g},${b}`).toBe(true);
+
+  await page.keyboard.press("ControlOrMeta+z");
+  expect((await sceneOf(page)).nodes).toHaveLength(0);
+  await page.keyboard.press("ControlOrMeta+Shift+z");
+  expect((await sceneOf(page)).nodes).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved ✓")).toBeVisible();
+  await page.reload();
+  await expect(layers(page).getByText("Poster")).toBeVisible();
+  await expect.poll(() => canvasColor(page, art.x + 150, art.y + 50)).toEqual([255, 0, 0]);
+});
+
+test("dropping an SVG imports it there and says what was left out", async ({ page }) => {
+  await openNewDocument(page);
+  const box = await canvasBox(page);
+  const drop = async (name: string, text: string) => {
+    const dataTransfer = await page.evaluateHandle(
+      ([name, text]) => {
+        const dt = new DataTransfer();
+        dt.items.add(new File([text], name, { type: "image/svg+xml" }));
+        return dt;
+      },
+      [name, text],
+    );
+    await page.dispatchEvent("canvas", "drop", {
+      dataTransfer,
+      clientX: box.x + 400,
+      clientY: box.y + 300,
+    });
+  };
+  await drop(
+    "blurry.svg",
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
+      <rect width="40" height="40" fill="#0ea5e9" filter="url(#f)"/></svg>`,
+  );
+  await expect(page.getByRole("status")).toContainText("Imported blurry.svg. Ligma left out or simplified:");
+  const s = await sceneOf(page);
+  const n = s.nodes[0];
+  expect((n.x + n.w / 2) * s.zoom + s.panX).toBeCloseTo(400, 0);
+  expect((n.y + n.h / 2) * s.zoom + s.panY).toBeCloseTo(300, 0);
+
+  await page.getByTitle("Dismiss").click();
+  await expect(page.getByRole("status")).toHaveCount(0);
+  await drop("broken.svg", "<svg");
+  await expect(page.getByRole("status")).toContainText("broken.svg could not be imported.");
+  expect((await sceneOf(page)).nodes).toHaveLength(1);
+});
+
+test("stroke ends, corners and dashes from the panel reach canvas and SVG", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("p");
+  await clickCanvas(page, 250, 200);
+  await clickCanvas(page, 350, 200);
+  await page.keyboard.press("Enter");
+  await page.getByTitle("Stroke ends").selectOption("round");
+  await page.getByTitle("Stroke corners").selectOption("bevel");
+  const dashes = page.getByTestId("stroke-dashes");
+  await dashes.fill("20 30");
+  await dashes.press("Enter");
+
+  const n = (await sceneOf(page)).nodes[0];
+  expect([n.strokeCap, n.strokeJoin, n.dashes]).toEqual(["round", "bevel", [20, 30]]);
+  const svg = await page.evaluate((id) => (window as any).__engine.export_svg(id) as string, n.id);
+  expect(svg).toContain('stroke-linecap="round"');
+  expect(svg).toContain('stroke-dasharray="20 30"');
+  // An exported picture has room for the whole stroke.
+  expect(
+    await page.evaluate((id) => [...(window as any).__engine.export_size(id)], n.id),
+  ).toEqual([n.w + n.strokeWeight, n.h + n.strokeWeight]);
+  // Inside the first gap, once the selection outline is gone, then
+  // inside the first dash.
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await canvasColor(page, n.x + 35, n.y))[0]).toBeGreaterThan(220);
+  expect((await canvasColor(page, n.x + 10, n.y))[0]).toBeLessThan(200);
+});
+
 test("a single layer aligns to its frame, and undo brings back a lost selection", async ({
   page,
 }) => {

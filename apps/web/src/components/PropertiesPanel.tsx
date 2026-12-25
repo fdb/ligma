@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
-import { findNode, type Paint, type Scene, type SceneNode } from "../types";
+import { findNode, type GradientStop, type Paint, type Scene, type SceneNode } from "../types";
 import { exportNode } from "../lib/exporter";
 import { ensureFont, FONT_FAMILIES } from "../lib/fonts";
 import { ColorPicker } from "./ColorPicker";
@@ -59,7 +59,7 @@ function PaintRow({
   const setGradient = (
     gkind: string,
     angle: number,
-    stops: { position: number; color: string }[],
+    stops: GradientStop[],
   ) => engine.set_paint_gradient(nodeId, index, gkind, angle, JSON.stringify(stops));
 
   return (
@@ -171,7 +171,7 @@ function PaintRow({
         <Icon name="minus" size={12} />
       </button>
     </div>
-    {isGradient && (
+    {isGradient && kind === "fills" && (
       <div className="mb-1.5 flex items-center gap-1.5">
         {paint.stops.slice(0, 2).map((s, si) => (
           <div
@@ -207,7 +207,8 @@ function PaintRow({
             onFocus={(e) => e.currentTarget.select()}
             onBlur={(e) => {
               const v = parseFloat(e.currentTarget.value);
-              if (!Number.isNaN(v)) setGradient(paint.kind, v, paint.stops);
+              // Leaving the field alone keeps the exact, unrounded angle.
+              if (!Number.isNaN(v) && v !== Math.round(paint.angle)) setGradient(paint.kind, v, paint.stops);
             }}
             onKeyDown={(e) => {
               if (e.key === "Enter") e.currentTarget.blur();
@@ -250,6 +251,36 @@ const SelectCaret = () => (
     <Icon name="chevron" size={10} />
   </span>
 );
+
+function StyleSelect({
+  title,
+  value,
+  options,
+  onChange,
+}: {
+  title: string;
+  value: string;
+  options: Record<string, string>;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className="relative">
+      <select
+        title={title}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="h-7 w-full appearance-none rounded-md bg-zinc-100 px-2 text-[11.5px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+      >
+        {Object.entries(options).map(([v, label]) => (
+          <option key={v} value={v}>
+            {label}
+          </option>
+        ))}
+      </select>
+      <SelectCaret />
+    </div>
+  );
+}
 
 function ExportSection({ engine, node }: { engine: Engine; node: SceneNode }) {
   return (
@@ -492,6 +523,41 @@ export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scen
                   field="strokeWeight"
                   {...common}
                 />
+                {n.kind !== "text" && (
+                  <input
+                    key={`${n.id}:${n.dashes.join(" ")}`}
+                    data-testid="stroke-dashes"
+                    title="Dash and gap lengths, such as 4 2"
+                    placeholder="Dashes"
+                    defaultValue={n.dashes.map((d) => +d.toFixed(2)).join(" ")}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onBlur={(e) => {
+                      if (e.currentTarget.value !== e.currentTarget.defaultValue)
+                        engine.set_stroke_style(n.id, "dashes", e.currentTarget.value);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") e.currentTarget.blur();
+                      e.stopPropagation();
+                    }}
+                    className="h-7 w-full min-w-0 rounded-md bg-zinc-100 px-2 font-mono text-[11.5px] text-zinc-800 outline-none placeholder:font-sans placeholder:text-zinc-400 focus:ring-1 focus:ring-sky-400"
+                  />
+                )}
+                {n.kind !== "text" && (
+                  <StyleSelect
+                    title="Stroke ends"
+                    value={n.strokeCap}
+                    options={{ butt: "Flat ends", round: "Round ends", square: "Square ends" }}
+                    onChange={(v) => engine.set_stroke_style(n.id, "cap", v)}
+                  />
+                )}
+                {n.kind !== "text" && (
+                  <StyleSelect
+                    title="Stroke corners"
+                    value={n.strokeJoin}
+                    options={{ miter: "Sharp corners", round: "Round corners", bevel: "Cut corners" }}
+                    onChange={(v) => engine.set_stroke_style(n.id, "join", v)}
+                  />
+                )}
               </div>
             )}
           </Section>

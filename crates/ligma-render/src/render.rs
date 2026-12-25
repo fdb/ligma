@@ -47,7 +47,7 @@ pub fn draw_node(
     if rotated {
         p.push_transform(Affine::rotate_about(n.rotation, cx, cy));
     }
-    let bounds = Bounds { x: n.x, y: n.y, w: n.w, h: n.h };
+    let bounds = Bounds::of(n);
     let rect = RoundedRect::new(n.x, n.y, n.w, n.h, n.corner_radius);
     match n.kind {
         NodeKind::Group => {
@@ -114,7 +114,7 @@ pub fn draw_node(
         }
         NodeKind::Ellipse => {
             let path = contour_path(&ellipse_contour(n.x, n.y, n.w, n.h), true);
-            fill_and_stroke(p, n, alpha, bounds, &path, FillRule::NonZero);
+            fill_and_stroke(p, n, alpha, &path, FillRule::NonZero);
         }
         NodeKind::Text => {
             let lines = layout_text(n, p);
@@ -139,8 +139,7 @@ pub fn draw_node(
         }
         NodeKind::Path => {
             if n.points.len() >= 2 {
-                let path = node_path(n);
-                fill_and_stroke(p, n, alpha, bounds, &path, FillRule::EvenOdd);
+                fill_and_stroke(p, n, alpha, &node_path(n), n.fill_rule);
             }
         }
         NodeKind::Bool => {
@@ -148,7 +147,7 @@ pub fn draw_node(
             // never drawn, only their combined outline.
             let path = rings_path(&bool_rings(n));
             if !path.is_empty() {
-                fill_and_stroke(p, n, alpha, bounds, &path, FillRule::EvenOdd);
+                fill_and_stroke(p, n, alpha, &path, FillRule::EvenOdd);
             }
         }
         NodeKind::Image => {
@@ -173,7 +172,7 @@ fn on_screen(n: &Node, v: Bounds) -> bool {
     if n.kind == NodeKind::Group {
         return true;
     }
-    let mut pad = n.stroke_weight.max(0.0) * 6.0 + 8.0; // miter joins reach past the edge
+    let mut pad = n.stroke_weight.max(0.0) * n.miter_limit.clamp(2.0, 12.0) / 2.0 + 8.0; // miter joins reach past the edge
     if n.kind == NodeKind::Text {
         // Text can overflow its box, at most by all of it on one line or
         // with every character on a line of its own.
@@ -183,9 +182,9 @@ fn on_screen(n: &Node, v: Bounds) -> bool {
     n.intersects(v.x - pad, v.y - pad, v.w + pad * 2.0, v.h + pad * 2.0)
 }
 
-fn fill_and_stroke(p: &mut dyn Painter, n: &Node, alpha: f64, b: Bounds, path: &[PathEl], rule: FillRule) {
+fn fill_and_stroke(p: &mut dyn Painter, n: &Node, alpha: f64, path: &[PathEl], rule: FillRule) {
     for paint in &n.fills {
-        p.fill(Outline::Path(path, rule), paint, b, alpha * paint.opacity);
+        p.fill(Outline::Path(path, rule), paint, Bounds::of(n), alpha * paint.opacity);
     }
     stroke_paints(p, n, alpha, Outline::Path(path, rule));
 }
@@ -195,7 +194,7 @@ fn stroke_paints(p: &mut dyn Painter, n: &Node, alpha: f64, o: Outline) {
         return;
     }
     for paint in &n.strokes {
-        p.stroke(o, &paint.color, n.stroke_weight, alpha * paint.opacity);
+        p.stroke_styled(o, paint, Bounds::of(n), &StrokeStyle::of(n), alpha * paint.opacity);
     }
 }
 
@@ -227,12 +226,12 @@ pub fn contour_path(points: &[Anchor], closed: bool) -> Vec<PathEl> {
     out
 }
 
-/// Every contour of a path node as one path, so an even-odd fill turns
-/// contour overlaps into holes.
+/// Every contour of a path node as one path, so contour overlaps can
+/// become holes.
 pub fn node_path(n: &Node) -> Vec<PathEl> {
-    let mut out = contour_path(&n.points, n.closed);
-    for c in &n.inner {
-        push_contour(&mut out, c, true);
+    let mut out = Vec::new();
+    for (points, closed) in n.contours() {
+        push_contour(&mut out, points, closed);
     }
     out
 }

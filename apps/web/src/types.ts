@@ -23,14 +23,23 @@ export interface PathAnchor {
   hyOut: number;
 }
 
+export interface GradientStop {
+  position: number;
+  color: string;
+  /** Left out when opaque. */
+  opacity?: number;
+}
+
 export interface Paint {
   color: string;
   opacity: number;
-  /** "solid" or "linear". */
+  /** "solid", "linear" or "radial". */
   kind: string;
-  stops: { position: number; color: string }[];
+  stops: GradientStop[];
   /** Gradient direction in degrees; 0 → right, 90 → down. */
   angle: number;
+  /** Exact gradient placement, taking precedence over `angle`. */
+  transform?: number[];
 }
 
 export type ExportFormat = "png" | "svg";
@@ -42,6 +51,8 @@ export interface ExportPreset {
 
 export interface SceneNode {
   id: number;
+  /** Identifies the layer across copies of the file; `id` is only a handle. */
+  uid: string;
   name: string;
   kind: NodeKind;
   x: number;
@@ -55,6 +66,12 @@ export interface SceneNode {
   fills: Paint[];
   strokes: Paint[];
   strokeWeight: number;
+  strokeCap: "butt" | "round" | "square";
+  strokeJoin: "miter" | "round" | "bevel";
+  miterLimit: number;
+  /** Alternating dash and gap lengths; empty = solid. */
+  dashes: number[];
+  dashOffset: number;
   opacity: number;
   blendMode: string;
   cornerRadius: number;
@@ -66,8 +83,11 @@ export interface SceneNode {
   image: string;
   points: PathAnchor[];
   closed: boolean;
-  /** Extra closed contours, filled with `points` under the even-odd rule. */
+  /** Extra contours, filled together with `points` under `fillRule`. */
   inner: PathAnchor[][];
+  /** Indices into `inner` of the contours that aren't closed. */
+  openInner: number[];
+  fillRule: "nonzero" | "evenodd";
   /** Styled runs in `text` (char offsets; text nodes only). */
   spans: {
     start: number;
@@ -100,6 +120,18 @@ export interface Scene {
   pathEdit: number | null;
   generation: number;
   docGeneration: number;
+}
+
+/** Something changed on two sides that couldn't be combined. */
+export interface Conflict {
+  /** The layer, or 0 if it no longer exists. */
+  id: number;
+  name: string;
+  what: string;
+  mine: string;
+  theirs: string;
+  /** Whether the document has our side now, rather than theirs. */
+  keptMine: boolean;
 }
 
 export function findNode(nodes: SceneNode[], id: number): SceneNode | null {
