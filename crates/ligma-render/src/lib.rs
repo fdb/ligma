@@ -3,6 +3,7 @@
 //! import and export. It holds no editing state and calls no platform API; each platform
 //! implements [`Painter`] and the same drawing code runs on all of them.
 
+pub mod artwork;
 pub mod clip;
 pub mod effects;
 pub mod geometry;

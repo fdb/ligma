@@ -547,6 +547,10 @@ dependencies = [
  "imagesize",
  "krilla",
  "ligma-render",
+ "moxcms",
+ "png",
+ "serde_json",
+ "siphasher",
  "tiny-skia",
 ]
 

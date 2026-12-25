@@ -180,7 +180,7 @@ fn a_file_goes_to_the_cloud_and_to_someone_else() {
     let mut png = std::io::Cursor::new(Vec::new());
     image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 0, 0, 255])).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let id = alice.new_file("Poster");
-    alice.s().place_image(png.into_inner(), None).unwrap();
+    alice.s().place_image(png.into_inner(), None, crate::app::PLACED_SIZE).unwrap();
     alice.saved();
     alice.share(&id, "bob@example.com", "edit");
 

@@ -47,8 +47,28 @@ export function ensureFont(family: string) {
   requested.add(family);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@${WEIGHTS}&display=swap`;
+  link.href = stylesheet(family);
   document.head.appendChild(link);
+}
+
+function stylesheet(family: string) {
+  return `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@${WEIGHTS}&display=swap`;
+}
+
+/** Whether text in a family will show in it: the computer has the font, or
+ * Google Fonts does. */
+export async function hasFont(family: string) {
+  const ctx = document.createElement("canvas").getContext("2d");
+  const width = (font: string) => {
+    if (!ctx) return 0;
+    ctx.font = `64px ${font}`;
+    return ctx.measureText("Hamburgefonstiv 0123").width;
+  };
+  // A font that isn't there measures like whatever takes its place.
+  const installed = ["monospace", "serif"].some((other) => width(`${JSON.stringify(family)}, ${other}`) !== width(other));
+  if (installed) return true;
+  const res = await fetch(stylesheet(family)).catch(() => null);
+  return res?.ok ?? false;
 }
 
 /** Kick off loads for every font referenced by the scene. */

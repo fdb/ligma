@@ -439,6 +439,32 @@ fn svg_files_and_markup_become_layers() {
 }
 
 #[test]
+fn pdf_pages_become_frames() {
+    let d = temp("pdf");
+    let mut r = Rig::new();
+    let first = r.s().engine.add_frame("First", 200.0, 100.0, 800.0, 600.0);
+    let second = r.s().engine.add_frame("Second", 100.0, 100.0, 800.0, 600.0);
+    let pdf = r.s().pdf(&[first, second]).unwrap();
+    std::fs::write(d.join("Deck.PDF"), &pdf).unwrap();
+    // Illustrator files are PDFs by another name.
+    std::fs::write(d.join("Deck.ai"), &pdf).unwrap();
+    std::fs::write(d.join("broken.pdf"), &pdf[..40]).unwrap();
+    for (name, frames) in [("Deck.PDF", 4), ("Deck.ai", 6)] {
+        app::place_files(r.s(), &[d.join(name)], Some((300.0, 200.0)));
+        r.settle();
+        assert_eq!(r.s().notice.take(), None);
+        let nodes = r.s().engine.nodes();
+        assert_eq!(nodes.len(), frames);
+        let [.., a, b] = nodes else { panic!() };
+        assert_eq!(((a.w, a.h), (b.w, b.h)), ((200.0, 100.0), (100.0, 100.0)));
+    }
+    app::place_files(r.s(), &[d.join("broken.pdf")], None);
+    assert!(r.s().notice.take().unwrap().contains("“broken” can't be imported"));
+    assert_eq!(r.s().engine.nodes().len(), 6);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn exported_pictures_show_whole_styled_strokes() {
     let mut r = Rig::new();
     let line = r##"<svg viewBox="0 0 60 20"><path d="M10 10H50" stroke="#ff0000" stroke-width="10" stroke-dasharray="10 20" stroke-linecap="CAP"/></svg>"##;
@@ -558,6 +584,71 @@ fn documents_save_and_open_with_their_pictures() {
     assert!(r.s().open(&d.join("bad.ligma")).is_err());
     assert_eq!(r.s().engine.nodes().len(), 1, "a failed open keeps the document");
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn pictures_and_artwork_open_as_new_documents() {
+    let d = temp("artwork");
+    image::RgbImage::from_pixel(900, 300, image::Rgb([0, 0, 255])).save(d.join("sky.JPG")).unwrap();
+    std::fs::write(d.join("Poster.svg"), POSTER).unwrap();
+    std::fs::write(d.join("broken.jpg"), "no").unwrap();
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    r.s().path = Some(d.join("old.ligma"));
+
+    assert!(r.s().open(&d.join("broken.jpg")).unwrap_err().contains("“broken” can't be imported"));
+    assert_eq!((r.s().engine.nodes().len(), r.s().path.is_some()), (1, true), "a failed open keeps the document");
+
+    r.s().open(&d.join("sky.JPG")).unwrap();
+    r.settle();
+    let n = r.s().engine.nodes()[0].clone();
+    assert_eq!((n.w, n.h), (900.0, 300.0), "at its real size");
+    assert!(r.s().cache.borrow().images.bytes(&n.image).is_some());
+    assert!(r.s().path.is_none(), "saving doesn't write over the picture");
+    assert!(!r.s().dirty() && !r.s().engine.can_undo());
+
+    r.s().open(&d.join("Poster.svg")).unwrap();
+    assert_eq!(r.s().engine.nodes()[0].name, "Poster");
+    assert!(r.s().notice.take().unwrap().contains("filters"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn several_files_are_placed_at_once() {
+    let d = temp("several");
+    for name in ["a.jpg", "b.png"] {
+        image::RgbImage::from_pixel(100, 100, image::Rgb([0, 0, 255])).save(d.join(name)).unwrap();
+    }
+    std::fs::write(d.join("bad.png"), "no").unwrap();
+    let mut r = Rig::new();
+    app::place_files(r.s(), &["a.jpg", "bad.png", "b.png"].map(|n| d.join(n)), Some((300.0, 200.0)));
+    let at: Vec<_> = r.s().engine.nodes().iter().map(|n| (n.x, n.y)).collect();
+    assert_eq!(at, [(250.0, 150.0), (298.0, 198.0)]);
+    assert!(r.s().notice.take().unwrap().contains("“bad”"));
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn layers_export_as_jpeg_and_copy_as_png() {
+    let mut r = Rig::new();
+    let dot = r##"<svg viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="#ff0000"/></svg>"##;
+    r.s().import_svg(dot, "Dot", None).unwrap();
+    let id = r.s().engine.selection()[0];
+    let jpg = r.s().exported(id, 2.0, ligma_render::ExportFormat::Jpg).unwrap();
+    assert!(image::guess_format(&jpg).unwrap() == image::ImageFormat::Jpeg);
+    let jpg = image::load_from_memory(&jpg).unwrap().to_rgb8();
+    let near = |x, y, want: [u8; 3]| jpg.get_pixel(x, y).0.iter().zip(want).all(|(a, b)| a.abs_diff(b) < 8);
+    assert_eq!(jpg.dimensions(), (80, 80));
+    assert!(near(40, 40, [255, 0, 0]) && near(1, 1, [255, 255, 255]), "white where nothing is");
+
+    r.settle();
+    r.key(Key::Command('c'), Mods { cmd: true, shift: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
+    r.cmd('v');
+    r.settle();
+    let n = r.s().engine.nodes().last().unwrap().clone();
+    assert!(n.kind == ligma_render::NodeKind::Image, "the clipboard holds a picture");
+    let png = r.s().cache.borrow().images.rgba(&n.image).unwrap();
+    assert_eq!((png.dimensions(), png.get_pixel(0, 0).0[3]), ((80, 80), 0));
 }
 
 #[test]

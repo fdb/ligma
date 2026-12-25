@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { findNode, type FrameSize, type NodeKind, type Scene, type SceneNode } from "../types";
-import { exportNode } from "../lib/exporter";
+import { exportNodes } from "../lib/exporter";
 import { EffectsSection } from "./EffectsSection";
 import { Icon } from "./Icon";
 import { NumberField } from "./NumberField";
@@ -32,24 +32,26 @@ const BLEND_MODES = [
 
 function ExportSection({
   engine,
-  node,
+  nodes,
   onNotice,
 }: {
   engine: Engine;
-  node: SceneNode;
+  nodes: SceneNode[];
   onNotice: (message: string | null) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const run = async () => {
     setBusy(true);
-    const problems = [];
-    for (const p of node.exportPresets) problems.push(await exportNode(engine, node, p));
-    onNotice(problems.filter(Boolean).join(" ") || null);
+    onNotice(await exportNodes(engine, nodes));
     setBusy(false);
   };
+  // The settings of several layers can differ, so they are only used.
+  const node = nodes.length === 1 ? nodes[0] : null;
+  const what = node?.name ?? `${nodes.length} layers`;
+  const add = () => each(engine, nodes.map((n) => n.id), (id) => engine.add_export_preset(id));
   return (
-    <Section title="Export" onAdd={() => engine.add_export_preset(node.id)}>
-      {node.exportPresets.map((p, i) => (
+    <Section title="Export" onAdd={add}>
+      {node?.exportPresets.map((p, i) => (
         <div key={i} className="mb-1.5 flex items-center gap-1.5">
           <div className="relative flex-1">
             <select
@@ -76,6 +78,7 @@ function ExportSection({
               className="h-7 w-full appearance-none rounded-md bg-zinc-100 px-2 text-[11.5px] text-zinc-800 uppercase outline-none focus:ring-1 focus:ring-sky-400"
             >
               <option value="png">PNG</option>
+              <option value="jpg">JPG</option>
               <option value="svg">SVG</option>
               <option value="pdf">PDF</option>
             </select>
@@ -90,14 +93,14 @@ function ExportSection({
           </button>
         </div>
       ))}
-      {node.exportPresets.length > 0 && (
+      {(!node || node.exportPresets.length > 0) && (
         <button
           onClick={run}
           disabled={busy}
           className="mt-1 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 text-[12px] font-medium text-zinc-700 transition-colors hover:border-sky-300 hover:text-sky-700 disabled:opacity-60"
         >
           <Icon name="download" size={12} />
-          {busy ? "Exporting…" : `Export ${node.name}`}
+          {busy ? "Exporting…" : `Export ${what}`}
         </button>
       )}
     </Section>
@@ -377,7 +380,7 @@ function Properties({
       )}
       {all("text") && <TextSection engine={engine} nodes={nodes} />}
       <EffectsSection engine={engine} nodes={nodes} />
-      {nodes.length === 1 && <ExportSection engine={engine} node={nodes[0]} onNotice={onNotice} />}
+      <ExportSection engine={engine} nodes={nodes} onNotice={onNotice} />
     </>
   );
 }
