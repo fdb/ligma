@@ -4,7 +4,7 @@
 
 - SVG import, what is still reported as left out: clips that aren't a rectangle or circle, masks, filters, patterns, arrowheads (markers), text on a path
 - Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app does this
-- Desktop: a file that another app changes, moves or renames while it is open isn't noticed yet; local files aren't saved by themselves and have no version history; no dark mode
+- Desktop: local files aren't saved by themselves and have no version history; no dark mode
 - Desktop cloud files: others' changes arrive within 10 seconds, not instantly (the web uses a WebSocket); version history and sharing open in the browser
 - PDF import, what is still approximated: clips that aren't a rectangle or circle (need masks), knockout groups, tiling patterns, mesh gradients on shapes other than boxes, and the weight of fonts embedded from a variable font, which PDFs don't record
 - Paste from the web app's Edit menu only knows copied layers; ⌘V also takes pictures, SVG and text from other apps

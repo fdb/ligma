@@ -108,6 +108,23 @@ until_true "which closes" windows 0
 open -a "$app" Second.ligma
 until_true "a file opens without a window" titled Second
 
+echo "--- the file on disk"
+mkdir -p Folder
+mv Second.ligma Folder/Moved.ligma
+until_true "a file that moves is followed" titled Moved
+sed -i '' 's/Card screen/Elsewhere/' Folder/Moved.ligma
+sleep 5
+ui 'keystroke "a" using command down'
+ui 'keystroke "d" using command down'
+sleep 1
+ui 'keystroke "s" using command down'
+both() { grep -q '"preview"' Folder/Moved.ligma && grep -q Elsewhere Folder/Moved.ligma; }
+until_true "a change made on disk survives saving" both
+[ ! -e Second.ligma ] || fail "saving made a second file"
+mv Folder/Moved.ligma Again.ligma
+until_true "it is followed after saving too" titled Again
+screencapture -x followed.png
+
 echo "--- quitting"
 ui 'keystroke "a" using command down'
 ui 'keystroke "d" using command down'

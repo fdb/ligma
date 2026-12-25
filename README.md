@@ -85,6 +85,10 @@ Unsaved work is copied to a backup every few seconds and comes back after a
 crash. A saved file ends with a picture of the drawing, which Finder shows as
 its icon and in Quick Look.
 
+A document follows its file when that is moved or renamed. When something else
+changes the file, the change is merged into the open document. Saving never
+replaces a version you haven't seen: one that can't be merged is kept as a copy.
+
 Every document has its own window. On a Mac the app keeps running without one,
 and `mac/check-native.sh` tries the menus, the windows and Finder's pictures on
 a real one.

@@ -6,6 +6,7 @@
 mod app;
 mod clipboard;
 mod cloud;
+mod disk;
 mod file;
 mod fonts;
 mod icons;
@@ -440,6 +441,7 @@ fn on_key_up(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 fn on_focus(s: &mut State, focused: bool, _: &mut Tx) {
     if focused {
         cloud::focused(s);
+        disk::check(s);
     } else if let Some(tool) = s.space.take() {
         s.engine.set_tool(tool);
     }

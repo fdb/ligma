@@ -1,6 +1,8 @@
 //! Drives the whole app without a window: real pointer and key events go in,
 //! and the document is what gets checked.
 
+use std::path::Path;
+
 use rune::{CloseResponse, Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime, WheelEvent};
 
 use crate::app::{State, Zone};
@@ -1100,4 +1102,119 @@ fn signing_in_starts_from_the_keyboard() {
     r.key(Key::Escape, Mods::NONE);
     r.settle();
     assert!(!r.s().modal(), "Escape gives up, then closes");
+}
+
+/// The names of the layers in a file.
+fn layers_in(path: &Path) -> Vec<String> {
+    let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    doc["nodes"].as_array().unwrap().iter().map(|n| n["name"].as_str().unwrap().to_string()).collect()
+}
+
+/// A saved document with one layer, "Mine", and the same file in another app.
+fn shared(d: &Path) -> (Rig, Rig, PathBuf) {
+    let file = d.join("Poster.ligma");
+    let mut here = Rig::new();
+    here.rect((100.0, 100.0), (200.0, 200.0));
+    let id = here.only().id;
+    here.s().engine.set_name(id, "Mine");
+    here.s().save_to(file.clone()).unwrap();
+    let mut there = Rig::new();
+    there.s().open(&file).unwrap();
+    (here, there, file)
+}
+
+#[test]
+fn a_file_that_moves_is_followed() {
+    let d = temp("moves");
+    let (mut r, _, file) = shared(&d);
+    let to = d.join("Flyer.ligma");
+    std::fs::rename(&file, &to).unwrap();
+    disk::check_now(r.s());
+    assert_eq!(r.s().title(), "Flyer");
+    assert!(!r.s().dirty());
+    // Also when there was no time to notice.
+    std::fs::rename(&to, d.join("Card.ligma")).unwrap();
+    r.rect((300.0, 100.0), (400.0, 200.0));
+    r.s().save_to(to.clone()).unwrap();
+    assert_eq!(layers_in(&d.join("Card.ligma")).len(), 2);
+    assert!(!to.exists() && !file.exists(), "saving made no second file");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_change_on_disk_comes_in() {
+    let d = temp("changes");
+    let (mut here, mut there, file) = shared(&d);
+    there.rect((300.0, 100.0), (400.0, 200.0));
+    there.s().save_to(file.clone()).unwrap();
+    disk::check_now(here.s());
+    assert_eq!(here.s().engine.nodes().len(), 2);
+    assert!(!here.s().dirty() && here.s().notice.is_some());
+
+    // With changes on both sides, saving right away keeps both.
+    let (a, b) = (here.s().engine.nodes()[0].id, there.s().engine.nodes()[1].id);
+    there.s().engine.set_name(b, "Theirs");
+    there.s().save_to(file.clone()).unwrap();
+    here.s().engine.set_name(a, "Mine too");
+    here.s().save_to(file.clone()).unwrap();
+    assert_eq!(layers_in(&file), ["Mine too", "Theirs"]);
+    assert!(!here.s().dirty());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_clash_on_disk_is_shown_before_the_window_closes() {
+    let d = temp("clash");
+    let (mut here, mut there, file) = shared(&d);
+    for (r, name) in [(&mut there, "Theirs"), (&mut here, "Ours")] {
+        let id = r.s().engine.nodes()[0].id;
+        r.s().engine.set_name(id, name);
+    }
+    there.s().save_to(file.clone()).unwrap();
+    here.0.request_close();
+    here.settle();
+    here.key(Key::Enter, Mods::NONE); // Save
+    here.settle();
+    assert_eq!(here.s().engine.conflict_count(), 1);
+    assert!(here.0.take_shell_request().is_none(), "there is something to choose first");
+    assert_eq!(layers_in(&file), ["Theirs"]);
+    here.s().engine.settle_conflict(0, true);
+    here.s().save_to(file.clone()).unwrap();
+    assert_eq!(layers_in(&file), ["Ours"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_deleted_file_is_not_the_end_of_the_document() {
+    let d = temp("deleted");
+    let (mut r, _, file) = shared(&d);
+    let kept = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    disk::check_now(r.s());
+    assert!(!r.s().dirty(), "it may be back in a moment");
+    disk::check_now(r.s());
+    assert!(r.s().dirty() && r.s().notice.is_some());
+    std::fs::write(&file, &kept).unwrap();
+    disk::check_now(r.s());
+    assert!(!r.s().dirty() && r.s().notice.is_none(), "it is back");
+    std::fs::remove_file(&file).unwrap();
+    r.s().save_to(file.clone()).unwrap();
+    assert_eq!(layers_in(&file), ["Mine"]);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn saving_keeps_a_version_that_cannot_be_read() {
+    let d = temp("foreign");
+    let (mut r, _, file) = shared(&d);
+    std::fs::write(&file, r#"{"version":999,"nodes":[]}"#).unwrap();
+    disk::check_now(r.s());
+    assert_eq!(r.only().name, "Mine");
+    assert!(r.s().notice.take().is_some());
+    disk::check_now(r.s());
+    assert!(r.s().notice.is_none(), "said once");
+    r.s().save_to(file.clone()).unwrap();
+    assert_eq!(layers_in(&file), ["Mine"]);
+    assert!(std::fs::read_to_string(d.join("Poster (other version).ligma")).unwrap().contains("999"));
+    std::fs::remove_dir_all(&d).unwrap();
 }

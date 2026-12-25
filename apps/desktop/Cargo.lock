@@ -801,6 +801,7 @@ dependencies = [
  "getrandom 0.2.17",
  "image",
  "kurbo",
+ "libc",
  "ligma-editor",
  "ligma-formats",
  "ligma-render",

@@ -36,8 +36,10 @@ sha2 = "0.10"
 ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
 getrandom = "0.2"
 
-# The system's list of recent documents, which Rune doesn't know.
 [target.'cfg(target_os = "macos")'.dependencies]
+# Asks where a file went that isn't at its path anymore.
+libc = "0.2"
+# The system's list of recent documents, which Rune doesn't know.
 rune-objc = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["foundation"] }
 
 # Dependencies run at full speed even in debug builds: an unoptimized
