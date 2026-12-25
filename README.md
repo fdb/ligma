@@ -107,6 +107,10 @@ Apple silicon and Intel Macs, macOS 13 and later.
 - Running the workflow by hand on any other branch makes a signed test build. It
   stays with the run and is not released.
 
+The window of the disk image is drawn in `apps/desktop/mac/dmg/background.svg`.
+To look at it, run `apps/desktop/mac/dmg/build.sh apps/desktop/target/Ligma.app
+Ligma.dmg` on a Mac.
+
 The certificate and the App Store Connect key are secrets of the `release`
 environment, and only the signing job can read them. If that environment limits
 branches and tags, it has to allow `main` and `v*`.
