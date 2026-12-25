@@ -1527,7 +1527,8 @@ test("rich text: ⌘B styles the selection; panel buttons style all", async ({ p
         .getContext("2d")!
         .getImageData(0, 0, canvas.width, canvas.height).data;
       let n = 0;
-      for (let i = 0; i < d.length; i += 4) if (d[i] < 100) n++;
+      // Dark in blue too: the size under the selection is on a blue ground.
+      for (let i = 0; i < d.length; i += 4) if (d[i] < 100 && d[i + 2] < 100) n++;
       return n;
     });
   await expect.poll(darkPixels).toBeGreaterThan(0);
@@ -2214,7 +2215,8 @@ test("text toolbar sets per-span font size and family", async ({ page }) => {
         .getImageData(rr.x * dpr, rr.y * dpr, rr.w * dpr, rr.h * dpr).data;
       let dark = 0;
       for (let i = 0; i < d.length; i += 4) {
-        if (0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2] < 100) dark++;
+        // Every channel, so the blue size label doesn't count as ink.
+        if (Math.max(d[i], d[i + 1], d[i + 2]) < 100) dark++;
       }
       return dark;
     }, r);
