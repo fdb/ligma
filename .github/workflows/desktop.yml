@@ -27,6 +27,8 @@ jobs:
             ~/.cargo/git
             apps/desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
+          # A new dependency doesn't have to mean building all of them again.
+          restore-keys: desktop-${{ runner.os }}-
       - name: Check the Finder extensions
         working-directory: apps/desktop/mac/quicklook
         run: for kind in Thumbnail Preview; do xcrun swiftc -typecheck -swift-version 5 -parse-as-library Drawing.swift $kind.swift; done

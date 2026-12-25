@@ -17,6 +17,9 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
 - In the desktop app every document window has its own `State`; `windows.rs`
   knows them all, opens and closes them, and moves something from one to the
   others. `menus.rs` tells the system about a window: menus, title bar, dialogs.
+- `disk.rs` keeps an open local file in step with the disk: it follows a move,
+  merges a change through `Engine::update`, and `save_to` never replaces a
+  version nobody saw. Set `State.path` through `disk::settle_on`.
 - The Quick Look extensions in `apps/desktop/mac/quicklook` read the picture at
   the end of a `.ligma` file, so `preview` has to stay the last key.
 - `apps/desktop/src/cloud` syncs cloud files. The disk comes first, the server

@@ -12,7 +12,7 @@ use rune::{App, AppHandle, CloseResponse, QuitResponse, Tx, WindowPlacement, Win
 use serde::{Deserialize, Serialize};
 
 use crate::app::{self, Next, State, report};
-use crate::{cloud, file, fonts, menus};
+use crate::{cloud, disk, file, fonts, menus};
 
 /// How far a new window is from the one it was opened from.
 const STEP: f64 = 22.0;
@@ -327,6 +327,9 @@ fn in_background(handle: AppHandle<State>, alive: Weak<()>) {
                 return;
             }
             handle.update_if(move |s: &mut State, tx| {
+                if turn.is_multiple_of(5) {
+                    disk::check(s);
+                }
                 if turn.is_multiple_of(10)
                     && let Some(job) = s.backup_due()
                 {

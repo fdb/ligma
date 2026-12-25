@@ -22,6 +22,7 @@ use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx}
 
 use crate::clipboard;
 use crate::cloud::{self, Cloud};
+use crate::disk::{self, OnDisk};
 use crate::file::{self, Backup};
 use crate::painter::{DrawCache, EngineMeasure, Measure};
 use crate::typing::Typing;
@@ -34,6 +35,8 @@ pub struct State {
     pub families: Vec<String>,
 
     pub path: Option<PathBuf>,
+    /// What is known about that file.
+    pub disk: Option<OnDisk>,
     /// The document generation on disk; anything newer is unsaved.
     pub saved: u32,
     pub backup: Option<Backup>,
@@ -176,6 +179,7 @@ impl State {
             cache,
             families: vec![DEFAULT_FAMILY.to_string()],
             path: None,
+            disk: None,
             saved,
             backup: None,
             backed_up: saved,
@@ -255,6 +259,7 @@ impl State {
     }
 
     fn reset(&mut self) {
+        self.disk = None;
         self.typing = None;
         self.field = None;
         self.picker = None;
@@ -301,8 +306,10 @@ impl State {
         if !is_document(path) {
             return self.start_with(|s| s.import_file(path, None, f64::INFINITY));
         }
+        let seen = disk::stamp(path);
         self.load(file::read(path)?)?;
-        self.path = Some(path.to_path_buf());
+        let base = self.engine.to_json();
+        disk::settle_on(self, path.to_path_buf(), seen, base);
         self.remember();
         self.forget_backups();
         Ok(())
@@ -356,7 +363,14 @@ impl State {
         let doc = file::read(&backup)?;
         let original = doc.original.clone();
         self.load(doc)?;
-        self.path = original;
+        self.path.clone_from(&original);
+        if let Some(path) = original {
+            // The changes here are told apart from what is in the file now.
+            let seen = disk::stamp(&path);
+            if let Ok(saved) = file::read(&path) {
+                disk::settle_on(self, path, seen, saved.json);
+            }
+        }
         self.recovered = Some(backup);
         self.saved = self.saved.wrapping_sub(1);
         self.backed_up = self.saved;
@@ -365,9 +379,9 @@ impl State {
     }
 
     /// The document as a file, with the pictures it uses.
-    pub fn encoded(&self) -> String {
+    fn encoded(&self, doc: &str) -> String {
         let assets = self.cache.borrow().images.used(&self.engine.image_keys());
-        file::encode(&self.engine.to_json(), &assets, None)
+        file::encode(doc, &assets, None)
     }
 
     /// A picture of the document for the Finder. A file without one is fine,
@@ -382,7 +396,9 @@ impl State {
 
     pub fn save_to(&mut self, path: PathBuf) -> Result<(), String> {
         self.settle();
-        let mut file = self.encoded();
+        let path = disk::before_saving(self, path)?;
+        let doc = self.engine.to_json();
+        let mut file = self.encoded(&doc);
         if let Some(picture) = self.preview() {
             file = file::with_preview(file, &picture);
         }
@@ -393,14 +409,15 @@ impl State {
             self.notice = Some(format!("A copy is saved as “{}”.", file::name(&path)));
             return Ok(());
         }
-        self.path = Some(path);
+        let seen = disk::stamp(&path);
+        disk::settle_on(self, path, seen, doc);
         self.saved = self.engine.doc_generation();
         self.remember();
         self.forget_backups();
         Ok(())
     }
 
-    fn remember(&self) {
+    pub fn remember(&self) {
         if let (Some(dir), Some(path)) = (&self.data, &self.path) {
             file::remember(dir, path);
             menus::recent_changed(Some(path));
@@ -946,11 +963,16 @@ pub fn save(s: &mut State, next: Option<Next>, tx: &mut Tx) {
     }
     match s.path.clone() {
         Some(path) => {
+            let conflicts = s.engine.conflict_count();
             let saved = s.save_to(path);
-            if report(s, saved).is_some() {
-                if let Some(next) = next {
-                    go(s, next, tx);
-                }
+            if report(s, saved).is_none() {
+                return;
+            }
+            if s.engine.conflict_count() > conflicts {
+                // The file changed on disk, and there is something to choose.
+                windows::stay(s);
+            } else if let Some(next) = next {
+                go(s, next, tx);
             }
         }
         None => save_as(s, next, tx),
