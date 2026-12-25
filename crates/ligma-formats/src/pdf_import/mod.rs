@@ -13,6 +13,8 @@ mod text;
 
 use std::collections::BTreeSet;
 
+use hayro::vello_cpu::color::palette::css::WHITE;
+use hayro::{render, PixmapSettings, RenderCache, RenderSettings};
 use hayro_interpret::font::{Glyph, GlyphRun, PositionedGlyph};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
 use hayro_interpret::hayro_syntax::object::dict::keys::{ACTUAL_TEXT, NAME, OC};
@@ -36,8 +38,8 @@ use paint::{affine, blend_mode, hex, repaint, Fade, Gradient};
 use pictures::{Pictures, Pixels};
 use text::{Cluster, Line};
 
-/// Pages beyond this are left out: a design file, not a book.
-const MAX_PAGES: usize = 50;
+/// How many pages stand side by side, before the next ones go below.
+const PAGES_ACROSS: usize = 10;
 /// Layers in one import, after which the rest is left out.
 const MAX_NODES: usize = 100_000;
 /// The space between pages on the canvas.
@@ -46,7 +48,7 @@ const PAGE_GAP: f64 = 80.0;
 const MAX_CUT: usize = 250_000;
 
 pub struct PdfImport {
-    /// A frame for each page, side by side from the origin. Every id is 0,
+    /// A frame for each page, in rows from the origin. Every id is 0,
     /// and unnamed layers have an empty name.
     pub pages: Vec<Node>,
     /// Bitmaps the pages use, to store under their hash.
@@ -62,9 +64,64 @@ pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.get(..1024).unwrap_or(bytes).windows(5).any(|w| w == b"%PDF-")
 }
 
-/// Reads a PDF or an Illustrator file. `families` are the fonts the app has.
-/// Fails with a message for the user when there is nothing to import.
+/// Reads a whole PDF or Illustrator file. `families` are the fonts the app
+/// has. Fails with a message for the user when there is nothing to import.
 pub fn import_pdf(bytes: Vec<u8>, families: &[String]) -> Result<PdfImport, String> {
+    let file = PdfFile::open(bytes)?;
+    let pages: Vec<usize> = (0..file.sizes().len()).collect();
+    file.import(&pages, families)
+}
+
+/// A PDF or Illustrator file to choose pages from.
+pub struct PdfFile {
+    pdf: Pdf,
+}
+
+/// A small picture of a page, as red, green, blue and alpha bytes.
+pub struct Thumbnail {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl PdfFile {
+    /// Fails with a message for the user when it isn't a file with pages.
+    pub fn open(bytes: Vec<u8>) -> Result<PdfFile, String> {
+        let pdf = read(bytes)?;
+        if pdf.pages().is_empty() {
+            return Err("This PDF has no pages.".to_string());
+        }
+        Ok(PdfFile { pdf })
+    }
+
+    /// The width and height of every page.
+    pub fn sizes(&self) -> Vec<(f32, f32)> {
+        self.pdf.pages().iter().map(|p| p.render_dimensions()).collect()
+    }
+
+    /// Draws a page, counted from 0, as the file means it to look, to fit in a
+    /// square of `side` pixels.
+    pub fn thumbnail(&self, page: usize, side: u16) -> Option<Thumbnail> {
+        let page = self.pdf.pages().get(page)?;
+        let (w, h) = page.render_dimensions();
+        let k = f32::from(side) / w.max(h).max(1.0);
+        // Even a very narrow page is a pixel wide.
+        let fit = |size: f32| (size * k).max(1.0) / size.max(1e-3);
+        let fit = PixmapSettings { x_scale: fit(w), y_scale: fit(h), bg_color: WHITE };
+        let cache = RenderCache::new();
+        let map = render(page, &cache, &InterpreterSettings::default(), &RenderSettings::default(), &fit);
+        let (width, height) = (u32::from(map.width()), u32::from(map.height()));
+        // On white, nothing is see-through.
+        Some(Thumbnail { width, height, rgba: map.data_as_u8_slice().to_vec() })
+    }
+
+    /// Turns pages, counted from 0, into layers.
+    pub fn import(&self, chosen: &[usize], families: &[String]) -> Result<PdfImport, String> {
+        import(&self.pdf, chosen, families)
+    }
+}
+
+fn read(bytes: Vec<u8>) -> Result<Pdf, String> {
     if !is_pdf(&bytes) {
         return Err(if bytes.starts_with(b"%!PS") {
             "It's a PostScript file. Save it as PDF first.".to_string()
@@ -72,12 +129,15 @@ pub fn import_pdf(bytes: Vec<u8>, families: &[String]) -> Result<PdfImport, Stri
             "This file isn't a PDF.".to_string()
         });
     }
-    let pdf = Pdf::new(bytes).map_err(|e| match e {
+    Pdf::new(bytes).map_err(|e| match e {
         LoadPdfError::Decryption(_) => "It's protected with a password.".to_string(),
         LoadPdfError::Invalid => "This PDF is damaged.".to_string(),
-    })?;
+    })
+}
+
+fn import(pdf: &Pdf, chosen: &[usize], families: &[String]) -> Result<PdfImport, String> {
     let mut importer = Importer {
-        fonts: Fonts::new(&pdf, families),
+        fonts: Fonts::new(pdf, families),
         pictures: Pictures::default(),
         skipped: Vec::new(),
         missing: BTreeSet::new(),
@@ -88,21 +148,22 @@ pub fn import_pdf(bytes: Vec<u8>, families: &[String]) -> Result<PdfImport, Stri
         marks: Vec::new(),
     };
     let mut pages = Vec::new();
-    let mut x = 0.0;
-    let count = pdf.pages().len();
-    for (i, page) in pdf.pages().iter().enumerate() {
-        if i >= MAX_PAGES {
-            for _ in i..count {
-                importer.skip("pages after the first 50");
-            }
-            break;
-        }
+    let (mut x, mut y, mut row) = (0.0, 0.0, 0.0f64);
+    for _ in MAX_PAGES..chosen.len() {
+        importer.skip("pages after the first 200");
+    }
+    let chosen = chosen.iter().take(MAX_PAGES).filter_map(|&i| Some((i, pdf.pages().get(i)?)));
+    for (i, page) in chosen {
         let mut frame = importer.page(page);
-        if count > 1 {
+        if pdf.pages().len() > 1 {
             frame.name = format!("Page {}", i + 1);
         }
-        ligma_render::tree::shift_subtree(&mut frame, x, 0.0);
+        if !pages.is_empty() && pages.len() % PAGES_ACROSS == 0 {
+            (x, y, row) = (0.0, y + row + PAGE_GAP, 0.0);
+        }
+        ligma_render::tree::shift_subtree(&mut frame, x, y);
         x += frame.w + PAGE_GAP;
+        row = row.max(frame.h);
         pages.push(frame);
     }
     if let [page] = pages.as_slice() {
@@ -113,7 +174,7 @@ pub fn import_pdf(bytes: Vec<u8>, families: &[String]) -> Result<PdfImport, Stri
         }
     }
     if pages.is_empty() {
-        return Err("This PDF has no pages.".to_string());
+        return Err("It doesn't have these pages.".to_string());
     }
     Ok(PdfImport {
         pages,

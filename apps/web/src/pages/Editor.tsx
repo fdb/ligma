@@ -4,6 +4,7 @@ import { CanvasView } from "../components/CanvasView";
 import { ChatPanel } from "../components/ChatPanel";
 import { ConflictList } from "../components/ConflictList";
 import { HistoryDialog } from "../components/HistoryDialog";
+import { PagesDialog } from "../components/PagesDialog";
 import { LayersPanel } from "../components/LayersPanel";
 import { PropertiesPanel } from "../components/PropertiesPanel";
 import { ShareDialog } from "../components/ShareDialog";
@@ -11,6 +12,8 @@ import { SignInButton } from "../components/AccountMenu";
 import { TopBar } from "../components/TopBar";
 import { useEngine } from "../engine/useEngine";
 import type { DocMeta } from "../lib/documents";
+import { middleOf } from "../lib/import";
+import { takeOpening } from "../lib/opening";
 import { forgetFile, rememberFile } from "../lib/recents";
 import { loadSession, useSession } from "../lib/session";
 import { useComments } from "../lib/useComments";
@@ -190,6 +193,15 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
   } = useSync(engine, docId, loaded, readOnly, sessionId, scene?.docGeneration, setNotice);
   onRemoteVersion.current = refresh;
 
+  // A document made from a file starts with what is in it.
+  const shown = engine !== null && scene !== null;
+  useEffect(() => {
+    if (!shown) return;
+    const wrap = canvasWrapRef.current!;
+    const view = { w: wrap.clientWidth, h: wrap.clientHeight };
+    void takeOpening(docId)?.(engine, middleOf(engine, view)).then(setNotice);
+  }, [shown, engine, docId]);
+
   if (failed) {
     return (
       <Message>
@@ -268,6 +280,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
       )}
       {!readOnly && <ConflictList engine={engine} scene={scene} />}
       <ChatPanel chat={chat} onSend={sendChat} />
+      <PagesDialog />
       {sharing && <ShareDialog doc={{ ...doc, name: docName }} onClose={closeSharing} />}
       {history && (
         <HistoryDialog docId={docId} engine={engine} onSave={onSave} onClose={closeHistory} />

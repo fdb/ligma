@@ -1,16 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import init, { Engine } from "./pkg/ligma_core";
+import { Engine } from "./pkg/ligma_core";
 import { fetchContent, type Saved } from "../lib/content";
 import { ensureSceneFonts } from "../lib/fonts";
 import { ensureSceneImages } from "../lib/images";
 import type { Scene } from "../types";
 import { readScene } from "./mirror";
-
-// init() must run exactly once per page: wasm-bindgen's loader has no
-// in-flight guard, so two concurrent calls (e.g. StrictMode's double
-// effect) instantiate two WASM instances and the second silently
-// rebinds the module's memory — corrupting every live Engine pointer.
-let wasmReady: Promise<unknown> | undefined;
+import { engineReady } from "./ready";
 
 /**
  * Boots the WASM engine, loads the document, and keeps a React snapshot of
@@ -36,7 +31,7 @@ export function useEngine(docId: string) {
     generation.current = -1;
     latest.current = null;
     (async () => {
-      await (wasmReady ??= init());
+      await engineReady();
       const e = new Engine();
       let saved: Saved;
       try {

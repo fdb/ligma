@@ -1,8 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AccountMenu } from "../components/AccountMenu";
 import { Icon } from "../components/Icon";
+import { PagesDialog } from "../components/PagesDialog";
 import { createDocument, listDocuments, timeLeft, type DocMeta } from "../lib/documents";
+import { IMPORTABLE } from "../lib/import";
+import { openAsDocument } from "../lib/opening";
 import { loadSession, useSession } from "../lib/session";
 
 function timeAgo(sqlDate: string): string {
@@ -57,8 +60,42 @@ export function Home() {
     }
   };
 
+  const picker = useRef<HTMLInputElement>(null);
+  const [opening, setOpening] = useState(false);
+  const open = async (file: File | undefined) => {
+    if (!file || opening) return;
+    setError("");
+    setOpening(true);
+    try {
+      const docId = await openAsDocument(file);
+      if (docId) navigate({ to: "/d/$docId", params: { docId } });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+    setOpening(false);
+  };
+
   return (
-    <div className="min-h-full bg-zinc-50 font-sans text-[13px] text-zinc-800">
+    <div
+      className="min-h-full bg-zinc-50 font-sans text-[13px] text-zinc-800"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        void open(e.dataTransfer.files[0]);
+      }}
+    >
+      <PagesDialog />
+      <input
+        ref={picker}
+        type="file"
+        accept={`${IMPORTABLE},image/*`}
+        className="hidden"
+        data-testid="open-input"
+        onChange={(e) => {
+          void open(e.currentTarget.files?.[0]);
+          e.currentTarget.value = "";
+        }}
+      />
       <div className="mx-auto max-w-2xl px-6 py-16">
         <header className="mb-12 flex items-center gap-3">
           <div className="flex size-9 items-center justify-center rounded-lg bg-sky-500 text-white shadow-sm">
@@ -85,7 +122,7 @@ export function Home() {
         <button
           onClick={create}
           disabled={creating}
-          className="mb-12 flex w-full items-center gap-4 rounded-xl border border-zinc-200 bg-white p-5 text-left shadow-sm transition-all hover:border-sky-300 hover:shadow disabled:opacity-60"
+          className="mb-3 flex w-full items-center gap-4 rounded-xl border border-zinc-200 bg-white p-5 text-left shadow-sm transition-all hover:border-sky-300 hover:shadow disabled:opacity-60"
         >
           <span className="flex size-10 items-center justify-center rounded-lg bg-sky-50 text-sky-500">
             <Icon name="plus" />
@@ -98,6 +135,24 @@ export function Home() {
               {session?.user
                 ? "Start from a blank canvas. Private until you share it."
                 : "Start from a blank canvas. No account needed."}
+            </span>
+          </span>
+        </button>
+
+        <button
+          onClick={() => picker.current?.click()}
+          disabled={opening}
+          className="mb-12 flex w-full items-center gap-4 rounded-xl border border-zinc-200 bg-white p-5 text-left shadow-sm transition-all hover:border-sky-300 hover:shadow disabled:opacity-60"
+        >
+          <span className="flex size-10 items-center justify-center rounded-lg bg-sky-50 text-sky-500">
+            <Icon name="image" />
+          </span>
+          <span>
+            <span className="block text-[14px] font-semibold text-zinc-900">
+              {opening ? "Opening…" : "Open a file"}
+            </span>
+            <span className="text-zinc-400">
+              PDF, Illustrator, SVG or a picture. You can also drop it here.
             </span>
           </span>
         </button>

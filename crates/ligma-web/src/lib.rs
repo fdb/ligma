@@ -12,6 +12,25 @@ use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
 use web_sys::CanvasRenderingContext2d;
 
+/// Reads which pages of a file someone typed, such as `1-10, 12`. They count
+/// from 0 in the answer. Throws a message for the user.
+#[wasm_bindgen]
+pub fn parse_pages(typed: &str, count: usize) -> Result<Vec<usize>, JsError> {
+    ligma_editor::parse_pages(typed, count).map_err(|e| JsError::new(&e))
+}
+
+/// The shortest way to type pages, which count from 0 and are in order.
+#[wasm_bindgen]
+pub fn pages_text(pages: Vec<usize>) -> String {
+    ligma_editor::pages_text(&pages)
+}
+
+/// How many pages can be opened at a time.
+#[wasm_bindgen]
+pub fn max_pages() -> usize {
+    ligma_editor::MAX_PAGES
+}
+
 #[wasm_bindgen]
 pub struct Engine {
     inner: ligma_editor::Engine,

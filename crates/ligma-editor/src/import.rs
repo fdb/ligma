@@ -1,6 +1,9 @@
 //! Bringing artwork from other files into the document.
 
+use std::collections::BTreeSet;
+
 use super::*;
+use ligma_render::artwork::MAX_PAGES;
 use ligma_render::svg_import::{import_svg, EmbeddedImage, Skipped};
 
 /// What an import left for the caller to deal with.
@@ -94,6 +97,47 @@ impl Engine {
         self.touch();
         Ok(ids)
     }
+}
+
+/// Reads which pages of a file someone typed, such as `1-10, 12` or `5-`.
+/// They count from 0 in the answer, in order. Fails with a message for the
+/// user.
+pub fn parse_pages(typed: &str, count: usize) -> Result<Vec<usize>, String> {
+    let mut chosen = BTreeSet::new();
+    let typed = typed.replace(['–', '—'], "-");
+    let parts: Vec<&str> = typed.split([',', ';']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    for part in parts {
+        let page = |s: &str, none: usize| match s.trim() {
+            "" => Ok(none),
+            s => s.parse::<usize>().map_err(|_| format!("“{part}” isn't a page or a range such as 1-10.")),
+        };
+        let (from, to) = match part.split_once('-') {
+            Some(("", "")) => return Err("Type pages such as 1-10, 12.".to_string()),
+            Some((from, to)) => (page(from, 1)?, page(to, count)?),
+            None => (page(part, 1)?, page(part, 1)?),
+        };
+        let (from, to) = (from.min(to), from.max(to));
+        if from == 0 || to > count {
+            return Err(format!("This file has pages 1 to {count}."));
+        }
+        chosen.extend(from - 1..to);
+    }
+    match chosen.len() {
+        0 => Err("Choose at least one page.".to_string()),
+        n if n > MAX_PAGES => Err(format!("Ligma opens up to {MAX_PAGES} pages at a time.")),
+        _ => Ok(chosen.into_iter().collect()),
+    }
+}
+
+/// The shortest way to type pages, which count from 0 and are in order.
+pub fn pages_text(pages: &[usize]) -> String {
+    let runs = pages.chunk_by(|a, b| a + 1 == *b);
+    let text = |run: &[usize]| match run {
+        [one] => format!("{}", one + 1),
+        [first, .., last] => format!("{}-{}", first + 1, last + 1),
+        [] => String::new(),
+    };
+    runs.map(text).collect::<Vec<_>>().join(", ")
 }
 
 /// Better to refuse artwork than to save a document that won't open.

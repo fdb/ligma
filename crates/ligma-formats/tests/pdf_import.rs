@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use ligma_formats::pdf_export::{export_pdf, Resources};
-use ligma_formats::pdf_import::{import_pdf, is_pdf, PdfImport};
+use ligma_formats::pdf_import::{import_pdf, is_pdf, PdfFile, PdfImport};
 use ligma_render::model::*;
 use ligma_render::typeset::{BundledFonts, Typesetter};
 
@@ -254,6 +254,10 @@ fn hostile_files_end_in_time() {
     drawn(&"/A BMC ".repeat(50_000));
     drawn(&"[".repeat(100_000));
     drawn(&"<<".repeat(100_000));
+    for content in ["/X Do", &deep] {
+        let file = pdf(content, resources, &[&itself]);
+        PdfFile::open(file).unwrap().thumbnail(0, 200).unwrap();
+    }
 }
 
 #[test]
@@ -283,7 +287,10 @@ fn damaged_files_never_take_the_app_down() {
                 let at = next(bad.len());
                 bad[at] = next(256) as u8;
             }
-            let _ = import_pdf(bad, &[]);
+            if let Ok(file) = PdfFile::open(bad) {
+                file.thumbnail(0, 100);
+                let _ = file.import(&[0], &[]);
+            }
         }
     }
 }
@@ -296,4 +303,34 @@ fn fonts_the_file_only_names_are_told_apart() {
     let found: Vec<_> = layers(&art).iter().map(|n| (n.font_family.as_str(), n.font_weight)).collect();
     assert_eq!(found, [("Kalam", 700), ("No Such Font", 400)]);
     assert_eq!(art.missing_fonts, ["Kalam", "No Such Font"]);
+}
+
+#[test]
+fn chosen_pages_come_in_rows_and_have_previews() {
+    let colors = ["#ff0000", "#00ff00", "#0000ff"];
+    let ids: Vec<u32> = (1..=13).collect();
+    let pages: Vec<Node> = ids
+        .iter()
+        .map(|&id| frame(id, [0.0, 0.0, 200.0, 100.0], vec![
+            node(id + 100, NodeKind::Rect, [0.0, 0.0, 100.0, 100.0], colors[id as usize % 3]),
+        ]))
+        .collect();
+    let file = PdfFile::open(export(&pages, &ids, &[])).unwrap();
+    assert_eq!(file.sizes(), vec![(200.0, 100.0); 13]);
+
+    let import = |pages: &[usize]| file.import(pages, &[]);
+    let two = import(&[4, 11]).unwrap();
+    let names: Vec<&str> = two.pages.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["Page 5", "Page 12"]);
+    let all = import(&(0..13).collect::<Vec<_>>()).unwrap().pages;
+    assert_eq!(all[9].y, 0.0);
+    assert_eq!((all[10].x, all[10].y), (0.0, 180.0), "the eleventh starts a row");
+    assert!(import(&[13]).is_err());
+
+    // Page 2 is blue on the left and white on the right.
+    let small = file.thumbnail(1, 60).unwrap();
+    assert_eq!((small.width, small.height), (60, 30));
+    let at = |x: usize| &small.rgba[(15 * 60 + x) * 4..][..4];
+    assert_eq!((at(10), at(50)), (&[0, 0, 255, 255][..], &[255; 4][..]));
+    assert!(file.thumbnail(13, 60).is_none());
 }
