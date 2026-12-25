@@ -28,6 +28,16 @@ pub struct Loaded {
     pub original: Option<PathBuf>,
 }
 
+/// Adds a picture of the whole document to its file. It goes last, because
+/// the Quick Look extensions in `mac/quicklook` only read the end.
+pub fn with_preview(mut file: String, preview: &[u8]) -> String {
+    file.truncate(file.trim_end().strip_suffix('}').map_or(file.len(), str::len));
+    file.push_str(",\"preview\":\"");
+    BASE64.encode_string(preview, &mut file);
+    file.push_str("\"}");
+    file
+}
+
 /// Adds the pictures to a document. `original` is set in crash backups.
 pub fn encode(doc: &str, assets: &Assets, original: Option<&Path>) -> String {
     let mut out = doc.trim_end().strip_suffix('}').unwrap_or(doc).to_string();
@@ -115,6 +125,10 @@ pub fn remember(dir: &Path, path: &Path) {
     }
 }
 
+pub fn forget_recent(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(RECENT));
+}
+
 const RECENT: &str = "Recent.json";
 
 /// This session's crash backup. A lock held for as long as the app runs tells
@@ -153,11 +167,11 @@ impl Drop for Backup {
     }
 }
 
-/// The newest backup left by a session that crashed. Lock files of sessions
-/// that left nothing behind are cleaned up on the way.
-pub fn orphan(dir: &Path) -> Option<PathBuf> {
+/// The backups left by sessions that crashed, newest first. Lock files of
+/// sessions that left nothing behind are cleaned up on the way.
+pub fn orphans(dir: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "ligma") {
             if path.extension().is_some_and(|e| e == "lock") && !path.with_extension("ligma").exists() && free(&path) {
@@ -170,7 +184,8 @@ pub fn orphan(dir: &Path) -> Option<PathBuf> {
             found.push(path);
         }
     }
-    found.into_iter().max()
+    found.sort_by(|a, b| b.cmp(a));
+    found
 }
 
 fn free(lock: &Path) -> bool {
@@ -218,6 +233,17 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_is_the_last_thing_in_a_file() {
+        let assets: Assets = vec![("ab".into(), vec![1u8, 2].into())];
+        let doc = r#"{"version":2,"nodes":[],"next_id":1}"#;
+        let text = with_preview(encode(doc, &assets, None), b"picture");
+        assert!(text.ends_with(r#","preview":"cGljdHVyZQ=="}"#), "{text}");
+        let back = decode(text).unwrap();
+        assert_eq!(back.assets, assets);
+        assert!(ligma_editor::Engine::new().load_json(&back.json));
+    }
+
+    #[test]
     fn a_failed_save_leaves_the_old_file_alone() {
         let d = dir("save");
         let path = d.join("doc.ligma");
@@ -240,13 +266,13 @@ mod tests {
         let d = dir("backup");
         let live = Backup::new(&d).unwrap();
         std::fs::write(live.path(), b"{}").unwrap();
-        assert_eq!(orphan(&d), None, "this session still runs");
+        assert!(orphans(&d).is_empty(), "this session still runs");
         let path = live.path().to_path_buf();
         drop(live); // a crash also leaves the lock file, but no longer locked
         std::fs::write(path.with_extension("lock"), b"").unwrap();
-        assert_eq!(orphan(&d), Some(path.clone()));
+        assert_eq!(orphans(&d), [path.clone()]);
         forget(&path);
-        assert_eq!(orphan(&d), None);
+        assert!(orphans(&d).is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

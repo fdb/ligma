@@ -285,6 +285,11 @@ impl Shelf {
         Ok(())
     }
 
+    /// Whether a file is open somewhere, or on its way to the server.
+    pub fn busy(&self) -> bool {
+        self.ids().iter().any(|id| Entry::open(&self.file(id)).is_err_and(|e| e.kind() == io::ErrorKind::WouldBlock))
+    }
+
     /// Removes what the server has as well. Answers how many files still
     /// have changes to send; those stay, with the pictures.
     pub fn clear(&self) -> usize {

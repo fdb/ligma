@@ -21,8 +21,8 @@ use ligma_editor::Update;
 use rune::credentials::Credentials;
 use rune::{AppHandle, TextEdit, Tx};
 
-use crate::app::{Next, Prompt, State, go, leave};
-use crate::file;
+use crate::app::{Next, Prompt, State, go};
+use crate::{file, windows};
 use api::{Client, Fail, Meta, Role, Saved, User};
 use signin::{Attempt, Outcome};
 use store::{Entry, Here, Shelf};
@@ -201,6 +201,24 @@ impl Cloud {
         }
     }
 
+    /// The same account for another window.
+    pub fn beside(&self) -> Cloud {
+        Cloud {
+            server: self.server.clone(),
+            root: self.root.clone(),
+            user: self.user.clone(),
+            client: self.client.clone(),
+            files: self.files.clone(),
+            listed: self.listed,
+            ..Cloud::new()
+        }
+    }
+
+    /// Which cloud file is in the window.
+    pub fn open_id(&self) -> Option<&str> {
+        self.open.as_ref().map(|o| o.doc.id.as_str())
+    }
+
     fn shelf(&self) -> Option<Shelf> {
         Some(Shelf::new(self.root.as_ref()?, self.user.as_ref()?))
     }
@@ -267,6 +285,8 @@ pub fn start(s: &mut State, handle: AppHandle<State>, data: Option<PathBuf>) {
         let token = found.and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
         if let Some(token) = token.filter(|_| s.cloud.client.is_none() && s.cloud.user.is_some()) {
             connect(s, &token);
+            // Windows that opened before the keychain answered.
+            windows::others(s, move |s| connect(s, &token));
         }
     });
 }
@@ -332,6 +352,7 @@ pub fn sign_in(s: &mut State, tx: &mut Tx) {
             Err(e) => s.notice = Some(e),
             Ok(None) => {}
             Ok(Some((token, user, kept))) => {
+                windows::others(s, { let (token, user) = (token.clone(), user.clone()); move |s| signed_in(s, &token, user.clone()) });
                 signed_in(s, &token, user);
                 if let Err(e) = kept {
                     s.notice = Some(format!("You are signed in until you quit, but not after that: {e}."));
@@ -387,6 +408,7 @@ pub fn sign_out(s: &mut State) {
     if open.is_some() {
         s.clear();
     }
+    windows::others(s, leave_account);
     let (client, shelf) = (s.cloud.client.take(), s.cloud.shelf());
     let (root, service) = (s.cloud.root.clone(), s.cloud.keychain());
     s.cloud.user = None;
@@ -397,6 +419,11 @@ pub fn sign_out(s: &mut State) {
         if let Some(client) = client {
             if let Some(doc) = open {
                 let _ = doc.push(&client);
+            }
+            // So do the last changes of the other windows.
+            let start = Instant::now();
+            while shelf.as_ref().is_some_and(Shelf::busy) && start.elapsed() < GOODBYE {
+                std::thread::sleep(Duration::from_millis(50));
             }
             // Offline, the session ends by itself after a while; its token
             // is gone from here either way.
@@ -418,6 +445,20 @@ pub fn sign_out(s: &mut State) {
             ));
         }
     });
+}
+
+/// Another window signed out.
+fn leave_account(s: &mut State) {
+    cancel_sign_in(s);
+    s.settle();
+    let kept = keep(s);
+    if crate::app::report(s, kept).is_none() {
+        // The changes are only here, so they go on as a document of its own.
+        s.cloud.open = None;
+    } else if s.cloud.open.is_some() {
+        s.clear();
+    }
+    s.cloud = Cloud { client: None, user: None, files: Vec::new(), listed: false, handle: s.cloud.handle.take(), ..s.cloud.beside() };
 }
 
 // ----- the list of files -----
@@ -751,9 +792,8 @@ pub fn ready(s: &mut State, next: &Next) -> bool {
     if s.cloud.read_only() {
         return true;
     }
-    let ending = matches!(next, Next::Close | Next::Quit);
     let connected = s.cloud.client.is_some() && s.cloud.open.as_ref().is_some_and(|o| o.trouble.is_none());
-    if ending && connected {
+    if connected {
         s.cloud.finishing = Some((next.clone(), Instant::now() + GOODBYE));
         return false;
     }
@@ -1061,9 +1101,9 @@ pub fn focused(s: &mut State) {
     }
 }
 
-/// Opens a file from the list, leaving the document in the window.
-fn choose(s: &mut State, id: String, tx: &mut Tx) {
-    leave(s, Next::Cloud(id), tx);
+/// Opens a file from the list.
+fn choose(s: &mut State, id: String) {
+    windows::open_cloud(s, id);
 }
 
 /// For the window's snapshots and tests, which have no server.
