@@ -1,0 +1,618 @@
+//! [`Painter`] on Rune. Geometry is mapped to screen points here and handed
+//! to the GPU as Rune shapes; clips, blends, shadows and images become
+//! elements around them. Glyph outlines go to Rune's curve shader, so text
+//! stays sharp at every zoom without being rasterized first.
+
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
+
+use ligma_render::typeset::{BundledFonts, FaceId, FontSource, Typesetter, map_el};
+use ligma_render::{
+    Affine, Baseline, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, TextMeasure,
+    TextRun, gradient_axis,
+};
+use rune_text_raster::outline::compile_diagram_path;
+use rune::{BlendMode, Color, El, Shape, SurfaceFit, canvas, el};
+use rune::shape::{
+    Area, DiagramPathSpec, DiagramPathTransform, FillRule as RuneRule, Gradient, LineCap, LineJoin, Path, PathBudget, PathCommand,
+    StrokeStyle,
+};
+
+use crate::images::Images;
+
+/// Glyph outlines are stored at this size and scaled to the one drawn, so a
+/// glyph is prepared once for every zoom level.
+const GLYPH_UNITS: f64 = 100.0;
+
+/// Room for the most intricate letters, at any size on screen.
+const GLYPH_BUDGET: PathBudget = PathBudget {
+    max_curves_per_band: 256,
+    max_total_curves: 1024,
+    max_projected_area_px: f32::MAX,
+    max_record_texels: 32_768,
+    ..PathBudget::DEFAULT
+};
+
+/// How a letter reaches the screen.
+#[derive(Clone)]
+enum Letter {
+    /// From its curves, in the shader.
+    Curves(DiagramPathSpec),
+    /// As triangles, for the few the shader can't take.
+    Area(Rc<[PathEl]>),
+    Blank,
+}
+
+/// Triangulated fills kept per generation; two generations are alive at once.
+const AREA_CACHE: usize = 8192;
+
+/// What survives from one frame to the next.
+pub struct DrawCache {
+    pub type_: Typesetter,
+    pub images: Images,
+    glyphs: HashMap<(FaceId, u32), Letter>,
+    areas: HashMap<AreaKey, Area>,
+    older_areas: HashMap<AreaKey, Area>,
+}
+
+type AreaKey = (u64, bool, i32);
+
+impl DrawCache {
+    pub fn new(fonts: Box<dyn FontSource>) -> Self {
+        DrawCache {
+            type_: Typesetter::new(fonts),
+            images: Images::default(),
+            glyphs: HashMap::new(),
+            areas: HashMap::new(),
+            older_areas: HashMap::new(),
+        }
+    }
+
+    fn glyph(&mut self, face: FaceId, id: u32) -> Letter {
+        if let Some(letter) = self.glyphs.get(&(face, id)) {
+            return letter.clone();
+        }
+        let outline = self.type_.outline(face, id);
+        let letter = if outline.is_empty() { Letter::Blank } else { letter(outline) };
+        self.glyphs.insert((face, id), letter.clone());
+        letter
+    }
+
+    /// The triangles of a path under `m`. They are built once per path and
+    /// zoom octave, at no less than the detail the screen can show, then
+    /// moved into place each frame.
+    fn area(&mut self, path: &[PathEl], rule: FillRule, m: Affine) -> Area {
+        let scale = m.mean_scale().max(1e-6);
+        let octave = scale.log2().ceil() as i32 + 1;
+        let mut h = DefaultHasher::new();
+        for e in path {
+            hash_el(e, &mut h);
+        }
+        let key = (h.finish(), rule == FillRule::EvenOdd, octave);
+        // Coordinates start near zero so f32 keeps its precision far from
+        // the document's origin.
+        let (ox, oy) = match path.first() {
+            Some(PathEl::Move(x, y)) => (*x, *y),
+            _ => (0.0, 0.0),
+        };
+        let k = f64::from(octave).exp2();
+        let area = match self.areas.get(&key) {
+            Some(a) => a.clone(),
+            None => {
+                let a = self.older_areas.remove(&key).unwrap_or_else(|| {
+                    let local = Affine { a: k, d: k, e: -ox * k, f: -oy * k, ..Affine::IDENTITY };
+                    Area::new(&rune_path(path, local), rune_rule(rule))
+                });
+                if self.areas.len() >= AREA_CACHE {
+                    self.older_areas = std::mem::take(&mut self.areas);
+                }
+                self.areas.insert(key, a.clone());
+                a
+            }
+        };
+        let (x, y) = m.apply(ox, oy);
+        area.transformed([m.a / k, m.b / k, m.c / k, m.d / k, x, y].map(|v| v as f32))
+    }
+}
+
+/// Prepares an outline in ems for drawing.
+fn letter(outline: Rc<[PathEl]>) -> Letter {
+    let fits = |spec: &DiagramPathSpec| {
+        compile_diagram_path(spec, DiagramPathTransform::from_scale_and_turn([1.0, 1.0], false), &GLYPH_BUDGET).is_ok()
+    };
+    let spec = DiagramPathSpec::new(commands(&outline));
+    if fits(&spec) {
+        return Letter::Curves(spec);
+    }
+    // Variable fonts build letters from overlapping parts, which the shader
+    // refuses. Joined into one shape they pass.
+    let joined = join_parts(&outline).map(|path| DiagramPathSpec::new(commands(&path)));
+    joined.filter(fits).map_or(Letter::Area(outline), Letter::Curves)
+}
+
+fn commands(outline: &[PathEl]) -> Vec<PathCommand> {
+    let at = |x: f64, y: f64| (x * GLYPH_UNITS, y * GLYPH_UNITS);
+    let p = |x: f64, y: f64| [x as f32, y as f32];
+    outline
+        .iter()
+        .map(|e| match map_el(*e, at) {
+            PathEl::Move(x, y) => PathCommand::MoveTo(p(x, y)),
+            PathEl::Line(x, y) => PathCommand::LineTo(p(x, y)),
+            PathEl::Quad(cx, cy, x, y) => PathCommand::QuadTo(p(cx, cy), p(x, y)),
+            PathEl::Cubic(ax, ay, bx, by, x, y) => PathCommand::CubicTo(p(ax, ay), p(bx, by), p(x, y)),
+            PathEl::Close => PathCommand::Close,
+        })
+        .collect()
+}
+
+/// The outer edge of everything a path covers, with its curves kept.
+fn join_parts(outline: &[PathEl]) -> Option<Vec<PathEl>> {
+    let path: kurbo::BezPath = outline
+        .iter()
+        .map(|e| match *e {
+            PathEl::Move(x, y) => kurbo::PathEl::MoveTo((x, y).into()),
+            PathEl::Line(x, y) => kurbo::PathEl::LineTo((x, y).into()),
+            PathEl::Quad(cx, cy, x, y) => kurbo::PathEl::QuadTo((cx, cy).into(), (x, y).into()),
+            PathEl::Cubic(ax, ay, bx, by, x, y) => {
+                kurbo::PathEl::CurveTo((ax, ay).into(), (bx, by).into(), (x, y).into())
+            }
+            PathEl::Close => kurbo::PathEl::ClosePath,
+        })
+        .collect();
+    let joined = linesweeper::topology::Topology::from_path(&path, 1e-6).ok()?.contours(|winding| *winding != 0);
+    let elements = joined.contours().flat_map(|c| c.path.elements());
+    Some(
+        elements
+            .map(|e| match *e {
+                kurbo::PathEl::MoveTo(p) => PathEl::Move(p.x, p.y),
+                kurbo::PathEl::LineTo(p) => PathEl::Line(p.x, p.y),
+                kurbo::PathEl::QuadTo(c, p) => PathEl::Quad(c.x, c.y, p.x, p.y),
+                kurbo::PathEl::CurveTo(a, b, p) => PathEl::Cubic(a.x, a.y, b.x, b.y, p.x, p.y),
+                kurbo::PathEl::ClosePath => PathEl::Close,
+            })
+            .collect(),
+    )
+}
+
+fn hash_el(e: &PathEl, h: &mut DefaultHasher) {
+    let mut put = |tag: u8, v: &[f64]| {
+        tag.hash(h);
+        for x in v {
+            x.to_bits().hash(h);
+        }
+    };
+    match *e {
+        PathEl::Move(x, y) => put(0, &[x, y]),
+        PathEl::Line(x, y) => put(1, &[x, y]),
+        PathEl::Quad(a, b, x, y) => put(2, &[a, b, x, y]),
+        PathEl::Cubic(a, b, c, d, x, y) => put(3, &[a, b, c, d, x, y]),
+        PathEl::Close => put(4, &[]),
+    }
+}
+
+fn rune_rule(rule: FillRule) -> RuneRule {
+    match rule {
+        FillRule::NonZero => RuneRule::NonZero,
+        FillRule::EvenOdd => RuneRule::EvenOdd,
+    }
+}
+
+fn rune_path(path: &[PathEl], m: Affine) -> Path {
+    let p = |(x, y): (f64, f64)| [x as f32, y as f32];
+    path.iter().fold(Path::new(), |out, e| match map_el(*e, |x, y| m.apply(x, y)) {
+        PathEl::Move(x, y) => out.move_to(p((x, y))),
+        PathEl::Line(x, y) => out.line_to(p((x, y))),
+        PathEl::Quad(cx, cy, x, y) => out.quad_to(p((cx, cy)), p((x, y))),
+        PathEl::Cubic(ax, ay, bx, by, x, y) => out.cubic_to(p((ax, ay)), p((bx, by)), p((x, y))),
+        PathEl::Close => out.close(),
+    })
+}
+
+pub fn rounded_path(r: RoundedRect) -> Vec<PathEl> {
+    let RoundedRect { x, y, w, h, radius: r } = r;
+    if r <= 0.0 {
+        return vec![
+            PathEl::Move(x, y),
+            PathEl::Line(x + w, y),
+            PathEl::Line(x + w, y + h),
+            PathEl::Line(x, y + h),
+            PathEl::Close,
+        ];
+    }
+    let k = r * 0.447_715_25; // 1 - 0.5523: where a circle's handles stop short of the corner
+    vec![
+        PathEl::Move(x + r, y),
+        PathEl::Line(x + w - r, y),
+        PathEl::Cubic(x + w - k, y, x + w, y + k, x + w, y + r),
+        PathEl::Line(x + w, y + h - r),
+        PathEl::Cubic(x + w, y + h - k, x + w - k, y + h, x + w - r, y + h),
+        PathEl::Line(x + r, y + h),
+        PathEl::Cubic(x + k, y + h, x, y + h - k, x, y + h - r),
+        PathEl::Line(x, y + r),
+        PathEl::Cubic(x, y + k, x + k, y, x + r, y),
+        PathEl::Close,
+    ]
+}
+
+/// A CSS color as documents store it; anything unreadable draws as black,
+/// like a canvas that was never given a valid color.
+pub fn color(css: &str, alpha: f64) -> Color {
+    let c = match css {
+        "transparent" | "none" => Color::TRANSPARENT,
+        "white" => Color::WHITE,
+        _ => rune::hex(css).unwrap_or(Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }),
+    };
+    Color { a: c.a * alpha.clamp(0.0, 1.0) as f32, ..c }
+}
+
+/// Everything drawn between a push and its pop that needs its own element.
+struct Layer {
+    els: Vec<El>,
+    shape: Shape,
+    /// Glyphs at one scale, waiting to become an element.
+    glyphs: Option<(f32, Shape)>,
+}
+
+impl Layer {
+    fn new() -> Self {
+        Layer { els: Vec::new(), shape: Shape::new(), glyphs: None }
+    }
+}
+
+enum Scope {
+    Transform,
+    Clip { rect: [f32; 4], radius: f32, angle: f32 },
+    Blend(BlendMode),
+}
+
+pub struct RunePainter<'a> {
+    cache: &'a mut DrawCache,
+    view: (f32, f32),
+    m: Affine,
+    scopes: Vec<(Scope, Affine)>,
+    layers: Vec<Layer>,
+}
+
+impl<'a> RunePainter<'a> {
+    pub fn new(cache: &'a mut DrawCache, width: f32, height: f32) -> Self {
+        RunePainter { cache, view: (width, height), m: Affine::IDENTITY, scopes: Vec::new(), layers: vec![Layer::new()] }
+    }
+
+    /// Runs drawing code that also measures text.
+    pub fn with_type(&mut self, f: impl FnOnce(&mut Self, &mut Typesetter)) {
+        let mut type_ = std::mem::replace(&mut self.cache.type_, Typesetter::new(Box::new(BundledFonts)));
+        f(self, &mut type_);
+        self.cache.type_ = type_;
+    }
+
+    /// The finished drawing, as one element filling the view.
+    pub fn finish(mut self) -> El {
+        while !self.scopes.is_empty() {
+            self.pop();
+        }
+        self.flush();
+        let els = self.layers.pop().map(|l| l.els).unwrap_or_default();
+        self.sheet(0.0, 0.0).children(els).instant_changes().instant_entrances()
+    }
+
+    fn layer(&mut self) -> &mut Layer {
+        self.layers.last_mut().expect("the bottom layer is never popped")
+    }
+
+    /// An element covering the view, for children in screen coordinates.
+    fn sheet(&self, x: f32, y: f32) -> El {
+        el().absolute(x, y).size(self.view.0, self.view.1)
+    }
+
+    fn flush_shape(&mut self) {
+        let view = self.view;
+        let l = self.layer();
+        if !l.shape.is_empty() {
+            let shape = std::mem::take(&mut l.shape);
+            l.els.push(canvas(shape).absolute(0.0, 0.0).size(view.0, view.1));
+        }
+    }
+
+    fn flush_glyphs(&mut self) {
+        let view = self.view;
+        let l = self.layer();
+        if let Some((scale, shape)) = l.glyphs.take() {
+            let size = (view.0 / scale, view.1 / scale); // covers the view once scaled
+            l.els.push(canvas(shape).absolute(0.0, 0.0).size(size.0, size.1).origin(0.0, 0.0).scale(scale));
+        }
+    }
+
+    fn flush(&mut self) {
+        self.flush_shape();
+        self.flush_glyphs();
+    }
+
+    fn draw(&mut self, f: impl FnOnce(Shape) -> Shape) {
+        self.flush_glyphs();
+        let l = self.layer();
+        l.shape = f(std::mem::take(&mut l.shape));
+    }
+
+    fn push_el(&mut self, e: El) {
+        self.flush();
+        self.layer().els.push(e);
+    }
+
+    fn turned(&self) -> bool {
+        self.m.b.abs() > 1e-9 || self.m.c.abs() > 1e-9
+    }
+
+    /// A box on screen: its rect before turning, corner radius, and turn.
+    fn placed(&self, r: RoundedRect) -> ([f32; 4], f32, f32) {
+        let m = self.m;
+        let (w, h) = (r.w * m.a.hypot(m.b), r.h * m.c.hypot(m.d));
+        let (cx, cy) = m.apply(r.x + r.w / 2.0, r.y + r.h / 2.0);
+        let rect = [cx - w / 2.0, cy - h / 2.0, w, h].map(|v| v as f32);
+        (rect, (r.radius * m.mean_scale()) as f32, if self.turned() { m.rotation() as f32 } else { 0.0 })
+    }
+
+    fn gradient(&self, paint: &Paint, bounds: Bounds, alpha: f64) -> Option<Gradient> {
+        let stops: Vec<(f32, Color)> =
+            paint.stops.iter().map(|s| (s.position.clamp(0.0, 1.0) as f32, color(&s.color, alpha))).collect();
+        let at = |x: f64, y: f64| {
+            let (x, y) = self.m.apply(x, y);
+            [x as f32, y as f32]
+        };
+        Some(match gradient_axis(paint, bounds)? {
+            GradientAxis::Linear { x0, y0, x1, y1 } => Gradient::linear(at(x0, y0), at(x1, y1), stops),
+            GradientAxis::Radial { cx, cy, r } => {
+                Gradient::radial(at(cx, cy), (r * self.m.mean_scale()) as f32, stops)
+            }
+        })
+    }
+
+    /// A box with a gradient across all of it, which the GPU shades per pixel
+    /// instead of in bands.
+    fn gradient_box(&mut self, r: RoundedRect, paint: &Paint, alpha: f64) {
+        let ([x, y, w, h], radius, turn) = self.placed(r);
+        if w <= 0.0 || h <= 0.0 {
+            return;
+        }
+        let stops: Vec<(f32, Color)> =
+            paint.stops.iter().map(|s| (s.position.clamp(0.0, 1.0) as f32, color(&s.color, alpha))).collect();
+        let e = el().absolute(x, y).size(w, h).radius(radius);
+        let e = if paint.kind == "radial" {
+            e.radial_gradient([0.5, 0.5], w.max(h) / 2.0, stops)
+        } else {
+            // Ligma counts from pointing right, CSS from pointing up.
+            e.linear_gradient((paint.angle as f32 + 90.0).to_radians(), stops)
+        };
+        self.push_el(if turn == 0.0 { e } else { e.rotate(turn) });
+    }
+
+    fn fill_path(&mut self, path: &[PathEl], rule: FillRule, paint: &Paint, bounds: Bounds, alpha: f64) {
+        let area = self.cache.area(path, rule, self.m);
+        let gradient = self.gradient(paint, bounds, alpha);
+        self.draw(|s| match gradient {
+            Some(g) => s.fill_area_gradient(&area, g),
+            None => s.fill_area(&area, color(&paint.color, alpha)),
+        });
+    }
+
+    fn stroke_path(&mut self, path: &[PathEl], css: &str, width: f64, alpha: f64) {
+        let path = rune_path(path, self.m);
+        let width = (width * self.m.mean_scale()) as f32;
+        let style = StrokeStyle::new().with_cap(LineCap::Butt).with_join(LineJoin::Miter).with_miter_limit(10.0);
+        self.draw(|s| s.stroke_path_styled(&path, width, &style, color(css, alpha)));
+    }
+}
+
+impl TextMeasure for RunePainter<'_> {
+    fn text_width(&mut self, text: &str, font: &Font) -> f64 {
+        self.cache.type_.width(text, font)
+    }
+}
+
+impl Painter for RunePainter<'_> {
+    fn push_transform(&mut self, m: Affine) {
+        self.scopes.push((Scope::Transform, self.m));
+        self.m = self.m.then_inner(m);
+    }
+
+    fn push_clip(&mut self, r: RoundedRect) {
+        let (mut rect, radius, angle) = self.placed(r);
+        if angle == 0.0 && radius == 0.0 {
+            // A frame zoomed far past the window only needs the part on it.
+            let (x0, y0) = (rect[0].max(-1.0), rect[1].max(-1.0));
+            let (x1, y1) = ((rect[0] + rect[2]).min(self.view.0 + 1.0), (rect[1] + rect[3]).min(self.view.1 + 1.0));
+            rect = [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)];
+        }
+        self.scopes.push((Scope::Clip { rect, radius, angle }, self.m));
+        self.layers.push(Layer::new());
+    }
+
+    fn push_blend(&mut self, mode: &str) {
+        self.scopes.push((Scope::Blend(blend(mode)), self.m));
+        self.layers.push(Layer::new());
+    }
+
+    fn pop(&mut self) {
+        let Some((scope, m)) = self.scopes.pop() else { return };
+        self.m = m;
+        if matches!(scope, Scope::Transform) {
+            return;
+        }
+        self.flush();
+        let els = self.layers.pop().map(|l| l.els).unwrap_or_default();
+        if els.is_empty() {
+            return;
+        }
+        let e = match scope {
+            Scope::Transform => return,
+            Scope::Blend(mode) => self.sheet(0.0, 0.0).blend_mode(mode).children(els),
+            Scope::Clip { rect: [x, y, w, h], radius, angle } => {
+                if w <= 0.0 || h <= 0.0 {
+                    return;
+                }
+                let mut inner = self.sheet(-x, -y).children(els);
+                let mut clip = el().absolute(x, y).size(w, h).clip_corners([radius; 4]);
+                if angle != 0.0 {
+                    // The clip turns with its frame; what is inside is in
+                    // screen coordinates already, so it turns back.
+                    inner = el().absolute(0.0, 0.0).size(w, h).rotate(-angle).child(inner);
+                    clip = clip.rotate(angle);
+                }
+                clip.child(inner)
+            }
+        };
+        self.push_el(e);
+    }
+
+    fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64) {
+        match o {
+            Outline::Rect(r) if spans(r, bounds) && (2..=16).contains(&paint.stops.len()) => {
+                self.gradient_box(r, paint, alpha);
+            }
+            Outline::Rect(r) if !self.turned() => {
+                let (rect, radius, _) = self.placed(r);
+                let gradient = self.gradient(paint, bounds, alpha);
+                self.draw(|s| match gradient {
+                    Some(g) => s.rounded_rect_gradient(rect, radius, g),
+                    None => s.rounded_rect(rect, radius, color(&paint.color, alpha)),
+                });
+            }
+            Outline::Rect(r) => self.fill_path(&rounded_path(r), FillRule::NonZero, paint, bounds, alpha),
+            Outline::Path(path, rule) => self.fill_path(path, rule, paint, bounds, alpha),
+        }
+    }
+
+    fn stroke(&mut self, o: Outline, css: &str, width: f64, alpha: f64) {
+        match o {
+            Outline::Rect(r) => self.stroke_path(&rounded_path(r), css, width, alpha),
+            Outline::Path(path, _) => self.stroke_path(path, css, width, alpha),
+        }
+    }
+
+    fn fill_shadowed(&mut self, r: RoundedRect, paint: &Paint, bounds: Bounds, alpha: f64) {
+        let ([x, y, w, h], radius, angle) = self.placed(r);
+        let shade = color("#18181b", 0.1 * alpha);
+        if angle == 0.0 && w > 0.0 && h > 0.0 {
+            self.push_el(el().absolute(x, y).size(w, h).radius(radius).shadow(1.0, 3.0, shade));
+        }
+        self.fill(Outline::Rect(r), paint, bounds, alpha);
+    }
+
+    fn fill_text(&mut self, run: &TextRun, css: &str, alpha: f64) {
+        if self.turned() || (self.m.a - self.m.d).abs() > 1e-9 {
+            let path = self.cache.type_.run_path(run);
+            let flat = Bounds { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+            return self.fill_path(&path, FillRule::NonZero, &Paint::solid(css, 1.0), flat, alpha);
+        }
+        let shaped = self.cache.type_.shape(run.text, &run.font);
+        let rise = if run.baseline == Baseline::EmTop { shaped.ascent * run.font.size } else { 0.0 };
+        let (x, y) = self.m.apply(run.x, run.y + rise);
+        let em = self.m.mean_scale() * run.font.size;
+        if em <= 0.0 || shaped.glyphs.is_empty() {
+            return;
+        }
+        if x > f64::from(self.view.0)
+            || x + (shaped.width + 1.0) * em < 0.0
+            || y - em * 1.5 > f64::from(self.view.1)
+            || y + em < 0.0
+        {
+            return;
+        }
+        let scale = (em / GLYPH_UNITS) as f32;
+        self.flush_shape();
+        if self.layer().glyphs.as_ref().is_some_and(|(s, _)| *s != scale) {
+            self.flush_glyphs();
+        }
+        let ink = color(css, alpha);
+        let mut shape = self.layer().glyphs.take().map(|(_, s)| s).unwrap_or_default();
+        for g in &shaped.glyphs {
+            let at = [(x / em + g.x) * GLYPH_UNITS, (y / em + g.y) * GLYPH_UNITS];
+            match self.cache.glyph(g.face, g.id) {
+                Letter::Curves(spec) => {
+                    shape = shape.fill_diagram_path_at(spec, at.map(|v| v as f32), ink, GLYPH_BUDGET);
+                }
+                Letter::Area(outline) => {
+                    let to = Affine { a: GLYPH_UNITS, d: GLYPH_UNITS, e: at[0], f: at[1], ..Affine::IDENTITY };
+                    // One set of triangles for all sizes, fine enough for large ones.
+                    let area = self.cache.area(&outline, FillRule::NonZero, to);
+                    shape = shape.fill_area(&area, ink);
+                }
+                Letter::Blank => {}
+            }
+        }
+        self.layer().glyphs = Some((scale, shape));
+    }
+
+    fn stroke_text(&mut self, run: &TextRun, css: &str, width: f64, alpha: f64) {
+        let path = self.cache.type_.run_path(run);
+        self.stroke_path(&path, css, width, alpha);
+    }
+
+    fn image(&mut self, key: &str, r: RoundedRect, alpha: f64) -> bool {
+        let Some(pixels) = self.cache.images.pixels(key) else { return false };
+        let ([x, y, w, h], radius, angle) = self.placed(r);
+        if w > 0.0 && h > 0.0 {
+            let e = el().absolute(x, y).size(w, h).radius(radius).opacity(alpha as f32);
+            let e = e.pixels_fit(&pixels, SurfaceFit::Fill);
+            self.push_el(if angle == 0.0 { e } else { e.rotate(angle) });
+        }
+        true
+    }
+}
+
+fn spans(r: RoundedRect, b: Bounds) -> bool {
+    (r.x, r.y, r.w, r.h) == (b.x, b.y, b.w, b.h)
+}
+
+/// The blend modes a GPU can apply while drawing. The others need to read
+/// what is underneath, which Rune doesn't offer yet, so they show as the
+/// nearest one that works; exported PNGs use the exact mode.
+fn blend(mode: &str) -> BlendMode {
+    match mode {
+        "multiply" | "darken" | "color-burn" => BlendMode::Multiply,
+        "screen" | "color-dodge" => BlendMode::Screen,
+        "lighten" => BlendMode::Lighten,
+        _ => BlendMode::Normal,
+    }
+}
+
+/// Whether [`blend`] shows a mode exactly.
+pub fn blend_is_exact(mode: &str) -> bool {
+    matches!(mode, "normal" | "multiply" | "screen" | "lighten")
+}
+
+
+/// Measures text without drawing any, for layout outside a frame.
+pub struct Measure<'a>(pub &'a mut Typesetter);
+
+impl TextMeasure for Measure<'_> {
+    fn text_width(&mut self, text: &str, font: &Font) -> f64 {
+        self.0.width(text, font)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ligma_render::typeset::DEFAULT_FAMILY;
+
+    /// Text has to reach the curve shader. The fallback cuts every glyph into
+    /// triangles again on every frame.
+    #[test]
+    fn letters_are_drawn_from_their_curves() {
+        let mut cache = DrawCache::new(Box::new(BundledFonts));
+        let mut bad: Vec<char> = Vec::new();
+        for bold in [false, true] {
+            let font = Font { size: 16.0, bold, italic: false, family: DEFAULT_FAMILY };
+            let text: String = ('!'..='~').chain("éßŁ€&@§ﬁ".chars()).collect();
+            let run = cache.type_.shape(&text, &font);
+            for g in &run.glyphs {
+                let letter = cache.glyph(g.face, g.id);
+                if matches!(letter, Letter::Area(_)) {
+                    bad.push(text[g.cluster..].chars().next().unwrap());
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+}

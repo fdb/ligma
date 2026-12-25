@@ -5,9 +5,9 @@ use crate::clip::region_clip;
 use crate::{Anchor, Node, NodeKind};
 
 /// Samples per bezier segment when flattening (bounds, hit-testing).
-pub(crate) const FLATTEN_STEPS: usize = 16;
+pub const FLATTEN_STEPS: usize = 16;
 
-pub(crate) fn cubic_point(p0: (f64, f64), c0: (f64, f64), c1: (f64, f64), p1: (f64, f64), t: f64) -> (f64, f64) {
+pub fn cubic_point(p0: (f64, f64), c0: (f64, f64), c1: (f64, f64), p1: (f64, f64), t: f64) -> (f64, f64) {
     let u = 1.0 - t;
     let (a, b, c, d) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t);
     (
@@ -17,7 +17,7 @@ pub(crate) fn cubic_point(p0: (f64, f64), c0: (f64, f64), c1: (f64, f64), p1: (f
 }
 
 /// Flattens the path into a polyline (closing segment included if closed).
-pub(crate) fn flatten_path(points: &[Anchor], closed: bool) -> Vec<(f64, f64)> {
+pub fn flatten_path(points: &[Anchor], closed: bool) -> Vec<(f64, f64)> {
     let mut out = Vec::new();
     if points.is_empty() {
         return out;
@@ -41,7 +41,7 @@ pub(crate) fn flatten_path(points: &[Anchor], closed: bool) -> Vec<(f64, f64)> {
     out
 }
 
-pub(crate) fn path_bounds(points: &[Anchor], closed: bool) -> (f64, f64, f64, f64) {
+pub fn path_bounds(points: &[Anchor], closed: bool) -> (f64, f64, f64, f64) {
     let flat = flatten_path(points, closed);
     let min_x = flat.iter().map(|p| p.0).fold(f64::MAX, f64::min);
     let min_y = flat.iter().map(|p| p.1).fold(f64::MAX, f64::min);
@@ -51,7 +51,7 @@ pub(crate) fn path_bounds(points: &[Anchor], closed: bool) -> (f64, f64, f64, f6
 }
 
 /// Recomputes a path node's bounding box from its anchors.
-pub(crate) fn sync_path_bounds(n: &mut Node) {
+pub fn sync_path_bounds(n: &mut Node) {
     if n.kind == NodeKind::Path && !n.points.is_empty() {
         let (mut x, mut y, mut x2, mut y2) = {
             let (bx, by, bw, bh) = path_bounds(&n.points, n.closed);
@@ -71,7 +71,7 @@ pub(crate) fn sync_path_bounds(n: &mut Node) {
     }
 }
 
-pub(crate) fn point_in_polygon(poly: &[(f64, f64)], x: f64, y: f64) -> bool {
+pub fn point_in_polygon(poly: &[(f64, f64)], x: f64, y: f64) -> bool {
     let mut inside = false;
     let mut j = poly.len() - 1;
     for i in 0..poly.len() {
@@ -85,7 +85,7 @@ pub(crate) fn point_in_polygon(poly: &[(f64, f64)], x: f64, y: f64) -> bool {
     inside
 }
 
-pub(crate) fn dist_sq_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+pub fn dist_sq_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
     let (dx, dy) = (bx - ax, by - ay);
     let len_sq = dx * dx + dy * dy;
     let t = if len_sq > 0.0 {
@@ -98,7 +98,7 @@ pub(crate) fn dist_sq_to_segment(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by
 }
 
 /// The number of bezier segments a contour draws.
-pub(crate) fn segment_count(points: &[Anchor], closed: bool) -> usize {
+pub fn segment_count(points: &[Anchor], closed: bool) -> usize {
     match points.len() {
         0 | 1 => 0,
         len => if closed { len } else { len - 1 },
@@ -107,7 +107,7 @@ pub(crate) fn segment_count(points: &[Anchor], closed: bool) -> usize {
 
 /// The closest segment of the contour within `tol` of the point, by
 /// flattened-polyline distance.
-pub(crate) fn nearest_segment(points: &[Anchor], closed: bool, x: f64, y: f64, tol: f64) -> Option<usize> {
+pub fn nearest_segment(points: &[Anchor], closed: bool, x: f64, y: f64, tol: f64) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for i in 0..segment_count(points, closed) {
         let a = &points[i];
@@ -127,7 +127,7 @@ pub(crate) fn nearest_segment(points: &[Anchor], closed: bool, x: f64, y: f64, t
 }
 
 /// The on-curve midpoint (t = 0.5) of segment `i`.
-pub(crate) fn segment_midpoint(points: &[Anchor], i: usize) -> (f64, f64) {
+pub fn segment_midpoint(points: &[Anchor], i: usize) -> (f64, f64) {
     let a = &points[i];
     let b = &points[(i + 1) % points.len()];
     cubic_point((a.x, a.y), (a.hx_out, a.hy_out), (b.hx_in, b.hy_in), (b.x, b.y), 0.5)
@@ -136,7 +136,7 @@ pub(crate) fn segment_midpoint(points: &[Anchor], i: usize) -> (f64, f64) {
 /// Splits segment `i` at parameter `t` (de Casteljau), inserting the new
 /// anchor at `i + 1` without changing the curve's shape. A straight
 /// segment gets a plain corner anchor so it stays line-like.
-pub(crate) fn split_segment(points: &mut Vec<Anchor>, i: usize, t: f64) {
+pub fn split_segment(points: &mut Vec<Anchor>, i: usize, t: f64) {
     let j = (i + 1) % points.len();
     let (a, b) = (points[i].clone(), points[j].clone());
     let straight = a.hx_out == a.x && a.hy_out == a.y && b.hx_in == b.x && b.hy_in == b.y;
@@ -161,7 +161,7 @@ pub(crate) fn split_segment(points: &mut Vec<Anchor>, i: usize, t: f64) {
 
 /// Precise hit test for a path node: within `tol` of the (flattened)
 /// outline, or inside the fill when one is painted.
-pub(crate) fn path_hit(n: &Node, x: f64, y: f64, tol: f64) -> bool {
+pub fn path_hit(n: &Node, x: f64, y: f64, tol: f64) -> bool {
     if n.points.len() < 2 {
         return false;
     }
@@ -188,14 +188,14 @@ pub(crate) fn path_hit(n: &Node, x: f64, y: f64, tol: f64) -> bool {
 
 
 /// Bezier circle constant: handle length factor for a quarter arc.
-pub(crate) const KAPPA: f64 = 0.5522847498;
+pub const KAPPA: f64 = 0.5522847498;
 
-pub(crate) fn corner_anchor(x: f64, y: f64) -> Anchor {
+pub fn corner_anchor(x: f64, y: f64) -> Anchor {
     Anchor { x, y, hx_in: x, hy_in: y, hx_out: x, hy_out: y }
 }
 
 /// A rectangle as a closed contour; corner radius becomes bezier arcs.
-pub(crate) fn rect_contour(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Vec<Anchor> {
+pub fn rect_contour(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Vec<Anchor> {
     let r = radius.min(w / 2.0).min(h / 2.0);
     if r <= 0.0 {
         return vec![
@@ -221,7 +221,7 @@ pub(crate) fn rect_contour(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Vec<A
 }
 
 /// An ellipse as four smooth anchors with kappa handles.
-pub(crate) fn ellipse_contour(x: f64, y: f64, w: f64, h: f64) -> Vec<Anchor> {
+pub fn ellipse_contour(x: f64, y: f64, w: f64, h: f64) -> Vec<Anchor> {
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
     let (kx, ky) = (w / 2.0 * KAPPA, h / 2.0 * KAPPA);
     vec![
@@ -249,7 +249,7 @@ fn rotate_contour(mut c: Vec<Anchor>, n: &Node) -> Vec<Anchor> {
 
 /// Collects a node's outline contours for flattening (groups recurse;
 /// text and images have no vector outline and contribute nothing).
-pub(crate) fn collect_contours(n: &Node, out: &mut Vec<Vec<Anchor>>) {
+pub fn collect_contours(n: &Node, out: &mut Vec<Vec<Anchor>>) {
     match n.kind {
         NodeKind::Rect | NodeKind::Frame | NodeKind::Component | NodeKind::Instance => {
             out.push(rotate_contour(rect_contour(n.x, n.y, n.w, n.h, n.corner_radius), n))
@@ -275,7 +275,7 @@ pub(crate) fn collect_contours(n: &Node, out: &mut Vec<Vec<Anchor>>) {
     }
 }
 
-pub(crate) fn bool_opcode(op: &str) -> u8 {
+pub fn bool_opcode(op: &str) -> u8 {
     match op {
         "intersect" => 0,
         "subtract" => 2,
@@ -286,7 +286,7 @@ pub(crate) fn bool_opcode(op: &str) -> u8 {
 /// A node's outline as an even-odd region: every contour (including a
 /// path's holes, a group's members, or a nested boolean's result),
 /// flattened to polygon rings.
-pub(crate) fn node_region(n: &Node) -> Vec<Vec<(f64, f64)>> {
+pub fn node_region(n: &Node) -> Vec<Vec<(f64, f64)>> {
     let mut contours = Vec::new();
     collect_contours(n, &mut contours);
     contours
@@ -298,7 +298,7 @@ pub(crate) fn node_region(n: &Node) -> Vec<Vec<(f64, f64)>> {
 
 /// Folds a list of regions through one boolean op, in order: the first
 /// is the subject, each later one clips into the accumulated result.
-pub(crate) fn fold_regions(regions: Vec<Vec<Vec<(f64, f64)>>>, opcode: u8) -> Vec<Vec<(f64, f64)>> {
+pub fn fold_regions(regions: Vec<Vec<Vec<(f64, f64)>>>, opcode: u8) -> Vec<Vec<(f64, f64)>> {
     let mut acc: Option<Vec<Vec<(f64, f64)>>> = None;
     for region in regions {
         if region.is_empty() {
@@ -316,7 +316,7 @@ pub(crate) fn fold_regions(regions: Vec<Vec<Vec<(f64, f64)>>>, opcode: u8) -> Ve
 /// filled under the even-odd rule. The first visible child is the
 /// subject; each later child clips into the accumulated result, so 3+
 /// children and shapes with holes both work.
-pub(crate) fn bool_rings(n: &Node) -> Vec<Vec<(f64, f64)>> {
+pub fn bool_rings(n: &Node) -> Vec<Vec<(f64, f64)>> {
     let opcode = bool_opcode(&n.bool_op);
     fold_regions(
         n.children.iter().filter(|c| c.visible).map(node_region).collect(),

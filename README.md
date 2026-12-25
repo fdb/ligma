@@ -4,16 +4,19 @@ A lightweight Figma — Rust core compiled to WebAssembly, React chrome, Cloudfl
 
 Like Figma's original architecture, the editor core is not JavaScript: the document
 model, tools, camera, hit-testing, undo history, and canvas rendering all live in
-`ligma-core` (Rust → WASM). React owns only the chrome — panels, toolbar — and
+Rust crates (compiled to WASM on the web). React owns only the chrome — panels, toolbar — and
 forwards raw input events to the engine, reading back immutable scene snapshots
 keyed by a generation counter.
 
 ## Layout
 
 ```
-crates/ligma-core      Editor engine (Rust → WASM via wasm-bindgen)
+crates/ligma-render    Document model, geometry, text layout, drawing, SVG export
+crates/ligma-editor    Tools, selection, undo, camera, persistence (on ligma-render)
+crates/ligma-web       WASM bindings and the 2D canvas painter (wasm-bindgen)
 apps/worker            Hono on Cloudflare Workers — document API + static assets
 apps/web               React + Vite + TypeScript + Tailwind frontend
+apps/desktop           Native desktop app on Rune (same core, no web view)
 ```
 
 `/` is the file browser (your files, plus the ones this browser opened); the editor lives at
@@ -41,7 +44,7 @@ Documents carry a `version` field; `load_json` migrates older formats forward
 Or by hand:
 
 ```sh
-# 1. Build the engine (rerun after changing ligma-core)
+# 1. Build the engine (rerun after changing anything in crates/)
 cd apps/web && npm run wasm
 
 # 2. Backend worker (port 8787; first time: npm install && npm run db:local)
@@ -53,6 +56,24 @@ cd apps/web && npm install && npm run dev
 
 Engine smoke tests (headless, no browser): `cd apps/web && node smoke.mjs`
 (requires the worker running for the persistence tests).
+
+## Desktop app
+
+```sh
+./apps/desktop/bundle-mac.sh        # builds apps/desktop/target/Ligma.app
+cd apps/desktop && cargo run        # runs it without bundling
+cd apps/desktop && cargo test       # drives the whole window headlessly
+cargo run -- --snap out.png --scene demo   # draws one frame to a picture
+```
+
+The first build fetches and compiles [Rune](https://github.com/anomalyco/rune),
+which takes several minutes. Text is shaped by HarfRust and drawn from its
+curves on the GPU, so it is sharp at every zoom level.
+
+Documents are `.ligma` files: the web app's JSON with the pictures inside.
+Unsaved work is copied to a backup every few seconds and comes back after a
+crash. The app is its own cargo workspace, so building for the web never
+fetches Rune.
 
 ## Deploy
 

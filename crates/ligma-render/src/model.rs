@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) const EMPTY_DOC: &str = r#"{"version":2,"nodes":[],"next_id":1}"#;
+pub const EMPTY_DOC: &str = r#"{"version":2,"nodes":[],"next_id":1}"#;
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -66,12 +66,12 @@ pub struct GradientStop {
     pub color: String,
 }
 
-pub(crate) fn default_paint_kind() -> String {
+pub fn default_paint_kind() -> String {
     "solid".to_string()
 }
 
 impl Paint {
-    pub(crate) fn solid(color: &str, opacity: f64) -> Paint {
+    pub fn solid(color: &str, opacity: f64) -> Paint {
         Paint {
             color: color.to_string(),
             opacity,
@@ -114,33 +114,33 @@ pub struct ExportPreset {
     pub format: ExportFormat,
 }
 
-pub(crate) fn default_true() -> bool {
+pub fn default_true() -> bool {
     true
 }
-pub(crate) fn default_stroke_weight() -> f64 {
+pub fn default_stroke_weight() -> f64 {
     1.0
 }
-pub(crate) fn default_blend_mode() -> String {
+pub fn default_blend_mode() -> String {
     "normal".to_string()
 }
-pub(crate) fn default_font_family() -> String {
+pub fn default_font_family() -> String {
     "Hanken Grotesk".to_string()
 }
-pub(crate) fn default_text_align() -> String {
+pub fn default_text_align() -> String {
     "left".to_string()
 }
-pub(crate) fn default_text_valign() -> String {
+pub fn default_text_valign() -> String {
     // Existing documents rendered text vertically centered; "middle"
     // keeps them pixel-identical.
     "middle".to_string()
 }
 
 /// Line height as a multiple of font size.
-pub(crate) const LINE_HEIGHT: f64 = 1.4;
+pub const LINE_HEIGHT: f64 = 1.4;
 
 /// CSS blend modes shared by canvas (globalCompositeOperation) and SVG
 /// (mix-blend-mode). "normal" maps to canvas "source-over".
-pub(crate) const BLEND_MODES: [&str; 16] = [
+pub const BLEND_MODES: [&str; 16] = [
     "normal",
     "multiply",
     "screen",
@@ -228,19 +228,19 @@ pub struct Node {
 
 /// Rotates a point around a pivot by `deg` degrees (clockwise, matching
 /// canvas y-down coordinates).
-pub(crate) fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) {
+pub fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) {
     let (sin, cos) = deg.to_radians().sin_cos();
     (cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos)
 }
 
 impl Node {
-    pub(crate) fn center(&self) -> (f64, f64) {
+    pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }
 
     /// The node's corners in world space (rotation applied), clockwise
     /// from the local top-left.
-    pub(crate) fn world_corners(&self) -> [(f64, f64); 4] {
+    pub fn world_corners(&self) -> [(f64, f64); 4] {
         let (cx, cy) = self.center();
         [
             (self.x, self.y),
@@ -252,7 +252,7 @@ impl Node {
     }
 
     /// World axis-aligned bounding box (x, y, x2, y2) of the rotated box.
-    pub(crate) fn world_aabb(&self) -> (f64, f64, f64, f64) {
+    pub fn world_aabb(&self) -> (f64, f64, f64, f64) {
         if self.rotation == 0.0 {
             return (self.x, self.y, self.x + self.w, self.y + self.h);
         }
@@ -266,7 +266,7 @@ impl Node {
     }
 
     /// Whether a world point falls inside the (rotated) box.
-    pub(crate) fn contains(&self, px: f64, py: f64) -> bool {
+    pub fn contains(&self, px: f64, py: f64) -> bool {
         let (px, py) = if self.rotation != 0.0 {
             let (cx, cy) = self.center();
             rotate_point(px, py, cx, cy, -self.rotation)
@@ -278,7 +278,7 @@ impl Node {
 
     /// AABB overlap against the node's world bounding box (a rotated
     /// node tests by its visual extents, not its local box).
-    pub(crate) fn intersects(&self, x: f64, y: f64, w: f64, h: f64) -> bool {
+    pub fn intersects(&self, x: f64, y: f64, w: f64, h: f64) -> bool {
         let (bx, by, bx2, by2) = self.world_aabb();
         bx < x + w && bx2 > x && by < y + h && by2 > y
     }

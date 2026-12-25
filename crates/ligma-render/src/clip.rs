@@ -1,11 +1,11 @@
 //! Polygon boolean operations: Greiner-Hormann clipping and mitered
 //! offsetting on flattened outlines.
 
-use crate::point_in_polygon;
+use crate::geometry::point_in_polygon;
 
 /// Drops duplicate and collinear points so flattened straight edges
 /// reduce back to their corners before clipping.
-pub(crate) fn simplify_polygon(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
+pub fn simplify_polygon(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     for &p in pts {
         if let Some(&last) = out.last() {
@@ -38,7 +38,7 @@ pub(crate) fn simplify_polygon(pts: &[(f64, f64)]) -> Vec<(f64, f64)> {
     if keep.len() >= 3 { keep } else { out }
 }
 
-pub(crate) fn signed_area(p: &[(f64, f64)]) -> f64 {
+pub fn signed_area(p: &[(f64, f64)]) -> f64 {
     let n = p.len();
     let mut a = 0.0;
     for i in 0..n {
@@ -49,7 +49,7 @@ pub(crate) fn signed_area(p: &[(f64, f64)]) -> f64 {
     a / 2.0
 }
 
-pub(crate) struct GhVert {
+pub struct GhVert {
     x: f64,
     y: f64,
     next: usize,
@@ -61,7 +61,7 @@ pub(crate) struct GhVert {
 }
 
 /// Builds a doubly linked ring; returns the head index.
-pub(crate) fn gh_ring(verts: &mut Vec<GhVert>, poly: &[(f64, f64)]) -> usize {
+pub fn gh_ring(verts: &mut Vec<GhVert>, poly: &[(f64, f64)]) -> usize {
     let base = verts.len();
     let n = poly.len();
     for (i, &(x, y)) in poly.iter().enumerate() {
@@ -80,7 +80,7 @@ pub(crate) fn gh_ring(verts: &mut Vec<GhVert>, poly: &[(f64, f64)]) -> usize {
 }
 
 /// Even-odd containment over a whole ring set.
-pub(crate) fn point_in_region(region: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+pub fn point_in_region(region: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
     let mut inside = false;
     for ring in region {
         if point_in_polygon(ring, x, y) {
@@ -95,7 +95,7 @@ pub(crate) fn point_in_region(region: &[Vec<(f64, f64)>], x: f64, y: f64) -> boo
 /// ring pair; rings that never cross the other region are kept or dropped
 /// whole by containment. Output renders under the even-odd rule.
 /// op: 0 = intersect, 1 = union, 2 = a minus b.
-pub(crate) fn region_clip(
+pub fn region_clip(
     ra: &[Vec<(f64, f64)>],
     rb: &[Vec<(f64, f64)>],
     op: u8,
@@ -343,7 +343,7 @@ fn region_clip_raw(
 
 /// Offsets a closed CCW polygon outward by `d` (inward for negative d)
 /// with mitered joins, beveling spikes whose miter would run away.
-pub(crate) fn offset_polygon(poly: &[(f64, f64)], d: f64) -> Vec<(f64, f64)> {
+pub fn offset_polygon(poly: &[(f64, f64)], d: f64) -> Vec<(f64, f64)> {
     let n = poly.len();
     let mut out = Vec::with_capacity(n);
     for i in 0..n {
@@ -377,7 +377,7 @@ pub(crate) fn offset_polygon(poly: &[(f64, f64)], d: f64) -> Vec<(f64, f64)> {
 /// per-segment capsules. Round joins and round end caps fall out of the
 /// cap circles, and a union can never self-intersect — the usual failure
 /// mode of offsetting both sides of a sharp corner separately.
-pub(crate) fn stroke_polyline(pts: &[(f64, f64)], half: f64) -> Vec<Vec<(f64, f64)>> {
+pub fn stroke_polyline(pts: &[(f64, f64)], half: f64) -> Vec<Vec<(f64, f64)>> {
     const ARC: usize = 8;
     use std::f64::consts::PI;
     // Decimate first: flattened beziers sample every segment finely, and

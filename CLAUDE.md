@@ -1,11 +1,19 @@
 # Ligma
 
-A lightweight Figma. Rust core compiled to WASM (`crates/ligma-core`), React
+A lightweight Figma. Rust core compiled to WASM (`crates/`), React
 chrome (`apps/web`), Hono on Cloudflare Workers (`apps/worker`, D1 + R2).
 Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
 
 ## Architecture rules
 
+- Three crates, each depending only on the one before: `ligma-render` (model,
+  geometry, text layout, drawing, SVG; no editing state), `ligma-editor`
+  (tools, selection, undo, persistence) and `ligma-web` (wasm-bindgen
+  wrapper). The first two contain no platform code: drawing goes through the
+  `Painter` trait, which each platform implements.
+- `apps/desktop` is the native app on Rune, in its own cargo workspace so the
+  web build never fetches Rune. Every menu item, shortcut and button goes
+  through `run` in `src/app.rs`. Rune is pre-release: it is pinned to a rev.
 - The engine owns all document state, tools, camera, hit-testing, undo, and
   rendering. React forwards input events and reads scene snapshots (generation
   counter); it never mutates document data itself.
@@ -20,7 +28,7 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   contract for native apps: keep it current.
 - `schema.sql` is re-run on the live database, so only add to it with
   `CREATE … IF NOT EXISTS`.
-- After changing `ligma-core`, rebuild WASM: `cd apps/web && npm run wasm`.
+- After changing anything in `crates/`, rebuild WASM: `cd apps/web && npm run wasm`.
 - Documents are versioned (`version` field); changing the format means
   bumping DOC_VERSION and adding a migration in `load_json` (see `mod v1`).
 - `./scripts/dev.sh` runs the full local stack (worker + vite).
@@ -32,6 +40,11 @@ Only hand off code that has been tested. "It compiles" is not tested.
 - E2E (real browser + real worker): `cd apps/web && npx playwright test`
   Run this for ANY change touching engine rendering, pointer interaction, or
   the API. Headless engine tests cannot catch render-path or JS-interop bugs.
+- Core unit tests: `cargo test --workspace --all-features` (text shaping sits
+  behind a feature).
 - Engine smoke tests (fast, headless): `cd apps/web && node smoke.mjs`
   (requires `wrangler dev` running in `apps/worker`).
+- Desktop app: `cd apps/desktop && cargo test`. For anything visible, also look
+  at a picture: `cargo run -- --snap out.png --scene demo`.
+  `mac/check.sh` drives the built Mac app and its real dialogs; CI runs it.
 - Worker typecheck: `cd apps/worker && npm run typecheck`.

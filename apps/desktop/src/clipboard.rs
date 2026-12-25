@@ -1,0 +1,69 @@
+//! Copying and pasting through the system clipboard, so that layers travel
+//! between documents and windows, and pictures and text come in from other
+//! apps.
+
+use rune::{ClipboardContent, ClipboardOffer, Tx};
+
+use crate::app::{State, place_files, report};
+use crate::file;
+
+/// What layers are called on the clipboard.
+const LAYERS: &str = "application/x-ligma";
+
+/// Copies the selection.
+pub fn copy(s: &mut State, tx: &mut Tx) {
+    s.engine.copy_selection();
+    let assets = s.cache.borrow().images.used(&s.engine.clipboard_image_keys());
+    let layers = file::encode(&s.engine.clipboard_json(), &assets, None);
+    tx.copy_formats(ClipboardOffer::new().mime(LAYERS, layers.clone()));
+    s.copied = Some(layers);
+}
+
+/// Pastes layers, or else whatever picture, file or text the clipboard has.
+pub fn paste(tx: &mut Tx) {
+    tx.read_clipboard_format(LAYERS, |s: &mut State, layers, tx| {
+        let layers = layers.and_then(|b| String::from_utf8(b).ok());
+        match layers {
+            Some(layers) => {
+                paste_layers(s, layers);
+                s.reveal_selection();
+            }
+            None => tx.read_clipboard(|s: &mut State, content, _| {
+                paste_content(s, content);
+                s.reveal_selection();
+            }),
+        }
+    });
+}
+
+fn paste_layers(s: &mut State, layers: String) {
+    // The engine moves its copy along with every paste, so that copies don't
+    // cover each other. Only something new replaces it.
+    if s.copied.as_ref() != Some(&layers) || s.engine.clipboard_len() == 0 {
+        let Some(doc) = file::decode(layers.clone()) else { return };
+        if !s.engine.set_clipboard_json(&doc.json) {
+            return;
+        }
+        for (key, bytes) in doc.assets {
+            s.cache.get_mut().images.insert(key, bytes);
+        }
+        s.copied = Some(layers);
+    }
+    let (vw, vh) = s.view();
+    s.engine.paste_in_view(vw, vh);
+}
+
+fn paste_content(s: &mut State, content: &ClipboardContent) {
+    if !content.files().is_empty() {
+        place_files(s, content.files(), None);
+    } else if let Some(image) = content.image() {
+        let placed = s.place_image(image.png().to_vec(), None);
+        report(s, placed);
+    } else if !content.text().trim().is_empty() {
+        let text = content.text().trim_end().replace("\r\n", "\n");
+        let (vw, vh) = s.view();
+        let (x, y) = s.to_world(vw / 2.0, vh / 2.0);
+        let (w, h) = (320.0, 24.0 * text.lines().count() as f64);
+        s.engine.add_text(&text, x - w / 2.0, y - h / 2.0, w, h);
+    }
+}

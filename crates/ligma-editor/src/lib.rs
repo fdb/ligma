@@ -1,34 +1,25 @@
-//! Ligma core: the editor engine.
+//! The editor engine.
 //!
 //! Owns the document (a tree of nodes; top-level order is z-order), the
 //! camera, the active tool's state machine, selection, undo history, and
-//! rendering. The JS side forwards raw input events and reads scene
+//! the editor canvas. The app forwards raw input events and reads scene
 //! snapshots; it never mutates document state directly.
 //!
 //! Coordinates are absolute document space everywhere, including children
 //! of groups — a group's rect is derived as the union of its children.
 
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::f64::consts::TAU;
-use wasm_bindgen::prelude::*;
-use web_sys::CanvasRenderingContext2d;
 
-mod model;
-pub use model::*;
-mod clip;
-use clip::*;
-mod tree;
-use tree::*;
-mod geometry;
-use geometry::*;
-mod text;
-use text::*;
-mod render;
-use render::*;
-mod svg;
-use svg::*;
+use ligma_render::clip::*;
+use ligma_render::geometry::*;
+pub use ligma_render::model::*;
+use ligma_render::painter::*;
+use ligma_render::render::*;
+use ligma_render::text::*;
+use ligma_render::tree::*;
+
+mod access;
+mod overlay;
 
 // v3 adds the optional `rotation` field; v2 documents load through the
 // same serde path (the field defaults to 0).
@@ -257,6 +248,43 @@ mod v1 {
     }
 }
 
+/// Parses JSON nested deeper than serde_json allows by default, which layers
+/// grouped some 60 times over already are. The limit here is far past any
+/// real document, and stops input that would exhaust the stack.
+fn parse_deep(json: &str) -> Option<serde_json::Value> {
+    const MAX_DEPTH: usize = 400;
+    let (mut depth, mut in_text, mut escaped) = (0_usize, false, false);
+    for b in json.bytes() {
+        match b {
+            _ if escaped => escaped = false,
+            b'\\' if in_text => escaped = true,
+            b'"' => in_text = !in_text,
+            b'[' | b'{' if !in_text => depth += 1,
+            b']' | b'}' if !in_text => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth > MAX_DEPTH {
+            return None;
+        }
+    }
+    let mut de = serde_json::Deserializer::from_str(json);
+    de.disable_recursion_limit();
+    let value = serde::Deserialize::deserialize(&mut de).ok()?;
+    de.end().ok()?;
+    Some(value)
+}
+
+/// Reads a document, migrating older formats forward as needed.
+fn read_document(json: &str) -> Option<Document> {
+    let value = parse_deep(json)?;
+    let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
+    if version >= 2 {
+        serde_json::from_value(value).ok()
+    } else {
+        serde_json::from_value(value).ok().map(migrate_v1)
+    }
+}
+
 fn migrate_v1(doc: v1::Document) -> Document {
     let nodes = doc
         .nodes
@@ -327,7 +355,41 @@ struct Guide {
     to: f64,
 }
 
-#[wasm_bindgen]
+/// Undo steps kept however large the document is.
+const MIN_UNDO_STEPS: usize = 20;
+/// Approximate bytes of undo history kept beyond that.
+const MAX_UNDO_WEIGHT: usize = 256 << 20;
+
+/// One entry of the undo history.
+struct Step {
+    /// The document to go back to, or `None` if only the selection changed.
+    nodes: Option<Vec<Node>>,
+    selection: Vec<u32>,
+}
+
+impl Step {
+    fn weight(&self) -> usize {
+        std::mem::size_of::<Step>()
+            + self.selection.len() * std::mem::size_of::<u32>()
+            + self.nodes.as_deref().map_or(0, doc_weight)
+    }
+}
+
+/// Roughly how many bytes a copy of these nodes takes.
+fn doc_weight(nodes: &[Node]) -> usize {
+    nodes
+        .iter()
+        .map(|n| {
+            let anchors = n.points.len() + n.inner.iter().map(Vec::len).sum::<usize>();
+            std::mem::size_of::<Node>()
+                + 256 // short strings and paints
+                + n.text.len()
+                + anchors * std::mem::size_of::<Anchor>()
+                + doc_weight(&n.children)
+        })
+        .sum()
+}
+
 pub struct Engine {
     nodes: Vec<Node>,
     next_id: u32,
@@ -343,22 +405,19 @@ pub struct Engine {
     guides: Vec<Guide>,
     editing: Option<u32>,
     pending_undo: Option<Vec<Node>>,
-    undo: Vec<Vec<Node>>,
-    redo: Vec<Vec<Node>>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
+    /// The selection as the undo history last knew it.
+    settled: Vec<u32>,
+    /// An edit was recorded since; the selection it left belongs to it.
+    edited: bool,
     clipboard: Vec<Node>,
-    /// Wrapped lines per text node, captured during canvas rendering
-    /// (the only place real text measurement exists). SVG export reads
-    /// this so its line breaks match what the user saw.
-    text_layouts: RefCell<HashMap<u32, Vec<String>>>,
     generation: u32,
     doc_generation: u32,
 }
 
-#[wasm_bindgen]
 impl Engine {
-    #[wasm_bindgen(constructor)]
     pub fn new() -> Engine {
-        console_error_panic_hook::set_once();
         Engine {
             nodes: Vec::new(),
             next_id: 1,
@@ -376,8 +435,9 @@ impl Engine {
             pending_undo: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            settled: Vec::new(),
+            edited: false,
             clipboard: Vec::new(),
-            text_layouts: RefCell::new(HashMap::new()),
             generation: 0,
             doc_generation: 0,
         }
@@ -422,22 +482,7 @@ impl Engine {
 
     /// Loads a document, migrating older formats forward as needed.
     pub fn load_json(&mut self, json: &str) -> bool {
-        let value: serde_json::Value = match serde_json::from_str(json) {
-            Ok(v) => v,
-            Err(_) => return false,
-        };
-        let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
-        let doc = if version >= 2 {
-            match serde_json::from_value::<Document>(value) {
-                Ok(d) => d,
-                Err(_) => return false,
-            }
-        } else {
-            match serde_json::from_value::<v1::Document>(value) {
-                Ok(d) => migrate_v1(d),
-                Err(_) => return false,
-            }
-        };
+        let Some(doc) = read_document(json) else { return false };
         self.nodes = doc.nodes;
         self.next_id = doc.next_id;
         recompute_group_bounds(&mut self.nodes);
@@ -446,6 +491,8 @@ impl Engine {
         self.path_edit = None;
         self.undo.clear();
         self.redo.clear();
+        self.settled.clear();
+        self.edited = false;
         self.touch();
         true
     }
@@ -1080,6 +1127,7 @@ impl Engine {
 
     /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect placement.
     pub fn pointer_down(&mut self, sx: f64, sy: f64, shift: bool, alt: bool, ctrl: bool) {
+        self.settle_selection();
         let (x, y) = self.to_world(sx, sy);
         match self.tool {
             Tool::Hand => {
@@ -1127,24 +1175,32 @@ impl Engine {
                     // A deep-selected child stays the drag target while the
                     // pointer is over it, instead of popping back out to
                     // its group.
+                    let under_pointer = |s: u32| {
+                        find_node(&self.nodes, s)
+                            .is_some_and(|n| n.visible && !n.locked && self.node_hit(n, x, y))
+                    };
                     let id = self
                         .selection
                         .iter()
                         .copied()
                         .find(|&s| {
-                            s != id
-                                && is_within(&self.nodes, id, s)
-                                && find_node(&self.nodes, s)
-                                    .map_or(false, |n| self.node_hit(n, x, y))
+                            s != id && is_within(&self.nodes, id, s) && under_pointer(s)
                         })
                         .unwrap_or(id);
+                    // So does a selected layer that another one covers. A
+                    // click without a drag still selects the one on top.
+                    let covered = !alt
+                        && self
+                            .selection
+                            .iter()
+                            .any(|&s| !is_within(&self.nodes, s, id) && under_pointer(s));
                     if shift {
                         if let Some(i) = self.selection.iter().position(|&s| s == id) {
                             self.selection.remove(i);
                         } else {
                             self.selection.push(id);
                         }
-                    } else if !self.selection.contains(&id) {
+                    } else if !covered && !self.selection.contains(&id) {
                         self.selection = vec![id];
                     }
                     self.begin_mutation();
@@ -1625,10 +1681,7 @@ impl Engine {
                     self.pending_undo = None;
                     // A plain click on one node of a multi-selection
                     // narrows the selection to it (Figma behavior).
-                    if pressed != 0
-                        && self.selection.len() > 1
-                        && self.selection.contains(&pressed)
-                    {
+                    if pressed != 0 {
                         self.selection = vec![pressed];
                     }
                 }
@@ -1742,6 +1795,7 @@ impl Engine {
     // ----- selection -----
 
     pub fn select(&mut self, id: u32, shift: bool) {
+        self.settle_selection();
         if shift {
             if let Some(i) = self.selection.iter().position(|&s| s == id) {
                 self.selection.remove(i);
@@ -1755,6 +1809,7 @@ impl Engine {
     }
 
     pub fn clear_selection(&mut self) {
+        self.settle_selection();
         self.selection.clear();
         self.touch();
     }
@@ -1773,6 +1828,7 @@ impl Engine {
     // pushes the staged snapshot onto the undo stack.
 
     pub fn begin_edit(&mut self) {
+        self.settle_selection();
         self.pending_undo = Some(self.nodes.clone());
     }
 
@@ -1783,10 +1839,7 @@ impl Engine {
     }
 
     pub fn commit_edit(&mut self) {
-        if let Some(snap) = self.pending_undo.take() {
-            self.undo.push(snap);
-            self.redo.clear();
-        }
+        self.commit_mutation();
         self.touch();
     }
 
@@ -2038,17 +2091,39 @@ impl Engine {
 
     pub fn set_text(&mut self, id: u32, text: &str) {
         self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            n.text = text.to_string();
-            // Spans address char offsets; clamp them to the new text.
-            let len = n.text.chars().count();
-            for s in &mut n.spans {
-                s.start = s.start.min(len);
-                s.len = s.len.min(len - s.start);
-            }
-            n.spans.retain(|s| s.len > 0);
-        }
+        self.apply_text(id, text);
         self.touch();
+    }
+
+    /// Text change while typing: no undo snapshot; wrap the session in
+    /// begin_edit/commit_edit (same contract as set_field_live).
+    pub fn set_text_live(&mut self, id: u32, text: &str) {
+        self.apply_text(id, text);
+        self.touch_doc();
+        self.touch();
+    }
+
+    /// Replaces a node's text, keeping the style of every character that
+    /// stays. Inserted characters take the style of the one before them.
+    fn apply_text(&mut self, id: u32, text: &str) {
+        let Some(n) = find_node_mut(&mut self.nodes, id) else { return };
+        if !n.spans.is_empty() {
+            let old: Vec<char> = n.text.chars().collect();
+            let new: Vec<char> = text.chars().collect();
+            let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let tail = old[head..]
+                .iter()
+                .rev()
+                .zip(new[head..].iter().rev())
+                .take_while(|(a, b)| a == b)
+                .count();
+            let mut styles = char_styles(n);
+            let typed = head.checked_sub(1).or(Some(0)).and_then(|i| styles.get(i)).cloned().unwrap_or_default();
+            let inserted = new.len() - head - tail;
+            styles.splice(head..old.len() - tail, std::iter::repeat(typed).take(inserted));
+            n.spans = run_length_spans(&styles);
+        }
+        n.text = text.to_string();
     }
 
     /// Replaces a text node's content and spans together, as one undo
@@ -2684,22 +2759,18 @@ impl Engine {
     /// Aligns selected nodes within their joint bounding box.
     /// Modes: left, hcenter, right, top, vcenter, bottom.
     pub fn align_selection(&mut self, mode: &str) {
-        if self.selection.len() < 2 {
-            return;
-        }
-        let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection.clone()) else {
-            return;
-        };
+        let Some((bx, by, bx2, by2)) = self.align_box() else { return };
         self.snapshot_now();
         for id in self.selection.clone() {
             if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                let (x, y, x2, y2) = n.world_aabb();
                 let (dx, dy) = match mode {
-                    "left" => (bx - n.x, 0.0),
-                    "hcenter" => ((bx + bx2) / 2.0 - (n.x + n.w / 2.0), 0.0),
-                    "right" => (bx2 - (n.x + n.w), 0.0),
-                    "top" => (0.0, by - n.y),
-                    "vcenter" => (0.0, (by + by2) / 2.0 - (n.y + n.h / 2.0)),
-                    "bottom" => (0.0, by2 - (n.y + n.h)),
+                    "left" => (bx - x, 0.0),
+                    "hcenter" => ((bx + bx2 - x - x2) / 2.0, 0.0),
+                    "right" => (bx2 - x2, 0.0),
+                    "top" => (0.0, by - y),
+                    "vcenter" => (0.0, (by + by2 - y - y2) / 2.0),
+                    "bottom" => (0.0, by2 - y2),
                     _ => (0.0, 0.0),
                 };
                 shift_subtree(n, dx, dy);
@@ -2707,6 +2778,21 @@ impl Engine {
         }
         recompute_group_bounds(&mut self.nodes);
         self.touch();
+    }
+
+    pub fn can_align(&self) -> bool {
+        self.align_box().is_some()
+    }
+
+    /// What layers align to: each other, or for a single one its frame.
+    fn align_box(&self) -> Option<(f64, f64, f64, f64)> {
+        match self.selection[..] {
+            [] => None,
+            [id] => parent_of(&self.nodes, id)
+                .filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component))
+                .map(Node::world_aabb),
+            _ => self.selection_bbox(&self.selection),
+        }
     }
 
     /// Distributes 3+ selected nodes with equal gaps along an axis ("h"/"v").
@@ -2720,7 +2806,8 @@ impl Engine {
             .iter()
             .filter_map(|&id| {
                 find_node(&self.nodes, id).map(|n| {
-                    if horizontal { (id, n.x, n.w) } else { (id, n.y, n.h) }
+                    let (x, y, x2, y2) = n.world_aabb();
+                    if horizontal { (id, x, x2 - x) } else { (id, y, y2 - y) }
                 })
             })
             .collect();
@@ -2893,6 +2980,19 @@ impl Engine {
         id
     }
 
+    /// Adds a text with its box at (x, y).
+    pub fn add_text(&mut self, text: &str, x: f64, y: f64, w: f64, h: f64) -> u32 {
+        self.snapshot_now();
+        let id = self.add_node(NodeKind::Text, x, y, w.max(1.0), h.max(1.0));
+        if let Some(n) = find_node_mut(&mut self.nodes, id) {
+            n.text = text.to_string();
+            round_subtree(n);
+        }
+        self.selection = vec![id];
+        self.touch();
+        id
+    }
+
     /// Moves a node to a new parent (0 = the root list), inserted before
     /// the sibling `before` in that parent's child list (0 = append, i.e.
     /// topmost). Children keep absolute coordinates, so nothing shifts.
@@ -3028,14 +3128,75 @@ impl Engine {
             shift_subtree(n, 16.0, 16.0);
         }
         let mut new_ids = Vec::new();
-        for n in self.clipboard.clone() {
-            let mut copy = n;
-            assign_fresh_ids(&mut copy, &mut self.next_id);
+        let mut copies = self.clipboard.clone();
+        for copy in &mut copies {
+            assign_fresh_ids(copy, &mut self.next_id);
             new_ids.push(copy.id);
-            self.nodes.push(copy);
         }
+        self.nodes.extend(copies);
         self.selection = new_ids;
         self.touch();
+    }
+
+    /// Pastes where the person is working: into the selected frame, or next
+    /// to the selected layer inside its frame, and always within the `vw` by
+    /// `vh` view. Copied frames stay at the top level.
+    pub fn paste_in_view(&mut self, vw: f64, vh: f64) {
+        let is_frame = |n: &Node| matches!(n.kind, NodeKind::Frame | NodeKind::Component);
+        let target = match self.selection[..] {
+            [id] if !self.clipboard.iter().any(is_frame) => find_node(&self.nodes, id)
+                .filter(|n| is_frame(n))
+                .or_else(|| parent_of(&self.nodes, id).filter(|p| is_frame(p)))
+                .map(|f| (f.id, f.world_aabb())),
+            _ => None,
+        };
+        self.paste_clipboard();
+        let ids = self.selection.clone();
+        let Some((x, y, x2, y2)) = self.selection_bbox(&ids) else { return };
+        let (left, top) = self.to_world(0.0, 0.0);
+        let (right, bottom) = self.to_world(vw, vh);
+        let apart = |a: (f64, f64, f64, f64)| x2 <= a.0 || x >= a.2 || y2 <= a.1 || y >= a.3;
+        // A frame that is itself out of view still takes what is pasted.
+        let room = target.map(|t| t.1).unwrap_or((left, top, right, bottom));
+        if apart(room) {
+            let dx = ((room.0 + room.2 - x - x2) / 2.0).round();
+            let dy = ((room.1 + room.3 - y - y2) / 2.0).round();
+            // The clipboard moves along, so that the next paste cascades.
+            for n in &mut self.clipboard {
+                shift_subtree(n, dx, dy);
+            }
+            for &id in &ids {
+                if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                    shift_subtree(n, dx, dy);
+                }
+            }
+        }
+        if let Some((frame, _)) = target {
+            let at = self.nodes.len() - ids.len();
+            let pasted = self.nodes.split_off(at);
+            if let Some(f) = find_node_mut(&mut self.nodes, frame) {
+                f.children.extend(pasted);
+            }
+            recompute_group_bounds(&mut self.nodes);
+        }
+        self.touch();
+    }
+
+    /// The copied nodes as a document, for other windows and programs.
+    pub fn clipboard_json(&self) -> String {
+        serde_json::to_string(&Document {
+            version: DOC_VERSION,
+            nodes: self.clipboard.clone(),
+            next_id: self.next_id,
+        })
+        .unwrap_or_else(|_| EMPTY_DOC.to_string())
+    }
+
+    /// Takes nodes copied elsewhere, to be pasted with `paste_clipboard`.
+    pub fn set_clipboard_json(&mut self, json: &str) -> bool {
+        let Some(doc) = read_document(json).filter(|d| !d.nodes.is_empty()) else { return false };
+        self.clipboard = doc.nodes;
+        true
     }
 
     pub fn clipboard_len(&self) -> usize {
@@ -3112,6 +3273,7 @@ impl Engine {
             Some(_) => return false,
             None => chain[0],
         };
+        self.settle_selection();
         self.selection = vec![next];
         self.touch();
         true
@@ -3164,272 +3326,65 @@ impl Engine {
 
     // ----- export rendering -----
 
-    /// Renders one node's subtree at `scale` into a context whose canvas is
-    /// sized ceil(w*scale) × ceil(h*scale). Transparent background; no
-    /// selection chrome.
-    pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
+    /// Draws one node's subtree at `scale`, with the node's top-left at the
+    /// origin. Transparent background; no selection chrome.
+    pub fn render_export(&self, p: &mut dyn Painter, id: u32, scale: f64) {
         if let Some(n) = find_node(&self.nodes, id) {
-            let _ = ctx.set_transform(scale, 0.0, 0.0, scale, -n.x * scale, -n.y * scale);
-            draw_node(ctx, n, 1.0, scale, &self.text_layouts, &self.nodes, 0, None);
+            p.push_transform(Affine::scale(scale, scale).then_inner(Affine::translate(-n.x, -n.y)));
+            let scene = Scene { root: &self.nodes, zoom: scale, skip_text: None, visible: None };
+            draw_node(p, n, 1.0, &scene, 0);
+            p.pop();
         }
     }
 
     /// Serializes one node's subtree as a standalone SVG document.
-    pub fn export_svg(&self, id: u32) -> String {
-        let Some(n) = find_node(&self.nodes, id) else {
-            return String::new();
-        };
-        let mut out = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
-            w = n.w,
-            h = n.h
-        );
-        svg_node(n, -n.x, -n.y, &mut out, &self.text_layouts.borrow(), &self.nodes, 0);
-        out.push_str("</svg>");
-        out
+    pub fn export_svg(&self, id: u32, measure: &mut dyn TextMeasure) -> String {
+        ligma_render::svg::export_svg(&self.nodes, id, measure).unwrap_or_default()
     }
 
     // ----- undo -----
 
     pub fn undo(&mut self) {
-        if let Some(prev) = self.undo.pop() {
-            self.redo.push(std::mem::replace(&mut self.nodes, prev));
-            self.retain_valid_selection();
-            self.validate_path_edit();
-            self.touch_doc();
-            self.touch();
+        self.settle_selection();
+        if let Some(step) = self.undo.pop() {
+            let back = self.restore(step);
+            self.redo.push(back);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(next) = self.redo.pop() {
-            self.undo.push(std::mem::replace(&mut self.nodes, next));
-            self.retain_valid_selection();
-            self.validate_path_edit();
-            self.touch_doc();
-            self.touch();
+        self.settle_selection();
+        if let Some(step) = self.redo.pop() {
+            let back = self.restore(step);
+            self.undo.push(back);
         }
     }
 
-    // ----- rendering -----
+    /// Goes to a step of the history, and returns the step that leads back.
+    fn restore(&mut self, step: Step) -> Step {
+        let selection = std::mem::replace(&mut self.selection, step.selection);
+        let nodes = step.nodes.map(|nodes| {
+            self.touch_doc();
+            std::mem::replace(&mut self.nodes, nodes)
+        });
+        self.retain_valid_selection();
+        self.validate_path_edit();
+        self.settled = self.selection.clone();
+        self.edited = false;
+        self.touch();
+        Step { nodes, selection }
+    }
 
-    pub fn render(&self, ctx: &CanvasRenderingContext2d, width: f64, height: f64, dpr: f64) {
-        let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        ctx.set_fill_style_str("#e9e9ec");
-        ctx.fill_rect(0.0, 0.0, width, height);
-
-        let _ = ctx.translate(self.pan_x, self.pan_y);
-        let _ = ctx.scale(self.zoom, self.zoom);
-
-        for n in &self.nodes {
-            // A text node under inline editing renders in the DOM overlay
-            // instead, however deeply nested. (Frames being renamed keep
-            // their body; only the label pass skips them.)
-            draw_node(ctx, n, 1.0, self.zoom, &self.text_layouts, &self.nodes, 0, self.editing);
-        }
-        ctx.set_global_alpha(1.0);
-
-        // Hover highlight.
-        if let Some(id) = self.hovered {
-            if !self.selection.contains(&id) {
-                if let Some(n) = find_node(&self.nodes, id) {
-                    ctx.set_stroke_style_str("#38bdf8");
-                    ctx.set_line_width(1.5 / self.zoom);
-                    stroke_node_outline(ctx, n);
-                }
-            }
-        }
-
-        // Selection outlines, then resize handles on the joint bbox.
-        // Vector-edit mode replaces this chrome with anchors and handles.
-        if self.path_edit.is_none() {
-            for &id in &self.selection {
-                if let Some(n) = find_node(&self.nodes, id) {
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.set_line_width(1.5 / self.zoom);
-                    stroke_node_outline(ctx, n);
-                }
-            }
-            if let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) {
-                ctx.set_stroke_style_str("#0ea5e9");
-                if self.selection.len() > 1 {
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(bx, by, bx2 - bx, by2 - by);
-                }
-                let hs = 7.0 / self.zoom;
-                for &(hx, hy) in &HANDLES[..4] {
-                    let (px, py) =
-                        (bx + hx * (bx2 - bx) - hs / 2.0, by + hy * (by2 - by) - hs / 2.0);
-                    ctx.set_fill_style_str("#ffffff");
-                    ctx.fill_rect(px, py, hs, hs);
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(px, py, hs, hs);
-                }
-            }
-        }
-
-        // Vector-edit chrome: outline, anchors (filled when selected),
-        // handle spokes and dots for selected anchors, anchor marquee.
-        if let Some(pe) = &self.path_edit {
-            if let Some(n) = find_node(&self.nodes, pe.id) {
-                ctx.set_stroke_style_str("#0ea5e9");
-                ctx.set_line_width(1.0 / self.zoom);
-                trace_path(ctx, &n.points, n.closed);
-                ctx.stroke();
-                // Hovered segment: a brighter stroke plus the midpoint dot
-                // that inserts a new anchor when clicked.
-                if let (PathDrag::None, Some(i)) = (&pe.drag, pe.hover_seg) {
-                    if i < segment_count(&n.points, n.closed) {
-                        let a = &n.points[i];
-                        let b = &n.points[(i + 1) % n.points.len()];
-                        ctx.set_stroke_style_str("#7dd3fc");
-                        ctx.set_line_width(2.0 / self.zoom);
-                        ctx.begin_path();
-                        ctx.move_to(a.x, a.y);
-                        ctx.bezier_curve_to(a.hx_out, a.hy_out, b.hx_in, b.hy_in, b.x, b.y);
-                        ctx.stroke();
-                        let (mx, my) = segment_midpoint(&n.points, i);
-                        ctx.set_fill_style_str("#ffffff");
-                        ctx.set_stroke_style_str("#0ea5e9");
-                        ctx.set_line_width(1.0 / self.zoom);
-                        ctx.begin_path();
-                        let _ = ctx.arc(mx, my, 4.0 / self.zoom, 0.0, TAU);
-                        ctx.fill();
-                        ctx.stroke();
-                    }
-                }
-                for &i in &pe.selected {
-                    if let Some(a) = n.points.get(i) {
-                        for (hx, hy) in [(a.hx_in, a.hy_in), (a.hx_out, a.hy_out)] {
-                            if hx != a.x || hy != a.y {
-                                ctx.set_stroke_style_str("#a1a1aa");
-                                ctx.set_line_width(1.0 / self.zoom);
-                                ctx.begin_path();
-                                ctx.move_to(a.x, a.y);
-                                ctx.line_to(hx, hy);
-                                ctx.stroke();
-                                ctx.set_fill_style_str("#ffffff");
-                                ctx.set_stroke_style_str("#0ea5e9");
-                                ctx.begin_path();
-                                let _ = ctx.arc(hx, hy, 3.5 / self.zoom, 0.0, TAU);
-                                ctx.fill();
-                                ctx.stroke();
-                            }
-                        }
-                    }
-                }
-                let hs = 7.0 / self.zoom;
-                ctx.set_line_width(1.0 / self.zoom);
-                for (i, a) in n.points.iter().enumerate() {
-                    let sel = pe.selected.contains(&i);
-                    ctx.set_fill_style_str(if sel { "#0ea5e9" } else { "#ffffff" });
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.fill_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                    ctx.stroke_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                }
-                if let PathDrag::Marquee { ox, oy, cx, cy } = pe.drag {
-                    ctx.set_fill_style_str("rgba(14, 165, 233, 0.08)");
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.set_line_width(1.0 / self.zoom);
-                    let (mx, my) = (ox.min(cx), oy.min(cy));
-                    let (mw, mh) = ((cx - ox).abs(), (cy - oy).abs());
-                    ctx.fill_rect(mx, my, mw, mh);
-                    ctx.stroke_rect(mx, my, mw, mh);
-                }
-                // Transform box around a multi-anchor selection: corner
-                // handles scale; the ring outside them rotates.
-                if let Some((bx, by, bx2, by2)) = anchors_bbox(n, &pe.selected) {
-                    ctx.set_stroke_style_str("#0ea5e9");
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(bx, by, bx2 - bx, by2 - by);
-                    let hs = 7.0 / self.zoom;
-                    for (cx, cy) in [(bx, by), (bx2, by), (bx2, by2), (bx, by2)] {
-                        ctx.set_fill_style_str("#ffffff");
-                        ctx.fill_rect(cx - hs / 2.0, cy - hs / 2.0, hs, hs);
-                        ctx.stroke_rect(cx - hs / 2.0, cy - hs / 2.0, hs, hs);
-                    }
-                }
-            }
-        }
-
-        // Marquee.
-        if let Drag::Marquee { ox, oy, cx, cy, .. } = self.drag {
-            ctx.set_fill_style_str("rgba(14, 165, 233, 0.08)");
-            ctx.set_stroke_style_str("#0ea5e9");
-            ctx.set_line_width(1.0 / self.zoom);
-            let (mx, my) = (ox.min(cx), oy.min(cy));
-            let (mw, mh) = ((cx - ox).abs(), (cy - oy).abs());
-            ctx.fill_rect(mx, my, mw, mh);
-            ctx.stroke_rect(mx, my, mw, mh);
-        }
-
-        // Snap guides.
-        for g in &self.guides {
-            ctx.set_stroke_style_str("#f43f5e");
-            ctx.set_line_width(1.0 / self.zoom);
-            ctx.begin_path();
-            if g.vertical {
-                ctx.move_to(g.pos, g.from);
-                ctx.line_to(g.pos, g.to);
-            } else {
-                ctx.move_to(g.from, g.pos);
-                ctx.line_to(g.to, g.pos);
-            }
-            ctx.stroke();
-        }
-
-        // In-progress pen path: segments so far, a rubber band to the
-        // cursor, anchor dots, and a ring on the first anchor once the
-        // path can be closed by clicking it.
-        if let Some(pen) = &self.pen {
-            if !pen.anchors.is_empty() {
-                ctx.set_stroke_style_str("#0ea5e9");
-                ctx.set_line_width(1.5 / self.zoom);
-                trace_path(ctx, &pen.anchors, false);
-                if !pen.dragging {
-                    let last = pen.anchors.last().unwrap();
-                    ctx.bezier_curve_to(
-                        last.hx_out,
-                        last.hy_out,
-                        pen.cur.0,
-                        pen.cur.1,
-                        pen.cur.0,
-                        pen.cur.1,
-                    );
-                }
-                ctx.stroke();
-                let hs = 6.0 / self.zoom;
-                for (i, a) in pen.anchors.iter().enumerate() {
-                    ctx.set_fill_style_str("#ffffff");
-                    ctx.fill_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                    ctx.set_line_width(1.0 / self.zoom);
-                    ctx.stroke_rect(a.x - hs / 2.0, a.y - hs / 2.0, hs, hs);
-                    if i == 0 && pen.anchors.len() >= 2 {
-                        ctx.begin_path();
-                        let _ = ctx.arc(a.x, a.y, 6.0 / self.zoom, 0.0, TAU);
-                        ctx.stroke();
-                    }
-                }
-            }
-        }
-
-        // Frame labels are drawn in screen space so they stay readable at
-        // any zoom level.
-        let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        ctx.set_font("11px 'Hanken Grotesk', sans-serif");
-        ctx.set_text_baseline("alphabetic");
-        for n in &self.nodes {
-            if n.kind == NodeKind::Frame && n.visible && self.editing != Some(n.id) {
-                let selected = self.selection.contains(&n.id);
-                ctx.set_fill_style_str(if selected { "#0284c7" } else { "#71717a" });
-                // Above the visual (rotated) box, not the local one.
-                let (nx, ny, _, _) = n.world_aabb();
-                let _ = ctx.fill_text(
-                    &n.name,
-                    nx * self.zoom + self.pan_x,
-                    ny * self.zoom + self.pan_y - 6.0,
-                );
-            }
+    /// Records a changed selection as an undo step of its own, so that undo
+    /// after a misclick brings the selection back instead of taking away the
+    /// last edit. Everything that changes the selection or the document calls
+    /// this first. The document stays the same, so redo stays possible.
+    fn settle_selection(&mut self) {
+        if std::mem::take(&mut self.edited) {
+            self.settled = self.selection.clone();
+        } else if self.settled != self.selection {
+            let selection = std::mem::replace(&mut self.settled, self.selection.clone());
+            self.undo.push(Step { nodes: None, selection });
         }
     }
 
@@ -3625,8 +3580,17 @@ impl Engine {
         // (delta, snapped position, other box span on the perpendicular axis)
         let mut best_x: Option<(f64, f64, f64, f64)> = None;
         let mut best_y: Option<(f64, f64, f64, f64)> = None;
-        for n in &self.nodes {
-            if !n.visible || moved_ids.contains(&n.id) {
+        // The top level, and inside a frame or group the neighbours there. A
+        // group around the moved layers moves along, so it is no guide.
+        let parent = moved_ids.first().and_then(|&id| parent_of(&self.nodes, id));
+        let frame = parent.filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component));
+        let siblings = parent.map_or(&[][..], |p| &p.children);
+        let moves_along = |n: &Node| {
+            !matches!(n.kind, NodeKind::Frame | NodeKind::Component)
+                && moved_ids.iter().any(|&id| find_node(&n.children, id).is_some())
+        };
+        for n in self.nodes.iter().chain(frame).chain(siblings) {
+            if !n.visible || moved_ids.contains(&n.id) || moves_along(n) {
                 continue;
             }
             let (nx, ny, nx2, ny2) = n.world_aabb();
@@ -3762,17 +3726,38 @@ impl Engine {
 
     fn commit_mutation(&mut self) {
         if let Some(snap) = self.pending_undo.take() {
-            self.undo.push(snap);
-            self.redo.clear();
+            self.push_undo(snap);
             self.touch_doc();
         }
     }
 
     /// Immediate snapshot for one-shot edits (panel fields, delete, nudge).
     fn snapshot_now(&mut self) {
-        self.undo.push(self.nodes.clone());
-        self.redo.clear();
+        self.settle_selection();
+        self.push_undo(self.nodes.clone());
         self.touch_doc();
+    }
+
+    /// Records an undo step. Each step is a whole copy of the document, so
+    /// the oldest ones go once the history holds too much; the most recent
+    /// steps always stay.
+    fn push_undo(&mut self, snap: Vec<Node>) {
+        self.undo.push(Step { nodes: Some(snap), selection: self.settled.clone() });
+        self.edited = true;
+        self.redo.clear();
+        let mut weight = 0;
+        let mut edits = 0;
+        let keep = self
+            .undo
+            .iter()
+            .rev()
+            .take_while(|step| {
+                weight += step.weight();
+                edits += usize::from(step.nodes.is_some());
+                edits <= MIN_UNDO_STEPS || weight <= MAX_UNDO_WEIGHT
+            })
+            .count();
+        self.undo.drain(..self.undo.len() - keep);
     }
 
     fn touch(&mut self) {

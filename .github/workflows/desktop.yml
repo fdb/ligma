@@ -1,0 +1,48 @@
+name: Desktop app
+
+on:
+  push:
+    branches: [main]
+    paths: [apps/desktop/**, crates/**, .github/workflows/desktop.yml]
+  pull_request:
+    paths: [apps/desktop/**, crates/**, .github/workflows/desktop.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
+      - name: Test
+        working-directory: apps/desktop
+        run: cargo test --locked
+      - name: Build Ligma.app
+        run: ./apps/desktop/bundle-mac.sh
+      - name: Pack
+        run: ditto -c -k --keepParent apps/desktop/target/Ligma.app Ligma.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Ligma-mac
+          path: Ligma.zip
+      - name: Save, export and open through the real dialogs
+        timeout-minutes: 5
+        run: ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pictures
+          path: checked

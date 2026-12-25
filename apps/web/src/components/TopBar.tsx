@@ -76,7 +76,7 @@ export function TopBar({
   const multi = scene.selection.length >= 2;
   const align = (mode: string) => ({
     label: `Align ${mode === "hcenter" ? "horizontal centers" : mode === "vcenter" ? "vertical centers" : mode}`,
-    disabled: !multi,
+    disabled: !engine.can_align(),
     action: () => engine.align_selection(mode),
   });
 
@@ -116,7 +116,10 @@ export function TopBar({
           label: "Paste",
           shortcut: "⌘V",
           disabled: engine.clipboard_len() === 0,
-          action: () => engine.paste_clipboard(),
+          action: () => {
+            const { w, h } = viewport();
+            engine.paste_in_view(w, h);
+          },
         },
         {
           label: "Duplicate",
