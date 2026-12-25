@@ -102,8 +102,9 @@ Apple silicon and Intel Macs, macOS 13 and later.
 - `git tag v0.2.0 && git push origin v0.2.0` releases a version. The tag decides the
   version number, and `v0.2.0-beta.1` becomes a pre-release. The newest one is
   always at `releases/latest/download/Ligma.dmg`.
-- A nightly is built at 02:17 UTC if `apps/desktop` or `crates` changed on `main`.
-  It replaces `releases/download/nightly/Ligma-nightly.dmg`.
+- A nightly is built whenever `apps/desktop` or `crates` changes on `main`, and at
+  02:17 UTC if that failed. It replaces
+  `releases/download/nightly/Ligma-nightly.dmg`.
 - Running the workflow by hand on any other branch makes a signed test build. It
   stays with the run and is not released.
 
