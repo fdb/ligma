@@ -39,8 +39,10 @@ jobs:
           name: Ligma-mac
           path: Ligma.zip
       - name: Save, export and open through the real dialogs
-        timeout-minutes: 5
-        run: ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+        timeout-minutes: 12
+        run: |
+          ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+          for i in 1 2 3 4; do ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked; sleep 2; done # TEMPORARY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
