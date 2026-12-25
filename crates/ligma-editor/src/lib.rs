@@ -19,11 +19,16 @@ use ligma_render::text::*;
 use ligma_render::tree::*;
 
 mod access;
+mod copies;
 mod import;
 mod merge;
+mod navigate;
 mod overlay;
+mod resize;
 mod spacing;
 mod sync;
+
+use resize::{Grip, settle_box};
 
 pub use import::Imported;
 pub use sync::Update;
@@ -73,19 +78,16 @@ impl Tool {
     }
 }
 
-/// Corner handles, clockwise from top-left.
-/// Resize handles: four corners (drawn as squares) then four mid-edge
-/// grab bands (top, right, bottom, left — invisible, the whole edge).
-const HANDLES: [(f64, f64); 8] = [
-    (0.0, 0.0),
-    (1.0, 0.0),
-    (1.0, 1.0),
-    (0.0, 1.0),
-    (0.5, 0.0),
-    (1.0, 0.5),
-    (0.5, 1.0),
-    (0.0, 0.5),
-];
+/// The keys held during a pointer event. `ctrl` is Cmd on a Mac.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub alt: bool,
+    pub ctrl: bool,
+}
+
+/// How far the pointer travels on screen before a press on a layer moves it.
+const DRAG_START: f64 = 3.0;
 
 enum Drag {
     None,
@@ -108,18 +110,7 @@ enum Drag {
         /// a multi-selection narrows the selection to it on release.
         pressed: u32,
     },
-    Resize {
-        /// Clones of the selected nodes at drag start; live values are
-        /// recomputed from these so repeated scaling never accumulates error.
-        starts: Vec<Node>,
-        bx: f64,
-        by: f64,
-        bw: f64,
-        bh: f64,
-        handle: usize,
-        ox: f64,
-        oy: f64,
-    },
+    Resize(Grip),
     /// Rotating the selection around its bounding box center (drag starts
     /// in the ring just outside a corner handle).
     Rotate {
@@ -370,6 +361,7 @@ struct SceneInfo<'a> {
 
 /// A snap guide produced while dragging: a vertical or horizontal line in
 /// world space, spanning the snapped boxes.
+#[derive(Clone, PartialEq)]
 struct Guide {
     vertical: bool,
     pos: f64,
@@ -461,6 +453,8 @@ pub struct Engine {
     gaps: Vec<Guide>,
     editing: Option<u32>,
     pending_undo: Option<Vec<Node>>,
+    /// Whether edits join one undo step, and if so whether it has begun.
+    joined: Option<bool>,
     undo: Vec<Step>,
     redo: Vec<Step>,
     /// The selection as the undo history last knew it.
@@ -468,6 +462,9 @@ pub struct Engine {
     /// An edit was recorded since; the selection it left belongs to it.
     edited: bool,
     clipboard: Vec<Node>,
+    copied: Option<copies::Copied>,
+    /// A layer whose look can be pasted onto others.
+    style: Option<Node>,
     /// What the last merges could not combine, until someone decides.
     conflicts: Vec<merge::Conflict>,
     /// The document before and after each merge that some undo step
@@ -497,11 +494,14 @@ impl Engine {
             gaps: Vec::new(),
             editing: None,
             pending_undo: None,
+            joined: None,
             undo: Vec::new(),
             redo: Vec::new(),
             settled: Vec::new(),
             edited: false,
             clipboard: Vec::new(),
+            copied: None,
+            style: None,
             conflicts: Vec::new(),
             merges: Vec::new(),
             forgotten_merges: 0,
@@ -558,6 +558,7 @@ impl Engine {
         self.path_edit = None;
         self.undo.clear();
         self.redo.clear();
+        self.copied = None;
         self.settled.clear();
         self.edited = false;
         self.conflicts.clear();
@@ -1212,23 +1213,13 @@ impl Engine {
                 // Resize handles take priority, then frame labels, then
                 // nodes, then marquee.
                 if let Some(handle) = self.handle_at(sx, sy) {
-                    let ids = self.selection.clone();
-                    let (bx, by, bx2, by2) = self.selection_bbox(&ids).unwrap();
+                    let (from, turn) = self.selection_box().unwrap();
                     let starts: Vec<Node> =
-                        ids.iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
+                        self.tops().iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
                     self.begin_mutation();
-                    self.drag = Drag::Resize {
-                        starts,
-                        bx,
-                        by,
-                        bw: bx2 - bx,
-                        bh: by2 - by,
-                        handle,
-                        ox: x,
-                        oy: y,
-                    };
+                    self.drag = Drag::Resize(Grip { starts, from, turn, handle, ox: x, oy: y });
                 } else if self.rotate_zone_at(sx, sy) {
-                    let ids = self.selection.clone();
+                    let ids = self.tops();
                     let (bx, by, bx2, by2) = self.selection_bbox(&ids).unwrap();
                     let starts: Vec<Node> =
                         ids.iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
@@ -1241,7 +1232,9 @@ impl Engine {
                         a0: (y - cy).atan2(x - cx),
                         moved: false,
                     };
-                } else if let Some(id) = self.hit_test(x, y).or_else(|| self.frame_label_hit(sx, sy)) {
+                } else if let Some(id) = if ctrl { self.deepest_at(x, y) } else { self.hit_near(x, y) }
+                    .or_else(|| self.frame_label_hit(sx, sy))
+                {
                     // A deep-selected child stays the drag target while the
                     // pointer is over it, instead of popping back out to
                     // its group.
@@ -1277,24 +1270,9 @@ impl Engine {
                     // Option-drag: duplicate in place and drag the copies;
                     // the originals stay put.
                     if alt {
-                        let mut new_ids = Vec::new();
-                        for sid in self.selection.clone() {
-                            if let Some(path) = path_to(&self.nodes, sid) {
-                                let index = *path.last().unwrap();
-                                let list = list_at(&mut self.nodes, &path);
-                                let mut copy = list[index].clone();
-                                assign_fresh_ids(&mut copy, &mut self.next_id);
-                                new_ids.push(copy.id);
-                                list.insert(index + 1, copy);
-                            }
-                        }
-                        self.selection = new_ids;
+                        self.copy_in_place();
                     }
-                    let starts = self
-                        .selection
-                        .iter()
-                        .filter_map(|&sid| find_node(&self.nodes, sid).map(|n| (sid, n.x, n.y)))
-                        .collect();
+                    let starts = self.move_starts();
                     self.drag = Drag::Move {
                         starts,
                         ox: x,
@@ -1316,13 +1294,7 @@ impl Engine {
                         });
                     if dragging_selected {
                         self.begin_mutation();
-                        let starts = self
-                            .selection
-                            .iter()
-                            .filter_map(|&sid| {
-                                find_node(&self.nodes, sid).map(|n| (sid, n.x, n.y))
-                            })
-                            .collect();
+                        let starts = self.move_starts();
                         self.drag = Drag::Move {
                             starts,
                             ox: x,
@@ -1423,14 +1395,33 @@ impl Engine {
                     }
                 }
                 self.selection = vec![id];
-                self.drag = Drag::Draw { id, ox: x, oy: y };
+                self.hovered = None;
+                // Shapes start where their edges line up with others.
+                let (mut ox, mut oy) = (x, y);
+                if !ctrl {
+                    self.guides.clear();
+                    (ox, oy) = (self.snap_drawn(id, x, true), self.snap_drawn(id, y, false));
+                    self.guides.clear();
+                }
+                if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                    (n.x, n.y) = (ox, oy);
+                }
+                self.drag = Drag::Draw { id, ox, oy };
                 self.touch();
             }
         }
     }
 
-    /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect movement.
     pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool) {
+        self.pointer_move_with(sx, sy, Mods { shift, alt: false, ctrl });
+    }
+
+    /// Ctrl turns snapping off, Alt draws and resizes from the center, and
+    /// Shift keeps proportions. Without a drag, Alt shows the distances from
+    /// the selection to what is under the pointer, and Ctrl reaches into
+    /// groups.
+    pub fn pointer_move_with(&mut self, sx: f64, sy: f64, mods: Mods) {
+        let Mods { shift, alt, ctrl } = mods;
         let (x, y) = self.to_world(sx, sy);
         if self.tool == Tool::Pen {
             // The rubber-band cursor snaps to placed anchors' x/y lines
@@ -1462,9 +1453,17 @@ impl Engine {
         }
         match &mut self.drag {
             Drag::None => {
-                let hit = if self.tool == Tool::Select { self.hit_test(x, y) } else { None };
-                if hit != self.hovered {
+                let hit = if self.tool != Tool::Select {
+                    None
+                } else if ctrl {
+                    self.deepest_at(x, y)
+                } else {
+                    self.hit_near(x, y)
+                };
+                let gaps = if alt && self.tool == Tool::Select { self.distances(hit) } else { Vec::new() };
+                if hit != self.hovered || gaps != self.gaps {
                     self.hovered = hit;
+                    self.gaps = gaps;
                     self.touch();
                 }
                 return;
@@ -1485,16 +1484,27 @@ impl Engine {
                     dx = if dx < 0.0 { -s } else { s };
                     dy = if dy < 0.0 { -s } else { s };
                 }
+                self.guides.clear();
+                if !shift && !ctrl {
+                    dx += self.snap_drawn(id, ox + dx, true) - ox - dx;
+                    dy += self.snap_drawn(id, oy + dy, false) - oy - dy;
+                }
+                // Alt grows the shape around where the drag began.
+                let from = |o: f64, d: f64| if alt { o - d.abs() } else { o.min(o + d) };
+                let size = |d: f64| if alt { d.abs() * 2.0 } else { d.abs() };
                 if let Some(n) = find_node_mut(&mut self.nodes, id) {
-                    n.x = ox.min(ox + dx);
-                    n.y = oy.min(oy + dy);
-                    n.w = dx.abs();
-                    n.h = dy.abs();
+                    n.x = from(ox, dx);
+                    n.y = from(oy, dy);
+                    n.w = size(dx);
+                    n.h = size(dy);
                 }
             }
             Drag::Move { starts, ox, oy, moved, .. } => {
                 let (dx, dy) = (x - *ox, y - *oy);
-                *moved = *moved || dx.abs() > 0.01 || dy.abs() > 0.01;
+                if !*moved && dx.hypot(dy) * self.zoom < DRAG_START {
+                    return;
+                }
+                *moved = true;
                 let updates: Vec<(u32, f64, f64)> =
                     starts.iter().map(|&(id, nx, ny)| (id, nx + dx, ny + dy)).collect();
                 let ids: Vec<u32> = starts.iter().map(|s| s.0).collect();
@@ -1512,113 +1522,10 @@ impl Engine {
                     self.apply_snapping(&ids);
                 }
             }
-            Drag::Resize { starts, bx, by, bw, bh, handle, ox, oy } => {
-                let (bx, by, bw, bh, handle, ox, oy) =
-                    (*bx, *by, *bw, *bh, *handle, *ox, *oy);
-                let starts = starts.clone();
-                let ids: Vec<u32> = starts.iter().map(|s| s.id).collect();
-                // Images resize proportionally by default (Figma: the bitmap
-                // is a fill, so free resize only crops); shift breaks the
-                // lock. Everything else inverts: free by default, shift locks.
-                let images = starts.iter().all(|s| s.kind == NodeKind::Image);
-                let constrain = if images { !shift } else { shift };
-                let (dx, dy) = (x - ox, y - oy);
-                let (hx, hy) = HANDLES[handle];
-                // A drag moves the edge(s) the handle sits on; the opposite
-                // edge stays anchored. Mid-edge handles leave the other
-                // axis alone.
-                let (mut nx, mut nw) = if hx == 0.0 {
-                    (bx + dx, bw - dx)
-                } else if hx == 1.0 {
-                    (bx, bw + dx)
-                } else {
-                    (bx, bw)
-                };
-                let (mut ny, mut nh) = if hy == 0.0 {
-                    (by + dy, bh - dy)
-                } else if hy == 1.0 {
-                    (by, bh + dy)
-                } else {
-                    (by, bh)
-                };
-                // The dragged edge snaps to nearby edges/centers — most
-                // usefully the parent frame's — unless proportions are
-                // constrained (snapping one edge would break the ratio).
-                self.guides.clear();
-                if !constrain && !ctrl {
-                    if hx != 0.5 {
-                        let edge = if hx == 0.0 { nx } else { nx + nw };
-                        if let Some((pos, from, to)) = self.snap_edge(edge, true, &ids) {
-                            if hx == 0.0 {
-                                nw += nx - pos;
-                                nx = pos;
-                            } else {
-                                nw = pos - nx;
-                            }
-                            self.guides.push(Guide {
-                                vertical: true,
-                                pos,
-                                from: from.min(ny),
-                                to: to.max(ny + nh),
-                            });
-                        }
-                    }
-                    if hy != 0.5 {
-                        let edge = if hy == 0.0 { ny } else { ny + nh };
-                        if let Some((pos, from, to)) = self.snap_edge(edge, false, &ids) {
-                            if hy == 0.0 {
-                                nh += ny - pos;
-                                ny = pos;
-                            } else {
-                                nh = pos - ny;
-                            }
-                            self.guides.push(Guide {
-                                vertical: false,
-                                pos,
-                                from: from.min(nx),
-                                to: to.max(nx + nw),
-                            });
-                        }
-                    }
-                }
-                if nw < 0.0 {
-                    nx += nw;
-                    nw = -nw;
-                }
-                if nh < 0.0 {
-                    ny += nh;
-                    nh = -nh;
-                }
-                // Constrained resize keeps the original proportions,
-                // following whichever axis changed more (corner handles only).
-                if constrain && hx != 0.5 && hy != 0.5 && bw > 0.0 && bh > 0.0 {
-                    let (fx, fy) = (nw / bw, nh / bh);
-                    let f = if (fx - 1.0).abs() >= (fy - 1.0).abs() { fx } else { fy };
-                    nw = bw * f;
-                    nh = bh * f;
-                    if hx == 0.0 {
-                        nx = bx + bw - nw;
-                    }
-                    if hy == 0.0 {
-                        ny = by + bh - nh;
-                    }
-                }
-                let fx = if bw > 0.0 { nw / bw } else { 1.0 };
-                let fy = if bh > 0.0 { nh / bh } else { 1.0 };
-                let scaled: Vec<Node> = starts
-                    .iter()
-                    .map(|s| {
-                        let mut c = s.clone();
-                        resize_subtree(&mut c, bx, by, nx, ny, fx, fy);
-                        c
-                    })
-                    .collect();
-                for c in scaled {
-                    if let Some(slot) = find_node_mut(&mut self.nodes, c.id) {
-                        *slot = c;
-                    }
-                }
-                recompute_group_bounds(&mut self.nodes);
+            Drag::Resize(_) => {
+                let Drag::Resize(grip) = std::mem::replace(&mut self.drag, Drag::None) else { unreachable!() };
+                self.resize_drag(&grip, x, y, mods);
+                self.drag = Drag::Resize(grip);
             }
             Drag::Rotate { starts, cx, cy, a0, moved } => {
                 let (cx, cy, a0) = (*cx, *cy, *a0);
@@ -1734,9 +1641,14 @@ impl Engine {
             Drag::Move { starts, moved, alt_copied, pressed, .. } => {
                 if moved {
                     let ids: Vec<u32> = starts.iter().map(|s| s.0).collect();
-                    for (id, _, _) in starts {
-                        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-                            round_subtree(n);
+                    // Everything moves by the same distance, so that it stays
+                    // arranged as it was and artwork keeps its shape.
+                    let first = ids.first().and_then(|&id| find_node(&self.nodes, id));
+                    if let Some((dx, dy)) = first.map(|n| (n.x.round() - n.x, n.y.round() - n.y)) {
+                        for &id in &ids {
+                            if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                                shift_subtree(n, dx, dy);
+                            }
                         }
                     }
                     self.reparent_dropped(&ids);
@@ -1757,10 +1669,10 @@ impl Engine {
                     }
                 }
             }
-            Drag::Resize { starts, .. } => {
+            Drag::Resize(Grip { starts, .. }) => {
                 for s in starts {
                     if let Some(n) = find_node_mut(&mut self.nodes, s.id) {
-                        round_subtree(n);
+                        settle_box(n);
                     }
                 }
                 recompute_group_bounds(&mut self.nodes);
@@ -1785,6 +1697,30 @@ impl Engine {
         self.touch();
     }
 
+    /// Stops a drag and puts everything back as it was before the press.
+    /// Returns false when nothing was being dragged.
+    pub fn cancel_drag(&mut self) -> bool {
+        if !self.dragging() {
+            return false;
+        }
+        self.drag = Drag::None;
+        if let Some(pe) = &mut self.path_edit {
+            pe.drag = PathDrag::None;
+        }
+        if let Some(before) = self.pending_undo.take() {
+            self.nodes = before;
+        }
+        self.retain_valid_selection();
+        if self.selection.is_empty() {
+            self.selection = self.settled.clone();
+            self.retain_valid_selection();
+        }
+        self.guides.clear();
+        self.gaps.clear();
+        self.touch();
+        true
+    }
+
     /// Returns a CSS cursor for the current pointer position.
     pub fn cursor(&self, sx: f64, sy: f64) -> String {
         match self.tool {
@@ -1805,10 +1741,7 @@ impl Engine {
                     }
                 } else {
                     match self.handle_at(sx, sy) {
-                        Some(0) | Some(2) => "nwse-resize",
-                        Some(1) | Some(3) => "nesw-resize",
-                        Some(4) | Some(6) => "ns-resize",
-                        Some(_) => "ew-resize",
+                        Some(handle) => self.handle_cursor(handle),
                         None if self.rotate_zone_at(sx, sy) => "rotate",
                         None => "default",
                     }
@@ -2177,26 +2110,26 @@ impl Engine {
     // ----- visibility & locking -----
 
     pub fn set_visible(&mut self, id: u32, visible: bool) {
+        self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             n.visible = visible;
         }
-        self.touch_doc();
         self.touch();
     }
 
     pub fn set_locked(&mut self, id: u32, locked: bool) {
+        self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             n.locked = locked;
         }
-        self.touch_doc();
         self.touch();
     }
 
     pub fn set_name(&mut self, id: u32, name: &str) {
+        self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             n.name = name.to_string();
         }
-        self.touch_doc();
         self.touch();
     }
 
@@ -2764,7 +2697,7 @@ impl Engine {
     pub fn align_selection(&mut self, mode: &str) {
         let Some((bx, by, bx2, by2)) = self.align_box() else { return };
         self.snapshot_now();
-        for id in self.selection.clone() {
+        for id in self.tops() {
             if let Some(n) = find_node_mut(&mut self.nodes, id) {
                 let (x, y, x2, y2) = n.world_aabb();
                 let (dx, dy) = match mode {
@@ -2946,28 +2879,6 @@ impl Engine {
         self.touch();
     }
 
-    pub fn duplicate_selection(&mut self) {
-        if self.selection.is_empty() {
-            return;
-        }
-        self.snapshot_now();
-        let mut new_ids = Vec::new();
-        for id in self.selection.clone() {
-            if let Some(path) = path_to(&self.nodes, id) {
-                let index = *path.last().unwrap();
-                let list = list_at(&mut self.nodes, &path);
-                let mut copy = list[index].clone();
-                assign_fresh_ids(&mut copy, &mut self.next_id);
-                shift_subtree(&mut copy, 16.0, 16.0);
-                new_ids.push(copy.id);
-                list.insert(index + 1, copy);
-            }
-        }
-        recompute_group_bounds(&mut self.nodes);
-        self.selection = new_ids;
-        self.touch();
-    }
-
     /// Places an uploaded image as a new node (world coordinates) and
     /// selects it.
     pub fn add_image(&mut self, hash: &str, x: f64, y: f64, w: f64, h: f64) -> u32 {
@@ -3106,7 +3017,7 @@ impl Engine {
     /// Copies the selection into the engine's internal clipboard.
     pub fn copy_selection(&mut self) {
         let copies: Vec<Node> =
-            self.selection.iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
+            self.tops().iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
         if !copies.is_empty() {
             self.clipboard = copies;
         }
@@ -3214,12 +3125,49 @@ impl Engine {
         self.reorder_selection(false);
     }
 
+    /// Moves the selected layers one step up, past the next layer that isn't
+    /// selected.
+    pub fn bring_forward(&mut self) {
+        self.step_selection(true);
+    }
+
+    pub fn send_backward(&mut self) {
+        self.step_selection(false);
+    }
+
+    fn step_selection(&mut self, up: bool) {
+        let mut ids = self.tops();
+        if ids.is_empty() {
+            return;
+        }
+        // The one furthest along goes first and makes room for the others.
+        if up {
+            ids.reverse();
+        }
+        self.snapshot_now();
+        for id in ids {
+            let Some(path) = path_to(&self.nodes, id) else { continue };
+            let i = *path.last().unwrap();
+            let selection = &self.selection;
+            let list = list_at(&mut self.nodes, &path);
+            let to = if up { i + 1 } else { i.wrapping_sub(1) };
+            if list.get(to).is_some_and(|n| !selection.contains(&n.id)) {
+                list.swap(i, to);
+            }
+        }
+        self.touch();
+    }
+
     fn reorder_selection(&mut self, front: bool) {
         if self.selection.is_empty() {
             return;
         }
         self.snapshot_now();
-        for id in self.selection.clone() {
+        let mut ids = self.tops();
+        if !front {
+            ids.reverse();
+        }
+        for id in ids {
             if let Some(path) = path_to(&self.nodes, id) {
                 let index = *path.last().unwrap();
                 let list = list_at(&mut self.nodes, &path);
@@ -3287,7 +3235,7 @@ impl Engine {
             return;
         }
         self.snapshot_now();
-        for id in self.selection.clone() {
+        for id in self.tops() {
             if let Some(n) = find_node_mut(&mut self.nodes, id) {
                 shift_subtree(n, dx, dy);
             }
@@ -3299,31 +3247,31 @@ impl Engine {
     // ----- export presets -----
 
     pub fn add_export_preset(&mut self, id: u32) {
+        self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             n.export_presets.push(ExportPreset { scale: 1.0, format: ExportFormat::Png });
         }
-        self.touch_doc();
         self.touch();
     }
 
     pub fn remove_export_preset(&mut self, id: u32, index: usize) {
+        self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             if index < n.export_presets.len() {
                 n.export_presets.remove(index);
             }
         }
-        self.touch_doc();
         self.touch();
     }
 
     pub fn set_export_preset(&mut self, id: u32, index: usize, scale: f64, format: &str) {
+        self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             if let Some(p) = n.export_presets.get_mut(index) {
                 p.scale = scale.clamp(0.25, 8.0);
                 p.format = if format == "svg" { ExportFormat::Svg } else { ExportFormat::Png };
             }
         }
-        self.touch_doc();
         self.touch();
     }
 
@@ -3353,6 +3301,22 @@ impl Engine {
     }
 
     // ----- undo -----
+
+    /// Runs several edits as one undo step.
+    pub fn together(&mut self, f: impl FnOnce(&mut Engine)) {
+        self.begin_together();
+        f(self);
+        self.end_together();
+    }
+
+    /// Everything edited until [`Engine::end_together`] is one undo step.
+    pub fn begin_together(&mut self) {
+        self.joined = Some(false);
+    }
+
+    pub fn end_together(&mut self) {
+        self.joined = None;
+    }
 
     pub fn undo(&mut self) {
         self.settle_selection();
@@ -3470,59 +3434,27 @@ impl Engine {
         inside_box && path_hit(n, x, y, tol)
     }
 
-    /// Resize handle under a screen-space point, on the selection's joint
-    /// bounding box (works for single nodes, groups, and multi-selections).
-    fn handle_at(&self, sx: f64, sy: f64) -> Option<usize> {
-        if self.selection.is_empty() {
-            return None;
-        }
-        let (bx, by, bx2, by2) = self.selection_bbox(&self.selection)?;
-        let grab = 6.0;
-        if let Some(i) = HANDLES[..4].iter().position(|(hx, hy)| {
-            let px = (bx + hx * (bx2 - bx)) * self.zoom + self.pan_x;
-            let py = (by + hy * (by2 - by)) * self.zoom + self.pan_y;
-            (sx - px).abs() <= grab && (sy - py).abs() <= grab
-        }) {
-            return Some(i);
-        }
-        // Whole edges act as grab bands between the corner zones.
-        let (x0, y0) = (bx * self.zoom + self.pan_x, by * self.zoom + self.pan_y);
-        let (x1, y1) = (bx2 * self.zoom + self.pan_x, by2 * self.zoom + self.pan_y);
-        let band = 4.0;
-        let inx = sx > x0 + grab && sx < x1 - grab;
-        let iny = sy > y0 + grab && sy < y1 - grab;
-        if inx && (sy - y0).abs() <= band {
-            return Some(4);
-        }
-        if iny && (sx - x1).abs() <= band {
-            return Some(5);
-        }
-        if inx && (sy - y1).abs() <= band {
-            return Some(6);
-        }
-        if iny && (sx - x0).abs() <= band {
-            return Some(7);
-        }
-        None
+    /// Where the layers a drag moves are now.
+    fn move_starts(&self) -> Vec<(u32, f64, f64)> {
+        let at = |id| find_node(&self.nodes, id).map(|n| (id, n.x, n.y));
+        self.tops().into_iter().filter_map(at).collect()
     }
 
-    /// Whether a screen-space point sits in the rotate ring just outside
-    /// one of the selection bbox corners (beyond the resize grab).
-    fn rotate_zone_at(&self, sx: f64, sy: f64) -> bool {
-        if self.selection.is_empty() {
-            return false;
+    /// The selected layers in stacking order, without those that travel with
+    /// a selected container.
+    fn tops(&self) -> Vec<u32> {
+        fn walk(list: &[Node], selection: &[u32], out: &mut Vec<u32>) {
+            for n in list {
+                if selection.contains(&n.id) {
+                    out.push(n.id);
+                } else {
+                    walk(&n.children, selection, out);
+                }
+            }
         }
-        let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) else {
-            return false;
-        };
-        let (x0, y0) = (bx * self.zoom + self.pan_x, by * self.zoom + self.pan_y);
-        let (x1, y1) = (bx2 * self.zoom + self.pan_x, by2 * self.zoom + self.pan_y);
-        let outside = sx < x0 || sx > x1 || sy < y0 || sy > y1;
-        outside
-            && [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].iter().any(|&(cx, cy)| {
-                let d = (sx - cx).hypot(sy - cy);
-                d > 6.0 && d <= 22.0
-            })
+        let mut out = Vec::new();
+        walk(&self.nodes, &self.selection, &mut out);
+        out
     }
 
     fn selection_bbox(&self, ids: &[u32]) -> Option<(f64, f64, f64, f64)> {
@@ -3564,19 +3496,36 @@ impl Engine {
                 }
             }
         };
-        for n in &self.nodes {
-            if n.visible && !exclude.contains(&n.id) {
-                consider(n);
-            }
-        }
-        for &id in exclude {
-            if let Some(p) = parent_of(&self.nodes, id) {
-                if p.visible {
-                    consider(p);
-                }
-            }
+        for n in self.snap_targets(exclude) {
+            consider(n);
         }
         best.map(|(_, pos, from, to)| (pos, from, to))
+    }
+
+    /// Lines up an edge of the shape being drawn, and marks what with.
+    fn snap_drawn(&mut self, id: u32, at: f64, vertical: bool) -> f64 {
+        let Some((pos, from, to)) = self.snap_edge(at, vertical, &[id]) else { return at };
+        self.guides.push(Guide { vertical, pos, from, to });
+        pos
+    }
+
+    /// The layers others line up with: the top level, and inside a frame or
+    /// group that container and the neighbours there. A group around the
+    /// moved layers moves along, so it is no guide.
+    fn snap_targets(&self, moved: &[u32]) -> Vec<&Node> {
+        let parent = moved.first().and_then(|&id| parent_of(&self.nodes, id));
+        let frame = parent.filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component));
+        let siblings = parent.map_or(&[][..], |p| &p.children);
+        let moves_along = |n: &Node| {
+            !matches!(n.kind, NodeKind::Frame | NodeKind::Component)
+                && moved.iter().any(|&id| find_node(&n.children, id).is_some())
+        };
+        self.nodes
+            .iter()
+            .chain(frame)
+            .chain(siblings)
+            .filter(|n| n.visible && !moved.contains(&n.id) && !moves_along(n))
+            .collect()
     }
 
     /// Snaps the moving selection's bounding box edges/centers to other
@@ -3593,19 +3542,7 @@ impl Engine {
         // (delta, snapped position, other box span on the perpendicular axis)
         let mut best_x: Option<(f64, f64, f64, f64)> = None;
         let mut best_y: Option<(f64, f64, f64, f64)> = None;
-        // The top level, and inside a frame or group the neighbours there. A
-        // group around the moved layers moves along, so it is no guide.
-        let parent = moved_ids.first().and_then(|&id| parent_of(&self.nodes, id));
-        let frame = parent.filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component));
-        let siblings = parent.map_or(&[][..], |p| &p.children);
-        let moves_along = |n: &Node| {
-            !matches!(n.kind, NodeKind::Frame | NodeKind::Component)
-                && moved_ids.iter().any(|&id| find_node(&n.children, id).is_some())
-        };
-        for n in self.nodes.iter().chain(frame).chain(siblings) {
-            if !n.visible || moved_ids.contains(&n.id) || moves_along(n) {
-                continue;
-            }
+        for n in self.snap_targets(moved_ids) {
             let (nx, ny, nx2, ny2) = n.world_aabb();
             for cand in [nx, (nx + nx2) / 2.0, nx2] {
                 for own in [bx, (bx + bx2) / 2.0, bx2] {
@@ -3631,10 +3568,11 @@ impl Engine {
 
         // Equal spacing counts only layers that sit side by side: the
         // neighbours in the same frame or group, or else the top level.
+        let parent = moved_ids.first().and_then(|&id| parent_of(&self.nodes, id));
         let neighbours: Vec<spacing::Rect> = parent
             .map_or(&self.nodes, |p| &p.children)
             .iter()
-            .filter(|n| n.visible && !moved_ids.contains(&n.id) && !moves_along(n))
+            .filter(|n| n.visible && !moved_ids.contains(&n.id))
             .map(Node::world_aabb)
             .collect();
         let flipped: Vec<spacing::Rect> = neighbours.iter().copied().map(spacing::flip).collect();
@@ -3746,6 +3684,11 @@ impl Engine {
 
     /// Immediate snapshot for one-shot edits (panel fields, delete, nudge).
     fn snapshot_now(&mut self) {
+        if self.joined == Some(true) {
+            self.touch_doc();
+            return;
+        }
+        self.joined = self.joined.map(|_| true);
         self.settle_selection();
         self.push_undo(self.nodes.clone());
         self.touch_doc();

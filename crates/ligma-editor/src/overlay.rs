@@ -1,6 +1,7 @@
 //! The editor canvas: the document under the camera, with selection
 //! outlines, handles, guides and tool previews on top.
 
+use super::resize::HANDLES;
 use super::*;
 
 const SKY: &str = "#0ea5e9";
@@ -143,13 +144,15 @@ impl Engine {
                 stroke_node_outline(c.p, n, SKY, 1.5 / self.zoom);
             }
         }
-        let Some((bx, by, bx2, by2)) = self.selection_bbox(&self.selection) else { return };
+        let Some((b, turn)) = self.selection_box() else { return };
         if self.selection.len() > 1 {
-            c.stroke_box(bx, by, bx2 - bx, by2 - by, 1.0, SKY);
+            c.stroke_box(b.x, b.y, b.w, b.h, 1.0, SKY);
         }
+        c.p.push_transform(Affine::rotate_about(turn, b.x + b.w / 2.0, b.y + b.h / 2.0));
         for &(hx, hy) in &HANDLES[..4] {
-            c.square(bx + hx * (bx2 - bx), by + hy * (by2 - by), 7.0, "#ffffff");
+            c.square(b.x + hx * b.w, b.y + hy * b.h, 7.0, "#ffffff");
         }
+        c.p.pop();
     }
 
     fn draw_path_edit(&self, c: &mut Chrome, pe: &PathEdit) {
