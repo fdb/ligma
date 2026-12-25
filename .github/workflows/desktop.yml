@@ -27,6 +27,9 @@ jobs:
             ~/.cargo/git
             apps/desktop/target
           key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
+      - name: Check the Finder extensions
+        working-directory: apps/desktop/mac/quicklook
+        run: for kind in Thumbnail Preview; do xcrun swiftc -typecheck -swift-version 5 -parse-as-library Drawing.swift $kind.swift; done
       - name: Test
         working-directory: apps/desktop
         run: cargo test --locked
