@@ -1,3 +1,4 @@
+import AppKit
 import QuickLookThumbnailing
 
 /// Shows the drawing itself as the icon of a document in Finder.
