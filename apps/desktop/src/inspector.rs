@@ -508,18 +508,19 @@ fn exports(n: &Node) -> El {
     let mut out = section("export", "Export", Some(Rc::new(move |s: &mut State| s.engine.add_export_preset(id))));
     for (i, p) in n.export_presets.iter().enumerate() {
         let (scale, format) = (p.scale, p.format);
-        let name = |f| if f == ExportFormat::Svg { "svg" } else { "png" };
         let scales = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0].map(|k| (k.to_string(), format!("{k}x"))).to_vec();
-        let formats = vec![("png".to_string(), "PNG".to_string()), ("svg".to_string(), "SVG".to_string())];
+        let formats = [ExportFormat::Png, ExportFormat::Svg, ExportFormat::Pdf]
+            .map(|f| (f.name().to_string(), f.name().to_uppercase()))
+            .to_vec();
         out = out.child(
             row()
                 .key(format!("preset-{i}"))
                 .gap(6.0)
                 .center_y()
                 .child(select(&format!("scale-{i}"), "Scale", scales, &scale.to_string(), move |s, k, _| {
-                    s.engine.set_export_preset(id, i, k.parse().unwrap_or(1.0), name(format));
+                    s.engine.set_export_preset(id, i, k.parse().unwrap_or(1.0), format.name());
                 }))
-                .child(select(&format!("format-{i}"), "Format", formats, name(format), move |s, f, _| {
+                .child(select(&format!("format-{i}"), "Format", formats, format.name(), move |s, f, _| {
                     s.engine.set_export_preset(id, i, scale, f);
                 }))
                 .child(icon_button("save", &icons::DOWNLOAD, "Export this size", false, move |s, tx| {

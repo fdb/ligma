@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
+use ligma_formats::pdf_export::{Resources, export_pdf};
+use ligma_render::tree::artboards;
 use ligma_render::svg_import::Skipped;
 use ligma_render::{ExportFormat, NodeKind};
 use rune_kit::Hsv;
@@ -350,12 +352,8 @@ impl State {
             cache.images.insert(image.hash, image.bytes.into());
         }
         if !art.skipped.is_empty() {
-            let what = |s: &Skipped| match s.count {
-                1 => s.what.to_string(),
-                n => format!("{} ({n})", s.what),
-            };
-            let list: Vec<String> = art.skipped.iter().map(what).collect();
-            self.notice = Some(format!("“{name}” is imported. Ligma left out or simplified: {}.", list.join(", ")));
+            let list = listed(&art.skipped);
+            self.notice = Some(format!("“{name}” is imported. Ligma left out or simplified: {list}."));
         }
         Ok(())
     }
@@ -366,11 +364,25 @@ impl State {
     }
 
     /// One layer in a file format, ready to write.
-    pub fn exported(&self, id: u32, scale: f64, format: ExportFormat) -> Result<Vec<u8>, String> {
+    pub fn exported(&mut self, id: u32, scale: f64, format: ExportFormat) -> Result<Vec<u8>, String> {
         match format {
+            ExportFormat::Pdf => self.pdf(&[id]),
             ExportFormat::Png => raster::export_png(&self.engine, id, scale, &self.cache),
             ExportFormat::Svg => Ok(self.svg(id).into_bytes()),
         }
+    }
+
+    /// Layers as the pages of a PDF. Says what couldn't be kept.
+    pub fn pdf(&mut self, pages: &[u32]) -> Result<Vec<u8>, String> {
+        let title = self.title();
+        let DrawCache { type_, images, .. } = self.cache.get_mut();
+        let images = &*images;
+        let load = move |key: &str| images.bytes(key).cloned();
+        let pdf = export_pdf(self.engine.nodes(), pages, &title, Resources { type_, image: &load })?;
+        if !pdf.skipped.is_empty() {
+            self.notice = Some(format!("The PDF is saved. It couldn't keep: {}.", listed(&pdf.skipped)));
+        }
+        Ok(pdf.bytes)
     }
 
     pub fn svg(&self, id: u32) -> String {
@@ -457,6 +469,8 @@ pub enum Needs {
     Cloud,
     /// A cloud file that may be changed.
     Editor,
+    /// At least one frame at the top of the document.
+    Frames,
 }
 
 commands! {
@@ -470,6 +484,7 @@ commands! {
     ShareCloud "File" "Share in Browser…" "" Cloud,
     PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
+    ExportPages "File" "Export Frames to PDF…" "mod+alt+e" Frames,
     Undo "Edit" "Undo" "mod+z" Undo,
     Redo "Edit" "Redo" "mod+shift+z" Redo,
     Cut "Edit" "Cut" "mod+x" Some,
@@ -542,6 +557,7 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::Align => s.engine.can_align(),
         Needs::Local => s.cloud.open.is_none(),
         Needs::Cloud | Needs::Editor => s.cloud.open.is_some(),
+        Needs::Frames => !artboards(s.engine.nodes()).is_empty(),
     }
 }
 
@@ -589,6 +605,7 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
             });
         }
         Cmd::Export => export_selection(s, tx),
+        Cmd::ExportPages => export_pages(s, tx),
         Cmd::Undo => {
             if e.pen_active() {
                 e.pen_commit();
@@ -648,6 +665,15 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::SpreadV => e.distribute_selection("v"),
     }
     s.reveal_selection();
+}
+
+/// What an import or export couldn't keep, as a phrase.
+fn listed(skipped: &[Skipped]) -> String {
+    let what = |s: &Skipped| match s.count {
+        1 => s.what.to_string(),
+        n => format!("{} ({n})", s.what),
+    };
+    skipped.iter().map(what).collect::<Vec<_>>().join(", ")
 }
 
 /// Shows a failure where the user looks, instead of dropping it.
@@ -797,18 +823,39 @@ pub fn export(s: &mut State, id: u32, scale: f64, format: ExportFormat, tx: &mut
     let (ext, kind) = match format {
         ExportFormat::Png => ("png", "PNG picture"),
         ExportFormat::Svg => ("svg", "SVG drawing"),
+        ExportFormat::Pdf => ("pdf", "PDF document"),
     };
     let suffix = if format == ExportFormat::Png && scale != 1.0 { format!("@{scale}x") } else { String::new() };
+    export_to(s, &format!("{name}{suffix}"), ext, kind, tx, move |s| s.exported(id, scale, format));
+}
+
+/// Writes the selected frames, or else every frame, as the pages of one PDF.
+fn export_pages(s: &mut State, tx: &mut Tx) {
+    let all = artboards(s.engine.nodes());
+    let chosen: Vec<u32> = all.iter().copied().filter(|id| s.engine.selection().contains(id)).collect();
+    let pages = if chosen.is_empty() { all } else { chosen };
+    export_to(s, &s.title(), "pdf", "PDF document", tx, move |s| s.pdf(&pages));
+}
+
+/// Asks where to put a file, and writes it there.
+fn export_to(
+    s: &State,
+    name: &str,
+    ext: &str,
+    kind: &str,
+    tx: &mut Tx,
+    contents: impl FnOnce(&mut State) -> Result<Vec<u8>, String> + 'static,
+) {
     let safe: String = name.chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '-' } else { c }).collect();
     let options = FileDialogOptions {
-        file_name: Some(format!("{safe}{suffix}.{ext}")),
+        file_name: Some(format!("{safe}.{ext}")),
         directory: s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf),
         filters: vec![(kind.into(), vec![ext.into()])],
         ..FileDialogOptions::default()
     };
     tx.save_file(options, move |s: &mut State, answer, _| {
         let Some(path) = chosen(s, answer) else { return };
-        let done = s.exported(id, scale, format).and_then(|bytes| {
+        let done = contents(s).and_then(|bytes| {
             file::write(&path, &bytes).map_err(|e| format!("“{}” can't be saved: {e}.", file::name(&path)))
         });
         report(s, done);

@@ -16,6 +16,7 @@ fail() {
   screencapture -x failed.png || true
   keys 'get {name, role description} of windows of process "ligma"' || true
   keys 'get {name, role description} of sheets of windows of process "ligma"' || true
+  keys 'get value of text fields of splitter groups of sheets of windows of process "ligma"' || true
   pkill -x ligma || true
   exit 1
 }
@@ -31,6 +32,27 @@ wait_for() {
 
 dialog() { keys 'get exists sheet 1 of window 1 of process "ligma"'; }
 
+# Waits up to 20 seconds for a dialog. A busy Mac can take longer than a fixed
+# pause, and whatever is typed before then goes to the canvas.
+wait_for_dialog() {
+  for _ in $(seq 40); do
+    [ "$(dialog)" = true ] && sleep 1 && return
+    sleep 0.5
+  done
+  fail "the $1 dialog did not show"
+}
+
+# Names the file and confirms. The dialog ignores Return while it is still
+# taking in the name, so press it again for as long as the dialog stays open.
+name_and_confirm() {
+  keys "keystroke \"$1\""
+  for _ in $(seq 5); do
+    sleep 1
+    [ "$(dialog)" = true ] || return 0
+    keys 'key code 36'
+  done
+}
+
 open -a "$app" "$PWD/Demo.ligma"
 sleep 10
 pgrep -x ligma >/dev/null || fail "the app is not running"
@@ -38,24 +60,21 @@ screencapture -x screen.png
 keys 'set frontmost of process "ligma" to true'
 
 keys 'keystroke "s" using {command down, shift down}'
-sleep 3
+wait_for_dialog Save
 screencapture -x save.png
-keys 'keystroke "Saved"'
-keys 'key code 36'
+name_and_confirm Saved
 wait_for Saved.ligma
 
 keys 'keystroke "a" using command down'
 keys 'keystroke "e" using {command down, shift down}'
-sleep 3
-keys 'keystroke "Exported"'
-keys 'key code 36'
+wait_for_dialog Export
+name_and_confirm Exported
 wait_for Exported.png
 
 sleep 1
 keys 'keystroke "o" using command down'
-sleep 3
+wait_for_dialog Open
 screencapture -x open.png
-[ "$(dialog)" = true ] || fail "the Open dialog did not show"
 echo "ok: the Open dialog shows"
 keys 'key code 53'
 pkill -x ligma

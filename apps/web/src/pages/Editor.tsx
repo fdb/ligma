@@ -240,7 +240,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
           onAddComment={addComment}
           onResolveComment={readOnly ? undefined : resolveComment}
         />
-        {!readOnly && <PropertiesPanel engine={engine} scene={scene} />}
+        {!readOnly && <PropertiesPanel engine={engine} scene={scene} onNotice={setNotice} />}
       </div>
       {notice && (
         <div

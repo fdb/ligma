@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 [[ -d apps/worker/node_modules ]] || (cd apps/worker && npm install)
 
 # Build the engine if the generated package is missing.
-[[ -d apps/web/src/engine/pkg ]] || (cd apps/web && npm run wasm)
+[[ -d apps/web/src/engine/pkg && -d apps/web/src/engine/formats ]] || (cd apps/web && npm run wasm)
 
 # Apply the local D1 schema (idempotent CREATE TABLE IF NOT EXISTS).
 (cd apps/worker && npm run --silent db:local > /dev/null)

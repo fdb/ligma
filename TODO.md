@@ -12,7 +12,7 @@
 # DONE (things are moved here once they are done)
 
 - Cloud files on the desktop: optional Google sign-in (session in the keychain), a list of your own and shared files, autosave, opening and editing without a connection, merging with a conflict list, view-only files
-
+- PDF export: any layer or selection from the Export panel, or File > Export Frames to PDF… for one page per frame. Shapes stay vector, text stays selectable text with its fonts embedded, pictures keep their quality, and anything that had to change is named in a notice. The web downloads the PDF writer (`ligma-formats-web`) the first time it is used
 - Offline edits merge: per layer and per property, text word by word, undo only takes back your own changes; real conflicts are listed with "Keep mine" / "Keep theirs" and never block; unsaved work survives closing the tab; File > Version history (doc v4→v5, unique layer ids)
 - SVG import: File > Import SVG… or drop a file on the canvas; shapes, paths, text, gradients, CSS styles, symbols and embedded bitmaps become editable layers in one undo step, and anything Ligma can't hold is named in a notice. Artwork arrives as a group so it scales with its contents, or as a frame when the page cuts something off
 - Stroke ends, corners and dashes, the non-zero fill rule, gradient placement and per-stop opacity (doc v3→v4); SVG export writes all of them, and embeds bitmaps; SVG and PNG exports leave room for strokes

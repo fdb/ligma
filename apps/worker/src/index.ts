@@ -12,6 +12,7 @@ import { accountsEnabled, auth, session } from "./auth";
 import { deleteExpired } from "./cleanup";
 import { sha256 } from "./crypto";
 import type { AppEnv, Bindings } from "./env";
+import { getFont } from "./fonts";
 import { keepCopy, listHistory, readHistory } from "./history";
 
 export { DocumentObject } from "./document";
@@ -222,6 +223,8 @@ app.get("/api/assets/:hash", async (c) => {
     "Cache-Control": "public, max-age=31536000, immutable",
   });
 });
+
+app.get("/api/fonts/:family", getFont);
 
 // ----- comments (pinned to canvas world coordinates) -----
 
