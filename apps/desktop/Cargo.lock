@@ -736,6 +736,7 @@ dependencies = [
  "linesweeper",
  "rune",
  "rune-kit",
+ "rune-objc",
  "rune-text-raster",
  "serde",
  "serde_json",

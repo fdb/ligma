@@ -12,12 +12,14 @@ mod icons;
 mod images;
 mod inspector;
 mod layers;
+mod menus;
 mod painter;
 mod stage;
 #[cfg(test)]
 mod tests;
 mod typing;
 mod ui;
+mod windows;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -26,13 +28,12 @@ use ligma_editor::Engine;
 use ligma_render::NodeKind;
 use ligma_render::typeset::DEFAULT_FAMILY;
 use rune::{
-    App, AppHandle, AppSpec, CloseResponse, Cx, El, Key, KeyEvent, MenuItem, PopupItem, PopupMenu, QuitResponse, Titlebar, Tx, col, el, icon,
+    App, AppSpec, Cx, El, Key, KeyEvent, PopupItem, PopupMenu, Titlebar, Tx, col, el, icon,
     row, text,
 };
 use rune_kit::{Kit, Menu, PaletteSeed};
 
-use app::{COMMANDS, Cmd, GROUP_STARTS, Needs, Next, State, available, run};
-use fonts::SystemFonts;
+use app::{Answer, COMMANDS, Cmd, Needs, Next, State, run};
 use ui::BODY;
 
 static FONTS: &[&[u8]] = &[
@@ -53,6 +54,7 @@ const TOOLS: [(&str, &rune::Icon, &str, &str); 7] = [
 ];
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    menus::sync(s);
     let viewing = s.cloud.read_only();
     let kit = Kit::from_palette(PaletteSeed { bg: ui::white(), fg: ui::zinc_800(), accent: ui::sky_500() });
     let mut root = col()
@@ -91,7 +93,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     if let Some(note) = &s.notice {
         root = root.child(notice(note, cx.window_size().0));
     }
-    if let Some(prompt) = &s.prompt {
+    if let Some(prompt) = s.prompt.as_ref().filter(|_| !menus::asks(s)) {
         root = root.child(unsaved(s, &prompt.0));
     }
     root
@@ -176,7 +178,7 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
 /// The menu under the document's name: file commands and recent documents.
 fn document_menu(s: &mut State, tx: &mut Tx) {
     s.settle();
-    let recent: Vec<PathBuf> = s.data.as_deref().map(file::recent).unwrap_or_default();
+    let recent = menus::recent(s);
     let recent: Vec<PathBuf> = recent.into_iter().filter(|p| s.path.as_ref() != Some(p)).collect();
     let mut cmds = vec![Cmd::New, Cmd::Open, Cmd::OpenCloud, Cmd::Save, Cmd::SaveAs];
     cmds.extend(match s.cloud.open {
@@ -202,7 +204,7 @@ fn document_menu(s: &mut State, tx: &mut Tx) {
     tx.popup_menu(menu, "title", move |s: &mut State, picked, tx| {
         let Some(picked) = picked else { return };
         if let Some(i) = picked.strip_prefix("recent-").and_then(|i| i.parse::<usize>().ok()) {
-            app::leave(s, Next::Open(Some(recent[i].clone())), tx);
+            windows::open(s, &recent[i..=i]);
         } else if let Some(&cmd) = cmds.iter().find(|&&c| app::command(c).title == picked) {
             run(s, cmd, tx);
         }
@@ -248,13 +250,7 @@ fn unsaved(s: &State, next: &Next) -> El {
             .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
         if main { b.fill(ui::sky_600()).default_button().autofocus() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
     };
-    let verb = match next {
-        Next::New => "making a new document",
-        Next::Open(_) | Next::Cloud(_) => "opening another document",
-        Next::NewCloud => "making a new document",
-        Next::Close => "closing",
-        Next::Quit => "quitting",
-    };
+    let (question, detail) = menus::question(s, next);
     let card = col()
         .key("unsaved")
         .w(400.0)
@@ -265,28 +261,24 @@ fn unsaved(s: &State, next: &Next) -> El {
         .shadow(12.0, 40.0, rune::Color::BLACK.alpha(0.25))
         .hit()
         .child(
-            text(format!("Save the changes to “{}” before {verb}?", s.title()))
+            text(question)
                 .font(rune::tok::TextStyle::new(14.0, 600.0))
                 .color(ui::zinc_800())
                 .wrap(),
         )
-        .child(text("They will be lost if you don't save them.").font(BODY).color(ui::zinc_500()).wrap())
+        .child(text(detail).font(BODY).color(ui::zinc_500()).wrap())
         .child(
             row()
                 .key("answers")
                 .mt(8.0)
                 .gap(8.0)
                 .child(button("discard", "Don't Save", false, |s, tx| {
-                    if let Some(p) = s.prompt.take() {
-                        app::go(s, p.0, tx);
-                    }
+                    app::answer(s, Answer::Discard, tx);
                 }))
                 .child(el().grow(1.0))
-                .child(button("cancel", "Cancel", false, |s, _| s.prompt = None))
+                .child(button("cancel", "Cancel", false, |s, tx| app::answer(s, Answer::Cancel, tx)))
                 .child(button("save", "Save", true, |s, tx| {
-                    if let Some(p) = s.prompt.take() {
-                        app::save(s, Some(p.0), tx);
-                    }
+                    app::answer(s, Answer::Save, tx);
                 })),
         );
     el().key("scrim")
@@ -295,7 +287,7 @@ fn unsaved(s: &State, next: &Next) -> El {
         .h_full()
         .center()
         .fill(rune::Color::BLACK.alpha(0.25))
-        .modal(false, |s: &mut State| s.prompt = None)
+        .modal(false, app::call_off)
         .hit()
         .child(card)
 }
@@ -449,108 +441,6 @@ fn on_focus(s: &mut State, focused: bool, _: &mut Tx) {
     }
 }
 
-fn on_close(s: &mut State, _: &mut Tx) -> CloseResponse {
-    if app::ready(s, &Next::Close) { CloseResponse::Close } else { CloseResponse::Defer }
-}
-
-fn on_quit(s: &mut State, _: &mut Tx) -> QuitResponse {
-    if app::ready(s, &Next::Quit) { QuitResponse::Quit } else { QuitResponse::Defer }
-}
-
-fn menus(mut app: App<State>) -> App<State> {
-    for c in COMMANDS {
-        if GROUP_STARTS.contains(&c.cmd) {
-            app = app.menu_item(MenuItem::separator().menu(c.menu));
-        }
-        let cmd = c.cmd;
-        // A field being typed in gets its own copy, paste and undo first.
-        let mut item = MenuItem::with_action(c.title, move |s: &mut State, tx: &mut Tx| {
-            if available(s, cmd) {
-                run(s, cmd, tx);
-            }
-        })
-        .menu(c.menu)
-        .keys_first();
-        if let Ok(keys) = c.keys.parse() {
-            item = item.key_equivalent(keys);
-        }
-        app = app.menu_item(item);
-    }
-    app
-}
-
-/// Reads the installed fonts without holding up the window.
-fn load_fonts(handle: AppHandle<State>) {
-    // Without a thread the bundled font still works.
-    let _ = rune::task::spawn("fonts", move || {
-        let (db, names) = fonts::scan();
-        handle.update_if(move |s: &mut State, _| {
-            s.cache.borrow_mut().type_.set_source(Box::new(SystemFonts::new(db)));
-            s.families = names;
-            true
-        });
-    });
-}
-
-/// Looks for unsaved work every few seconds and copies it to a safe place.
-fn keep_backups(handle: AppHandle<State>) {
-    let _ = rune::task::spawn("backups", move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(4));
-            handle.update_if(|s: &mut State, _| {
-                if let Some(job) = s.backup_due() {
-                    let _ = rune::task::spawn("backup", move || job.write());
-                }
-                false
-            });
-        }
-    });
-}
-
-/// Keeps cloud files in step, a few times a second.
-fn keep_synced(handle: AppHandle<State>) {
-    if rune::is_headless() {
-        return; // a picture of the window has no account
-    }
-    let start = handle.clone();
-    handle.update_if(move |s: &mut State, _| {
-        cloud::start(s, start, file::data_dir());
-        false
-    });
-    let _ = rune::task::spawn("sync", move || {
-        loop {
-            std::thread::sleep(Duration::from_millis(400));
-            handle.update_if(cloud::tick);
-        }
-    });
-}
-
-fn open_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
-    if let Some(path) = paths.first() {
-        app::leave(s, Next::Open(Some(path.clone())), tx);
-    }
-}
-
-fn setup(s: &mut State, _: rune::Waker) {
-    let named = std::env::args_os().skip(1).map(PathBuf::from).find(|p| app::can_open(p));
-    s.data = file::data_dir();
-    if let Some(dir) = s.data.as_ref().map(|d| d.join("Backups")) {
-        if let Some(lost) = file::orphan(&dir) {
-            let recovered = s.recover(lost);
-            app::report(s, recovered);
-        }
-        match file::Backup::new(&dir) {
-            Ok(b) => s.backup = Some(b),
-            Err(e) => s.notice = Some(format!("Ligma can't keep backups while you work: {e}. Save often.")),
-        }
-    }
-    // Recovered work comes first; the named file is one open away.
-    if let Some(path) = named.filter(|_| s.recovered.is_none()) {
-        let opened = s.open(&path);
-        app::report(s, opened);
-    }
-}
-
 fn demo(s: &mut State) {
     assert!(s.engine.load_json(include_str!("../demo.json")));
     s.engine.select(3, false);
@@ -651,18 +541,17 @@ fn build() -> App<State> {
         .on_key_up_capture(on_key_up)
         .on_modifiers(|s, _, tx| stage::modifiers_changed(s, tx))
         .on_focus(on_focus)
-        .on_close_request(on_close)
-        .on_quit_request(on_quit)
-        .on_open_files(open_files)
+        .on_close_request(windows::on_close_request)
+        .on_quit_request(windows::on_quit_request)
+        .on_close(windows::on_close)
+        .on_quit(windows::on_quit)
+        .on_placement(windows::on_placement)
+        .on_open_files(|s, paths, _| windows::open(s, paths))
+        .standard_menus()
         .on_popup_menu(|s, request, _| s.popup = Some(request));
-    menus(app)
+    app
 }
 
 fn main() {
-    let mut app = build();
-    app.spec.setup = Some(setup);
-    load_fonts(app.handle());
-    keep_backups(app.handle());
-    keep_synced(app.handle());
-    app.run();
+    windows::run();
 }

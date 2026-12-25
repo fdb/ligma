@@ -82,7 +82,12 @@ curves on the GPU, so it is sharp at every zoom level.
 
 Documents are `.ligma` files: the web app's JSON with the pictures inside.
 Unsaved work is copied to a backup every few seconds and comes back after a
-crash.
+crash. A saved file ends with a picture of the drawing, which Finder shows as
+its icon and in Quick Look.
+
+Every document has its own window. On a Mac the app keeps running without one,
+and `mac/check-native.sh` tries the menus, the windows and Finder's pictures on
+a real one.
 
 An account is optional. File > Open from Cloud… signs in with Google in the
 browser and lists your files and the ones shared with you. Every cloud file you
