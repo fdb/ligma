@@ -16,7 +16,8 @@ ligma-editor = { path = "../../crates/ligma-editor" }
 ligma-render = { path = "../../crates/ligma-render", features = ["typeset"] }
 # Rune is pre-release and changes often: move the pin on purpose, and run the
 # tests and the snapshots when you do.
-rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+# Open, Save and Export need `native-file-dialog`.
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["native-file-dialog"] }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["extra-widgets", "menu", "shell-layout"] }
 # Only to ask whether a letter fits the curve shader. No features of its own,
 # so that it adds nothing to what `rune` already builds.
