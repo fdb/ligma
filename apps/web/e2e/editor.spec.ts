@@ -778,7 +778,7 @@ test("images: place via File menu, drag-drop, render and persist", async ({ page
 
   // Place via File ▸ Place image…
   await page.getByRole("button", { name: "File" }).click();
-  await page.getByRole("button", { name: "Place image…" }).click();
+  await page.getByRole("button", { name: "Place images…" }).click();
   await page
     .getByTestId("image-input")
     .setInputFiles({ name: "red.png", mimeType: "image/png", buffer });
@@ -843,7 +843,7 @@ test("images: bitmap fills the node (cover, never stretched)", async ({ page }) 
     return c.toDataURL("image/png").split(",")[1];
   });
   await page.getByRole("button", { name: "File" }).click();
-  await page.getByRole("button", { name: "Place image…" }).click();
+  await page.getByRole("button", { name: "Place images…" }).click();
   await page
     .getByTestId("image-input")
     .setInputFiles({ name: "stripe.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") });
@@ -894,7 +894,7 @@ test("images: corner drag keeps aspect ratio by default, shift unlocks", async (
     return c.toDataURL("image/png").split(",")[1];
   });
   await page.getByRole("button", { name: "File" }).click();
-  await page.getByRole("button", { name: "Place image…" }).click();
+  await page.getByRole("button", { name: "Place images…" }).click();
   await page
     .getByTestId("image-input")
     .setInputFiles({ name: "sq.png", mimeType: "image/png", buffer: Buffer.from(b64, "base64") });

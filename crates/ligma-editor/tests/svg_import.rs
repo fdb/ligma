@@ -74,7 +74,7 @@ fn version_3_documents_open_looking_the_same() {
     assert_eq!((&n["strokeCap"], &n["strokeJoin"], &n["miterLimit"]), (&json!("butt"), &json!("miter"), &json!(10.0)));
     assert_eq!((&n["dashes"], &n["openInner"]), (&json!([]), &json!([])));
     let saved: Value = serde_json::from_str(&e.to_json()).unwrap();
-    assert_eq!(saved["version"], 6);
+    assert_eq!(saved["version"], 7);
     let mut again = Engine::new();
     assert!(again.load_json(&saved.to_string()));
     assert_eq!(scene(&again)["nodes"], scene(&e)["nodes"]);

@@ -2,9 +2,11 @@
 //! between documents and windows, and pictures and text come in from other
 //! apps.
 
+use ligma_render::ExportFormat;
+use rune::clipboard::MAX_FORMAT_BYTES;
 use rune::{ClipboardContent, ClipboardOffer, Tx};
 
-use crate::app::{State, place_files, report};
+use crate::app::{PLACED_SIZE, State, place_files, report};
 use crate::file;
 
 /// What layers are called on the clipboard.
@@ -17,6 +19,19 @@ pub fn copy(s: &mut State, tx: &mut Tx) {
     let layers = file::encode(&s.engine.clipboard_json(), &assets, None);
     tx.copy_formats(ClipboardOffer::new().mime(LAYERS, layers.clone()));
     s.copied = Some(layers);
+}
+
+/// Copies one layer as a picture for other apps, with enough pixels for a
+/// sharp screen.
+pub fn copy_png(s: &mut State, id: u32, tx: &mut Tx) {
+    let png = s.exported(id, 2.0, ExportFormat::Png).and_then(|png| match png.len() {
+        0..=MAX_FORMAT_BYTES => Ok(png),
+        _ => Err("This layer is too large to copy as a picture. Export it instead.".into()),
+    });
+    if let Some(png) = report(s, png) {
+        tx.copy_formats(ClipboardOffer::new().mime("image/png", png));
+        s.notice = Some("Copied as PNG.".into());
+    }
 }
 
 /// Pastes layers, or else whatever picture, file or text the clipboard has.
@@ -70,7 +85,7 @@ fn paste_content(s: &mut State, content: &ClipboardContent) {
     } else if is_svg(content.text()) && s.import_svg(content.text(), "Pasted SVG", None).is_ok() {
         // Markup that can't be imported is pasted as the text it is.
     } else if let Some(image) = content.image() {
-        let placed = s.place_image(image.png().to_vec(), None);
+        let placed = s.place_image(image.png().to_vec(), None, PLACED_SIZE);
         report(s, placed);
     } else if !content.text().trim().is_empty() {
         let text = content.text().trim_end().replace("\r\n", "\n");

@@ -604,6 +604,11 @@ impl Engine {
         self.inner.add_image(hash, x, y, w, h)
     }
 
+    /// Adds a text with its box at (x, y). It wraps when it is wider than `w`.
+    pub fn add_text(&mut self, text: &str, x: f64, y: f64, w: f64, h: f64) -> u32 {
+        self.inner.add_text(text, x, y, w, h)
+    }
+
     /// Moves a node to a new parent (0 = the root list), inserted before
     /// the sibling `before` in that parent's child list (0 = append, i.e.
     /// topmost). Children keep absolute coordinates, so nothing shifts.
@@ -638,6 +643,16 @@ impl Engine {
 
     pub fn clipboard_len(&self) -> usize {
         self.inner.clipboard_len()
+    }
+
+    /// The copied layers as a document, for the browser's clipboard.
+    pub fn clipboard_json(&self) -> String {
+        self.inner.clipboard_json()
+    }
+
+    /// Takes layers copied in another tab. Returns whether it could.
+    pub fn set_clipboard_json(&mut self, json: &str) -> bool {
+        self.inner.set_clipboard_json(json)
     }
 
     /// Pastes layers where they were copied.

@@ -19,6 +19,21 @@
 			<key>LSHandlerRank</key><string>Owner</string>
 			<key>LSItemContentTypes</key><array><string>com.enigmeta.ligma.document</string></array>
 		</dict>
+		<dict>
+			<key>CFBundleTypeName</key><string>Picture or artwork</string>
+			<key>CFBundleTypeRole</key><string>Viewer</string>
+			<key>LSHandlerRank</key><string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.png</string>
+				<string>public.jpeg</string>
+				<string>com.compuserve.gif</string>
+				<string>org.webmproject.webp</string>
+				<string>public.svg-image</string>
+				<string>com.adobe.pdf</string>
+				<string>com.adobe.illustrator.ai-image</string>
+			</array>
+		</dict>
 	</array>
 	<key>UTExportedTypeDeclarations</key>
 	<array>

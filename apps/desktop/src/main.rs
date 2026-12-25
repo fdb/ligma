@@ -502,7 +502,7 @@ fn open_files(s: &mut State, paths: &[PathBuf], tx: &mut Tx) {
 }
 
 fn setup(s: &mut State, _: rune::Waker) {
-    let named = std::env::args_os().skip(1).map(PathBuf::from).find(|p| p.extension().is_some_and(|e| e == "ligma"));
+    let named = std::env::args_os().skip(1).map(PathBuf::from).find(|p| app::can_open(p));
     s.data = file::data_dir();
     if let Some(dir) = s.data.as_ref().map(|d| d.join("Backups")) {
         if let Some(lost) = file::orphan(&dir) {
