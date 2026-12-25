@@ -38,16 +38,11 @@ jobs:
         with:
           name: Ligma-mac
           path: Ligma.zip
-      - name: Open a document in it and take a picture
-        timeout-minutes: 3
-        run: |
-          cp apps/desktop/demo.json Demo.ligma
-          open -a "$PWD/apps/desktop/target/Ligma.app" Demo.ligma
-          sleep 10
-          pgrep -x ligma
-          screencapture -x screen.png
-          pkill -x ligma
+      - name: Save, export and open through the real dialogs
+        timeout-minutes: 5
+        run: ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: pictures
-          path: screen.png
+          path: checked

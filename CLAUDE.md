@@ -46,4 +46,5 @@ Only hand off code that has been tested. "It compiles" is not tested.
   (requires `wrangler dev` running in `apps/worker`).
 - Desktop app: `cd apps/desktop && cargo test`. For anything visible, also look
   at a picture: `cargo run -- --snap out.png --scene demo`.
+  `mac/check.sh` drives the built Mac app and its real dialogs; CI runs it.
 - Worker typecheck: `cd apps/worker && npm run typecheck`.
