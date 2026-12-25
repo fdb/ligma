@@ -14,6 +14,11 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
 - `apps/desktop` is the native app on Rune, in its own cargo workspace so the
   web build never fetches Rune. Every menu item, shortcut and button goes
   through `run` in `src/app.rs`. Rune is pre-release: it is pinned to a rev.
+- In the desktop app every document window has its own `State`; `windows.rs`
+  knows them all, opens and closes them, and moves something from one to the
+  others. `menus.rs` tells the system about a window: menus, title bar, dialogs.
+- The Quick Look extensions in `apps/desktop/mac/quicklook` read the picture at
+  the end of a `.ligma` file, so `preview` has to stay the last key.
 - `apps/desktop/src/cloud` syncs cloud files. The disk comes first, the server
   next: a change is kept in `store.rs` before it is sent. Network and disk
   work runs in `job`s, never on the UI thread. Nothing here may get in the way

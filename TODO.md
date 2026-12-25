@@ -4,6 +4,7 @@
 
 - SVG import, what is still reported as left out: clips that aren't a rectangle or circle, masks, filters, patterns, arrowheads (markers), text on a path
 - Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app does this
+- Desktop: a file that another app changes, moves or renames while it is open isn't noticed yet; local files aren't saved by themselves and have no version history; no dark mode
 - Desktop cloud files: others' changes arrive within 10 seconds, not instantly (the web uses a WebSocket); version history and sharing open in the browser
 - PDF import, what is still approximated: clips that aren't a rectangle or circle (need masks), knockout groups, tiling patterns, mesh gradients on shapes other than boxes, and the weight of fonts embedded from a variable font, which PDFs don't record
 - Paste from the web app's Edit menu only knows copied layers; ⌘V also takes pictures, SVG and text from other apps
@@ -15,6 +16,7 @@
 
 # DONE (things are moved here once they are done)
 
+- A real Mac app: a window for each document, menus that follow the selection, Open Recent (also in the Dock), the system's own question about unsaved changes, printing, Show in Finder, Finder icons and Quick Look with the drawing itself, a new icon, and windows that reopen where they were
 - Cloud files on the desktop: optional Google sign-in (session in the keychain), a list of your own and shared files, autosave, opening and editing without a connection, merging with a conflict list, view-only files
 
 - Editing several layers at once, in both apps: the panel shows "Mixed" where layers differ, and an edit reaches all of them as one undo step

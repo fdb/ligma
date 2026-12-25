@@ -1,7 +1,7 @@
 //! Drives the whole app without a window: real pointer and key events go in,
 //! and the document is what gets checked.
 
-use rune::{Env, Key, KeyEvent, Mods, QuitReason, Runtime, WheelEvent};
+use rune::{CloseResponse, Env, Key, KeyEvent, Mods, QuitReason, QuitResponse, Runtime, WheelEvent};
 
 use crate::app::{State, Zone};
 use crate::*;
@@ -20,7 +20,7 @@ impl Rig {
         let app = build();
         let handle = app.handle();
         let mut rt = app.headless_runtime((1280.0, 820.0), Env::default());
-        rt.state.cloud.handle = Some(handle);
+        windows::join(&mut rt.state, handle, true);
         CLIPBOARD.with(|c| rt.use_clipboard(c));
         rt.frame(0.0);
         rt.frame(0.1);
@@ -493,6 +493,7 @@ fn recent_documents_open_from_the_title() {
     }
     let mut r = Rig::new();
     r.s().data = Some(d.clone());
+    menus::recent_changed(None);
     r.click("title");
     r.0.resolve_popup(Some("recent-1")).unwrap();
     r.settle();
@@ -533,6 +534,74 @@ fn closing_asks_about_unsaved_changes() {
     r.settle();
     assert_eq!(r.0.take_shell_request(), Some(rune::Shell::Close));
     assert!(path.with_extension("ligma").exists());
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn quitting_goes_on_from_window_to_window() {
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Defer);
+    r.settle();
+    r.click("discard");
+    assert!(r.s().dirty() && r.s().settled(), "asked once");
+    // Another window's Cancel keeps the app, and this document in it.
+    windows::stay(r.s());
+    assert!(!r.s().settled());
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Defer);
+    r.settle();
+    r.click("discard");
+    r.rect((300.0, 100.0), (400.0, 200.0));
+    assert!(!r.s().settled(), "this is new since");
+    assert_eq!(r.0.request_quit(QuitReason::User), QuitResponse::Defer);
+}
+
+#[test]
+fn every_document_gets_its_own_window() {
+    use windows::Showing::{Blank, File, Untitled};
+    let d = temp("windows").canonicalize().unwrap();
+    let file = |n: &str| d.join(format!("{n}.ligma"));
+    for n in ["a", "b", "c"] {
+        let mut r = Rig::new();
+        r.rect((100.0, 100.0), (200.0, 200.0));
+        r.s().save_to(file(n)).unwrap();
+        windows::leave_all();
+    }
+    let mut r = Rig::new();
+    assert_eq!(windows::all(), [Blank]);
+    windows::open(r.s(), &[file("a"), file("b")]);
+    assert_eq!(windows::all(), [File(file("a")), File(file("b"))]);
+    assert_eq!(r.s().title(), "a", "the empty window is used first");
+    windows::open(r.s(), &[d.join("../").join(d.file_name().unwrap()).join("b.ligma")]);
+    assert_eq!(windows::all().len(), 2, "it is open already");
+
+    std::fs::write(file("bad"), "{").unwrap();
+    windows::open(r.s(), &[file("bad")]);
+    assert!(r.s().notice.take().unwrap().contains("“bad”"));
+    assert_eq!(windows::all().len(), 2, "no window for a file that can't be shown");
+
+    windows::leave_all();
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (200.0, 200.0));
+    assert_eq!(windows::all(), [Untitled]);
+    windows::open(r.s(), &[file("c")]);
+    assert_eq!(windows::all(), [Untitled, File(file("c"))]);
+    assert!(r.s().dirty() && r.s().prompt.is_none(), "nobody has to choose");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_saved_file_carries_its_picture() {
+    let d = temp("preview");
+    let mut r = Rig::new();
+    r.rect((100.0, 100.0), (300.0, 200.0));
+    r.s().save_to(d.join("a.ligma")).unwrap();
+    let file = std::fs::read_to_string(d.join("a.ligma")).unwrap();
+    let (_, picture) = file.rsplit_once(r#","preview":""#).unwrap();
+    use base64::Engine as _;
+    let picture = base64::engine::general_purpose::STANDARD.decode(picture.trim_end_matches("\"}")).unwrap();
+    let picture = image::load_from_memory(&picture).unwrap();
+    assert_eq!((picture.width(), picture.height()), (400, 200), "twice its size at most");
     std::fs::remove_dir_all(&d).unwrap();
 }
 
@@ -666,7 +735,7 @@ fn a_crash_loses_nothing() {
 
     let mut next = Rig::new();
     next.s().backup = Some(file::Backup::new(&d).unwrap());
-    let lost = file::orphan(&d).unwrap();
+    let lost = file::orphans(&d).remove(0);
     assert_eq!(lost, left);
     next.s().recover(lost).unwrap();
     assert_eq!(next.s().engine.nodes().len(), 1);

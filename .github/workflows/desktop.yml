@@ -44,6 +44,9 @@ jobs:
       - name: Save, export and open through the real dialogs
         timeout-minutes: 5
         run: ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+      - name: Use the menus, windows and Finder pictures
+        timeout-minutes: 5
+        run: ./apps/desktop/mac/check-native.sh apps/desktop/target/Ligma.app checked
       - name: Sign in with the real browser and Keychain
         timeout-minutes: 5
         run: ./apps/desktop/mac/check-cloud.sh apps/desktop/target/Ligma.app checked
