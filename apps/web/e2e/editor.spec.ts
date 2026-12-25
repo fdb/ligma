@@ -1128,12 +1128,65 @@ test("outliner: dragging one row of a multi-selection moves the whole stack", as
   const s2 = await sceneOf(page);
   expect(s2.nodes.length).toBe(3);
   expect(s2.nodes[0].children.length).toBe(0);
+  // Undoing moves the rows, so aim only once they are back.
+  await expect(layers(page).locator("[data-layer]").last()).toContainText("Frame 1");
 
   // A plain click on one row of the still-multi-selection narrows to it.
   expect((await sceneOf(page)).selection.length).toBe(2);
   await layers(page).getByText("Rectangle 1").click();
   const s3 = await sceneOf(page);
   expect(s3.selection.length).toBe(1);
+});
+
+test("a button pressed right after typing a long text still works", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("t");
+  await drag(page, 300, 250, 460, 290);
+  await page.keyboard.press("Escape");
+  await page.locator("textarea").fill("the quick brown fox jumps over the lazy dog repeatedly");
+
+  // Pressing the button is what applies the text, and names the layer after it.
+  const center = page.getByTestId("text-align-center");
+  await center.scrollIntoViewIfNeeded();
+  const b = (await center.boundingBox())!;
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+  await page.mouse.down();
+  await expect(layers(page).getByText("the quick brown fox")).toBeVisible();
+  await page.mouse.up();
+  await expect.poll(async () => (await sceneOf(page)).nodes[0].textAlign).toBe("center");
+});
+
+test("outliner: a click counts right away, before the panel is drawn again", async ({ page }) => {
+  await openNewDocument(page);
+  for (const y of [100, 200, 300]) {
+    await page.keyboard.press("r");
+    await drag(page, 600, y, 660, y + 60);
+  }
+  await expect(layers(page).locator("[data-layer]")).toHaveCount(3);
+
+  // All in one task, so no frame comes in between.
+  const [range, moved] = await page.evaluate(() => {
+    const { __engine: engine } = window as any;
+    const [top, middle, bottom] = document.querySelectorAll<HTMLElement>("[data-layer]");
+    const press = (row: HTMLElement, shiftKey = false) =>
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey }));
+    press(bottom);
+    press(middle, true);
+    const range = JSON.parse(engine.scene()).selection.length;
+
+    const dataTransfer = new DataTransfer();
+    const box = top.getBoundingClientRect();
+    const send = (row: HTMLElement, type: string) =>
+      row.dispatchEvent(
+        new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientY: box.y + 2 }),
+      );
+    send(middle, "dragstart");
+    send(top, "dragover");
+    send(top, "drop");
+    return [range, JSON.parse(engine.scene()).nodes.map((n: any) => n.name)];
+  });
+  expect(range).toBe(2);
+  expect(moved).toEqual(["Rectangle 3", "Rectangle 1", "Rectangle 2"]);
 });
 
 test("text: choosing a Google Font loads it and re-renders", async ({ page }) => {
