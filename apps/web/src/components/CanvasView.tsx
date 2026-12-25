@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
-import { fontMetrics, wrapLines } from "../lib/fontMetrics";
+import { fontMetrics } from "../lib/fontMetrics";
 import { TextEditorOverlay } from "./TextEditorOverlay";
 import { placementSize, uploadImage } from "../lib/images";
 import { importSvg, isSvg } from "../lib/svg";
@@ -10,6 +10,7 @@ import { CommentsLayer } from "./Comments";
 import { findNode, type Scene, type SceneNode, type Tool } from "../types";
 import { ContextMenu } from "./ContextMenu";
 import type { MenuItem } from "./MenuBar";
+import { each } from "./panel";
 
 interface Props {
   engine: Engine;
@@ -42,8 +43,19 @@ const toolKeys: Record<string, Tool> = {
 /** Shortcuts that leave the document alone: zoom, comments, Escape. */
 const isViewKey = (e: KeyboardEvent, mod: boolean) =>
   mod
-    ? ["=", "+", "-", "0"].includes(e.key)
-    : e.key === "Escape" || (e.shiftKey && e.key === "1") || e.key.toLowerCase() === "c";
+    ? ["=", "+", "-"].includes(e.key) || digitOf(e) === "0"
+    : e.key === "Escape" || (e.shiftKey && digitOf(e) === "1") || e.key.toLowerCase() === "c";
+
+/** The selected layer, if it is the only one. Reads the engine, because the
+ * React snapshot can be a frame behind. */
+const onlySelected = (engine: Engine): SceneNode | null => {
+  const live: Scene = JSON.parse(engine.scene());
+  return live.selection.length === 1 ? findNode(live.nodes, live.selection[0]) : null;
+};
+
+/** The digit on a key. Some keyboards, such as French ones, need Shift for
+ * digits, so this looks at the key's place. */
+const digitOf = (e: KeyboardEvent) => /^(?:Digit|Numpad)([0-9])$/.exec(e.code)?.[1];
 
 type Overlay = { id: number; kind: "text" | "name" } | null;
 
@@ -74,12 +86,24 @@ export function CanvasView({
   // re-runs when callback props change identity, and space-pan must
   // survive re-renders between keydown and keyup.
   const prevTool = useRef<Tool | null>(null);
+  const pointer = useRef({ x: 0, y: 0 });
+  // The digit typed last to set the opacity, and when.
+  const lastDigit = useRef<{ digit: number; at: number } | null>(null);
   // Last pointer position while panning with the middle mouse button.
   const mmbPan = useRef<{ x: number; y: number } | null>(null);
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
   const sceneRef = useRef(scene);
   sceneRef.current = scene;
+
+  /** Starts writing in the selected text. */
+  const editText = () => {
+    const n = onlySelected(engine);
+    if (n?.kind !== "text") return false;
+    engine.set_editing_node(n.id);
+    setOverlay({ id: n.id, kind: "text" });
+    return true;
+  };
 
   const closeOverlay = () => {
     engine.set_editing_node(0);
@@ -155,46 +179,89 @@ export function CanvasView({
       return t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable;
     };
 
+    /** Shows what holding a key changes at once, not when the pointer
+     * moves next. */
+    const refreshPointer = (e: KeyboardEvent) => {
+      const { x, y } = pointer.current;
+      engine.pointer_move(x, y, e.shiftKey, e.metaKey || e.ctrlKey, e.altKey);
+    };
+
+    /** 5 makes the selection half see-through and 0 solid. Two digits in
+     * quick succession are a percentage. */
+    const typeOpacity = (digit: number) => {
+      const now = Date.now();
+      const last = lastDigit.current;
+      const second = last !== null && now - last.at < 700;
+      lastDigit.current = second ? null : { digit, at: now };
+      const percent = second ? last.digit * 10 + digit : digit === 0 ? 100 : digit * 10;
+      const { selection } = JSON.parse(engine.scene()) as Scene;
+      each(engine, selection, (id) => engine.set_field(id, "opacity", percent / 100));
+    };
+
     const onKeyDown = (e: KeyboardEvent) => {
       if (isTyping(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (readOnly && !isViewKey(e, mod)) return;
 
-      if (mod && e.key.toLowerCase() === "z") {
+      const { clientWidth: vw, clientHeight: vh } = wrapRef.current!;
+      // With Option, a Mac key types another character.
+      const letter =
+        e.altKey && e.code.startsWith("Key") ? e.code[3].toLowerCase() : e.key.toLowerCase();
+
+      if (e.key === "Alt" || e.key === "Shift") {
+        if (e.key === "Alt") e.preventDefault();
+        refreshPointer(e);
+      } else if (mod && e.altKey && letter === "c") {
+        e.preventDefault();
+        engine.copy_style();
+      } else if (mod && e.altKey && letter === "v") {
+        e.preventDefault();
+        engine.paste_style();
+      } else if (mod && e.shiftKey && letter === "v") {
+        e.preventDefault();
+        engine.paste_in_place();
+      } else if (mod && letter === "a") {
+        e.preventDefault();
+        engine.select_all();
+      } else if (mod && letter === "z") {
         e.preventDefault();
         e.shiftKey ? engine.redo() : engine.undo();
-      } else if (mod && e.key.toLowerCase() === "d") {
+      } else if (mod && letter === "d") {
         e.preventDefault();
         engine.duplicate_selection();
-      } else if (mod && e.key.toLowerCase() === "g") {
+      } else if (mod && letter === "g") {
         e.preventDefault();
         if (e.altKey) engine.frame_selection();
         else if (e.shiftKey) engine.ungroup_selection();
         else engine.group_selection();
-      } else if (mod && e.key.toLowerCase() === "e") {
+      } else if (mod && letter === "e") {
         e.preventDefault();
         engine.flatten_selection();
-      } else if (mod && e.altKey && e.key.toLowerCase() === "k") {
+      } else if (mod && e.altKey && letter === "k") {
         e.preventDefault();
         engine.create_component();
-      } else if (mod && e.key.toLowerCase() === "s") {
+      } else if (mod && letter === "s") {
         e.preventDefault();
         onSave();
-      } else if (mod && e.key.toLowerCase() === "c") {
+      } else if (mod && letter === "c") {
         e.preventDefault();
         engine.copy_selection();
-      } else if (mod && e.key.toLowerCase() === "x") {
+      } else if (mod && letter === "x") {
         e.preventDefault();
         engine.cut_selection();
-      } else if (mod && e.key.toLowerCase() === "v") {
+      } else if (mod && letter === "v") {
         e.preventDefault();
         const wrap = wrapRef.current!;
         engine.paste_in_view(wrap.clientWidth, wrap.clientHeight);
       } else if (mod && e.key === "]") {
         e.preventDefault();
-        engine.bring_to_front();
+        engine.bring_forward();
       } else if (mod && e.key === "[") {
         e.preventDefault();
+        engine.send_backward();
+      } else if (!mod && e.key === "]") {
+        engine.bring_to_front();
+      } else if (!mod && e.key === "[") {
         engine.send_to_back();
       } else if (mod && (e.key === "=" || e.key === "+")) {
         e.preventDefault();
@@ -204,16 +271,23 @@ export function CanvasView({
         e.preventDefault();
         const wrap = wrapRef.current!;
         engine.set_zoom(engine.zoom() / 1.25, wrap.clientWidth / 2, wrap.clientHeight / 2);
-      } else if (mod && e.key === "0") {
+      } else if (mod && digitOf(e) === "0") {
         e.preventDefault();
         const wrap = wrapRef.current!;
         engine.set_zoom(1, wrap.clientWidth / 2, wrap.clientHeight / 2);
-      } else if (e.shiftKey && e.key === "1") {
-        const wrap = wrapRef.current!;
-        engine.zoom_to_fit(wrap.clientWidth, wrap.clientHeight);
+      } else if (e.shiftKey && digitOf(e) === "1") {
+        engine.zoom_to_fit(vw, vh);
+      } else if (e.shiftKey && digitOf(e) === "2") {
+        engine.zoom_to_selection(vw, vh);
+      } else if (e.key === "Tab") {
+        // Without a layer to go on from, Tab goes through the page.
+        if (engine.select_sibling(!e.shiftKey)) e.preventDefault();
+      } else if (!mod && !e.altKey && !e.shiftKey && digitOf(e)) {
+        typeOpacity(Number(digitOf(e)));
       } else if (e.key === "Backspace" || e.key === "Delete") {
         engine.delete_selection();
       } else if (e.key === "Escape") {
+        if (engine.cancel_drag()) return;
         // First Escape leaves vector-edit mode, keeping the selection.
         if (engine.path_edit_active()) {
           engine.exit_path_edit();
@@ -226,7 +300,16 @@ export function CanvasView({
         engine.set_tool("select");
       } else if (e.key === "Enter" && engine.pen_active()) {
         engine.pen_commit();
-      } else if (!mod && e.key.toLowerCase() === "c") {
+      } else if (e.key === "Enter" && e.shiftKey) {
+        engine.select_parent();
+      } else if (e.key === "Enter") {
+        // Goes in: to type, to edit points, or to what a layer holds.
+        e.preventDefault();
+        if (editText()) return;
+        const node = onlySelected(engine);
+        if (node?.kind === "path") engine.enter_path_edit(node.id);
+        else engine.select_children();
+      } else if (!mod && letter === "c") {
         onToggleCommentMode();
       } else if (e.key.startsWith("Arrow")) {
         e.preventDefault();
@@ -251,6 +334,7 @@ export function CanvasView({
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
+      if ((e.key === "Alt" || e.key === "Shift") && !isTyping(e) && !readOnly) refreshPointer(e);
       if (e.key === " " && prevTool.current) {
         engine.set_tool(prevTool.current);
         prevTool.current = null;
@@ -339,6 +423,19 @@ export function CanvasView({
         },
       },
       {
+        label: "Paste in place",
+        shortcut: "⇧⌘V",
+        disabled: engine.clipboard_len() === 0,
+        action: () => engine.paste_in_place(),
+      },
+      { label: "Copy style", shortcut: "⌥⌘C", disabled: !some, action: () => engine.copy_style() },
+      {
+        label: "Paste style",
+        shortcut: "⌥⌘V",
+        disabled: !some || !engine.can_paste_style(),
+        action: () => engine.paste_style(),
+      },
+      {
         label: "Duplicate",
         shortcut: "⌘D",
         disabled: !some,
@@ -346,14 +443,26 @@ export function CanvasView({
       },
       "---",
       {
-        label: "Bring to front",
+        label: "Bring forward",
         shortcut: "⌘]",
+        disabled: !some,
+        action: () => engine.bring_forward(),
+      },
+      {
+        label: "Send backward",
+        shortcut: "⌘[",
+        disabled: !some,
+        action: () => engine.send_backward(),
+      },
+      {
+        label: "Bring to front",
+        shortcut: "]",
         disabled: !some,
         action: () => engine.bring_to_front(),
       },
       {
         label: "Send to back",
-        shortcut: "⌘[",
+        shortcut: "[",
         disabled: !some,
         action: () => engine.send_to_back(),
       },
@@ -486,7 +595,8 @@ export function CanvasView({
             return;
           }
           const { x, y } = pos(e);
-          engine.pointer_move(x, y, e.shiftKey, e.metaKey || e.ctrlKey);
+          pointer.current = { x, y };
+          engine.pointer_move(x, y, e.shiftKey, e.metaKey || e.ctrlKey, e.altKey);
           const cur = engine.cursor(x, y);
           e.currentTarget.style.cursor = cur === "rotate" ? ROTATE_CURSOR : cur;
           const s = sceneRef.current;
@@ -497,7 +607,14 @@ export function CanvasView({
             mmbPan.current = null;
             return;
           }
+          const drawing = (JSON.parse(engine.scene()) as Scene).tool === "text";
           engine.pointer_up();
+          // A new text is there to be written in.
+          if (drawing) editText();
+        }}
+        onPointerCancel={() => {
+          mmbPan.current = null;
+          engine.cancel_drag();
         }}
         onDoubleClick={onDoubleClick}
         onContextMenu={onContextMenu}
@@ -591,21 +708,15 @@ export function CanvasView({
         overlay.kind === "text" &&
         (() => {
           // Align the editor's glyphs exactly with where the canvas drew
-          // them. The canvas lays text in slots of 1.4em with the em box
+          // them. The canvas lays text in slots of the line height, with the em box
           // centered in each slot; CSS line boxes position glyphs by font
           // bounding box, so shift the whole editor by the measured
           // difference — both grids share the same period, so every line
           // stays aligned.
           const fs = overlayNode.fontSize * scene.zoom;
-          const slh = overlayNode.fontSize * 1.4 * scene.zoom;
+          const slh = overlayNode.fontSize * (overlayNode.lineHeight ?? 1.4) * scene.zoom;
           const m = fontMetrics(fs, overlayNode.fontFamily);
-          const lineCount = wrapLines(
-            overlayNode.text,
-            fs,
-            overlayNode.w * scene.zoom,
-            overlayNode.fontFamily,
-          ).length;
-          const block = lineCount * slh;
+          const block = (engine.text_size(overlayNode.id)[1] ?? overlayNode.h) * scene.zoom;
           const boxTop = overlayNode.y * scene.zoom + scene.panY;
           const boxH = overlayNode.h * scene.zoom;
           const y0 =

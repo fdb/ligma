@@ -23,8 +23,20 @@ export const FONT_FAMILIES = [
   "Space Mono",
 ];
 
+export const FONT_WEIGHTS = {
+  100: "Thin",
+  200: "Extra light",
+  300: "Light",
+  400: "Regular",
+  500: "Medium",
+  600: "Semibold",
+  700: "Bold",
+  800: "Extra bold",
+  900: "Black",
+};
+
 /** Google leaves out the weights that a family doesn't have. */
-const WEIGHTS = "100;200;300;400;500;600;700;800;900";
+const WEIGHTS = Object.keys(FONT_WEIGHTS).join(";");
 
 const requested = new Set<string>(["Hanken Grotesk"]); // shipped with the app shell
 

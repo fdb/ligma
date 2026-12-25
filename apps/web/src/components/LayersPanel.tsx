@@ -51,6 +51,7 @@ function LayerRow({
   onDragOverRow,
   onDropRow,
   onDragEndRow,
+  onSelectTo,
 }: {
   engine: Engine;
   scene: Scene;
@@ -65,6 +66,8 @@ function LayerRow({
   onDragOverRow: (id: number, zone: Zone) => void;
   onDropRow: (id: number) => void;
   onDragEndRow: () => void;
+  /** Selects every row from the first selected one to this one. */
+  onSelectTo: (id: number) => void;
 }) {
   const selected = scene.selection.includes(node.id);
   const hovered = scene.hovered === node.id;
@@ -123,13 +126,15 @@ function LayerRow({
         onPointerDown={(e) => {
           // Pressing an already-selected row keeps the stack so a drag
           // moves all of it; a click without a drag narrows below.
-          if (!e.shiftKey && scene.selection.includes(node.id)) return;
-          engine.select(node.id, e.shiftKey);
+          const add = e.metaKey || e.ctrlKey;
+          if (!e.shiftKey && !add && scene.selection.includes(node.id)) return;
+          if (e.shiftKey) onSelectTo(node.id);
+          else engine.select(node.id, add);
         }}
         onClick={(e) => {
           // A completed drag suppresses the click, so this only fires
           // for plain clicks.
-          if (!e.shiftKey) engine.select(node.id, false);
+          if (!e.shiftKey && !e.metaKey && !e.ctrlKey) engine.select(node.id, false);
         }}
         onDoubleClick={() => setEditing(node.id)}
         className={`group/row flex h-7 cursor-default items-center gap-1.5 rounded-md pr-1 ${
@@ -223,6 +228,7 @@ function LayerRow({
             onDragOverRow={onDragOverRow}
             onDropRow={onDropRow}
             onDragEndRow={onDragEndRow}
+            onSelectTo={onSelectTo}
           />
         ))}
     </>
@@ -273,6 +279,27 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
       else next.add(id);
       return next;
     });
+
+  // Where a range starts: the row selected before Shift was held.
+  const rangeFrom = useRef<number | null>(null);
+  if (scene.selection.length === 1) rangeFrom.current = scene.selection[0];
+  const selectTo = (id: number) => {
+    const rows: number[] = [];
+    const walk = (nodes: SceneNode[]) => {
+      for (const n of [...nodes].reverse()) {
+        rows.push(n.id);
+        if (expanded.has(n.id)) walk(n.children);
+      }
+    };
+    walk(scene.nodes);
+    const from = rows.indexOf(rangeFrom.current ?? -1);
+    const to = rows.indexOf(id);
+    if (from < 0 || scene.selection.length === 0) {
+      engine.select(id, false);
+      return;
+    }
+    engine.set_selection(Uint32Array.from(rows.slice(Math.min(from, to), Math.max(from, to) + 1)));
+  };
 
   const clearDrag = () => {
     dragIds.current = [];
@@ -345,6 +372,7 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
             }}
             onDropRow={handleDrop}
             onDragEndRow={clearDrag}
+            onSelectTo={selectTo}
           />
         ))}
       </div>

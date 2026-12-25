@@ -1,25 +1,37 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
-import { ensureFont, FONT_FAMILIES } from "../lib/fonts";
+import { ensureFont, FONT_FAMILIES, FONT_WEIGHTS } from "../lib/fonts";
+import {
+  charStyles,
+  isBold,
+  PLAIN,
+  sameStyle as same,
+  toSpans,
+  weightIn,
+  withBold,
+  type CharStyle,
+} from "../lib/spans";
 import type { SceneNode } from "../types";
 
-/** One character's style; zeros/empties inherit from the node. */
-interface SpanStyle {
-  bold: boolean;
-  italic: boolean;
-  color: string;
-  size: number;
-  family: string;
-}
-const PLAIN: SpanStyle = { bold: false, italic: false, color: "", size: 0, family: "" };
-const same = (a: SpanStyle, b: SpanStyle) =>
-  a.bold === b.bold &&
-  a.italic === b.italic &&
-  a.color === b.color &&
-  a.size === b.size &&
-  a.family === b.family;
-
 const SPAN_COLORS = ["#18181b", "#ef4444", "#f59e0b", "#22c55e", "#0ea5e9", ""];
+
+const segments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** Where the character ending at `i` starts. An emoji takes several units. */
+function characterBefore(text: string, i: number): number {
+  if (i === 0) return 0;
+  const line = text.lastIndexOf("\n", Math.max(0, i - 2)) + 1;
+  const start = line < i ? line : i - 1;
+  let at = start;
+  for (const s of segments.segment(text.slice(start, i))) at = start + s.index;
+  return at;
+}
+
+/** Where the character starting at `i` ends. */
+function characterAfter(text: string, i: number): number {
+  for (const s of segments.segment(text.slice(i, i + 64))) return i + s.segment.length;
+  return i;
+}
 
 interface Props {
   engine: Engine;
@@ -55,21 +67,33 @@ export function TextEditorOverlay({
   const closed = useRef(false);
 
   const [text, setText] = useState(node.text);
-  const [styles, setStyles] = useState<SpanStyle[]>(() => {
-    const arr: SpanStyle[] = Array.from({ length: node.text.length }, () => ({ ...PLAIN }));
-    for (const s of node.spans) {
-      for (let i = s.start; i < s.start + s.len && i < arr.length; i++) {
-        arr[i] = {
-          bold: arr[i].bold || s.bold,
-          italic: arr[i].italic || s.italic,
-          color: s.color || arr[i].color,
-          size: s.size || arr[i].size,
-          family: s.family || arr[i].family,
-        };
-      }
-    }
-    return arr;
-  });
+  const [styles, setStyles] = useState<CharStyle[]>(() => charStyles(node));
+
+  // The browser's own undo doesn't know about edits made through state.
+  type Snapshot = { text: string; styles: CharStyle[]; sel: [number, number] };
+  const past = useRef<Snapshot[]>([]);
+  const future = useRef<Snapshot[]>([]);
+  const lastEdit = useRef({ at: 0, kind: "" });
+  /** Notes the state before an edit. Quick edits of one kind, such as
+   * typing, are undone together. */
+  const remember = (kind: string) => {
+    const now = Date.now();
+    const goesOn = kind === lastEdit.current.kind && now - lastEdit.current.at < 700;
+    lastEdit.current = { at: now, kind };
+    future.current = [];
+    if (!goesOn) past.current.push({ text, styles, sel: currentSel() });
+  };
+  const travel = (from: Snapshot[], to: Snapshot[]) => {
+    const next = from.pop();
+    if (!next) return;
+    to.push({ text, styles, sel: currentSel() });
+    lastEdit.current = { at: 0, kind: "" };
+    pendingSel.current = next.sel;
+    setText(next.text);
+    setStyles(next.styles);
+  };
+  const undo = () => travel(past.current, future.current);
+  const redo = () => travel(future.current, past.current);
 
   /** The editor's plain text (literal \n; the display-only trailing <br>
    * contributes nothing). */
@@ -236,11 +260,12 @@ export function TextEditorOverlay({
       while (j < text.length && same(styles[j] ?? PLAIN, st)) j++;
       const span = document.createElement("span");
       const size = (st.size || node.fontSize) * zoom;
-      span.style.fontWeight = st.bold ? "700" : "400";
+      span.style.fontWeight = String(weightIn(st, node));
       span.style.fontStyle = st.italic ? "italic" : "normal";
       span.style.color = st.color || "";
       span.style.fontSize = `${size}px`;
-      span.style.lineHeight = `${size * 1.4}px`;
+      span.style.lineHeight = `${size * (node.lineHeight ?? 1.4)}px`;
+      span.style.letterSpacing = `${size * (node.letterSpacing ?? 0)}px`;
       span.style.fontFamily = st.family ? `'${st.family}', sans-serif` : "";
       // Line breaks become real <br>s: Chrome can't keep a caret between
       // a literal \n and the end of a text node, so typing at the start
@@ -262,17 +287,21 @@ export function TextEditorOverlay({
     const trailer = document.createElement("br");
     trailer.dataset.trailer = "1";
     frag.appendChild(trailer);
+    if (document.activeElement === root) pendingSel.current ??= selOffsets();
     root.replaceChildren(frag);
     if (pendingSel.current) {
       placeSelection(...pendingSel.current);
       pendingSel.current = null;
     }
-  }, [text, styles, node.fontSize, zoom]);
+    // Not `node` itself: it is another object in every snapshot.
+  }, [text, styles, zoom, node.fontSize, node.fontWeight, node.lineHeight, node.letterSpacing]);
 
   // Focus + select-all on mount (matching the old textarea).
   useLayoutEffect(() => {
     const root = editorRef.current;
-    if (!root) return;
+    // Development mode runs this twice, the second time after a quick first
+    // letter, which would then be selected and typed over.
+    if (!root || document.activeElement === root) return;
     root.focus();
     placeSelection(0, text.length);
     lastSel.current = [0, text.length];
@@ -298,6 +327,7 @@ export function TextEditorOverlay({
    * common edits (Chrome won't keep a caret on an empty last line and
    * rewrites spans unpredictably), we splice state and rebuild. */
   const insertPlain = (str: string) => {
+    remember(str === "\n" ? "break" : "type");
     const [a, b] = currentSel();
     const inherit = styles[a - 1] ?? styles[a] ?? PLAIN;
     pendingSel.current = [a + str.length, a + str.length];
@@ -311,6 +341,7 @@ export function TextEditorOverlay({
 
   const deleteRange = (a: number, b: number) => {
     if (a >= b) return;
+    remember("delete");
     pendingSel.current = [a, a];
     setStyles((prev) => [...prev.slice(0, a), ...prev.slice(b)]);
     setText((prev) => prev.slice(0, a) + prev.slice(b));
@@ -318,8 +349,8 @@ export function TextEditorOverlay({
 
   // React's synthetic onBeforeInput doesn't reliably carry inputType, so
   // the interception listens natively, calling the latest closures.
-  const handlers = useRef({ insertPlain, deleteRange, currentSel, textLen: text.length });
-  handlers.current = { insertPlain, deleteRange, currentSel, textLen: text.length };
+  const handlers = useRef({ insertPlain, deleteRange, currentSel, undo, redo, text });
+  handlers.current = { insertPlain, deleteRange, currentSel, undo, redo, text };
   useLayoutEffect(() => {
     const root = editorRef.current;
     if (!root) return;
@@ -340,16 +371,24 @@ export function TextEditorOverlay({
           ev.preventDefault();
           const [a, b] = h.currentSel();
           if (a !== b) h.deleteRange(a, b);
-          else if (a > 0) h.deleteRange(a - 1, a);
+          else h.deleteRange(characterBefore(h.text, a), a);
           break;
         }
         case "deleteContentForward": {
           ev.preventDefault();
           const [a, b] = h.currentSel();
           if (a !== b) h.deleteRange(a, b);
-          else if (a < h.textLen) h.deleteRange(a, a + 1);
+          else h.deleteRange(a, characterAfter(h.text, a));
           break;
         }
+        case "historyUndo":
+          ev.preventDefault();
+          h.undo();
+          break;
+        case "historyRedo":
+          ev.preventDefault();
+          h.redo();
+          break;
         default:
           break; // uncommon edits fall through to the onInput diff
       }
@@ -361,6 +400,8 @@ export function TextEditorOverlay({
   const onInput = () => {
     if (composing.current) return;
     const next = serialize();
+    if (next === text) return;
+    remember("other");
     // Single-edit diff: common prefix/suffix locate the splice.
     let p = 0;
     while (p < text.length && p < next.length && text[p] === next[p]) p++;
@@ -383,9 +424,11 @@ export function TextEditorOverlay({
     setStyles(nextStyles);
   };
 
-  const applyToSelection = (patch: (st: SpanStyle) => SpanStyle) => {
+  const applyToSelection = (patch: (st: CharStyle) => CharStyle) => {
     const [a, b] = currentSel();
     if (a === b) return;
+    remember("style");
+    lastEdit.current.at = 0;
     pendingSel.current = [a, b];
     setStyles((prev) => prev.map((st, i) => (i >= a && i < b ? patch(st) : st)));
   };
@@ -393,27 +436,29 @@ export function TextEditorOverlay({
   const toggle = (field: "bold" | "italic") => {
     const [a, b] = currentSel();
     if (a === b) return;
-    const allOn = styles.slice(a, b).every((st) => st[field]);
-    applyToSelection((st) => ({ ...st, [field]: !allOn }));
+    const part = styles.slice(a, b);
+    if (field === "bold") {
+      const on = !part.every((st) => isBold(st, node));
+      applyToSelection((st) => withBold(st, on, node));
+    } else {
+      const on = !part.every((st) => st.italic);
+      applyToSelection((st) => ({ ...st, italic: on }));
+    }
   };
 
   const commit = () => {
     if (closed.current) return;
     closed.current = true;
-    const spans: SceneNode["spans"] = [];
-    let i = 0;
-    while (i < styles.length) {
-      const st = styles[i];
-      let j = i + 1;
-      while (j < styles.length && same(styles[j], st)) j++;
-      if (!same(st, PLAIN)) {
-        spans.push({ start: i, len: j - i, ...st });
-      }
-      i = j;
+    // Leaving a text alone is not an edit.
+    const spans = JSON.stringify(toSpans(text, styles));
+    if (text !== node.text || spans !== JSON.stringify(toSpans(node.text, charStyles(node)))) {
+      engine.set_text_styled(node.id, text, spans);
     }
-    engine.set_text_styled(node.id, text, JSON.stringify(spans));
     onClose();
   };
+
+  const grows = node.textFit === "width";
+  const side = { left: 0, center: 0.5, right: 1 }[node.textAlign];
 
   return (
     <>
@@ -475,6 +520,28 @@ export function TextEditorOverlay({
           className="h-6 w-12 rounded bg-zinc-100 px-1.5 text-[11px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
         />
         <select
+          data-testid="span-weight"
+          title="Font weight for the selection"
+          defaultValue=""
+          onPointerDown={captureSel}
+          onFocus={captureSel}
+          onKeyDown={(e) => e.stopPropagation()}
+          onChange={(e) => {
+            const weight = Number(e.currentTarget.value);
+            applyToSelection((st) => ({ ...st, bold: false, weight }));
+            e.currentTarget.value = "";
+            editorRef.current?.focus();
+          }}
+          className="h-6 w-20 rounded bg-zinc-100 px-1 text-[11px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+        >
+          <option value="">Weight…</option>
+          {Object.entries(FONT_WEIGHTS).map(([w, name]) => (
+            <option key={w} value={w}>
+              {name}
+            </option>
+          ))}
+        </select>
+        <select
           data-testid="span-family"
           title="Font family for the selection"
           defaultValue=""
@@ -522,23 +589,33 @@ export function TextEditorOverlay({
         }}
         onKeyDown={(e) => {
           if (e.key === "Escape") commit();
+          if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
+            e.preventDefault();
+            if (e.shiftKey) redo();
+            else undo();
+          }
           if ((e.metaKey || e.ctrlKey) && ["b", "i"].includes(e.key.toLowerCase())) {
             e.preventDefault();
             toggle(e.key.toLowerCase() === "b" ? "bold" : "italic");
           }
           e.stopPropagation();
         }}
-        className="absolute overflow-hidden bg-transparent outline-none"
+        className={`absolute bg-transparent outline-none ${grows ? "" : "overflow-hidden"}`}
         style={{
-          left,
+          // A text that grows does so from the side it is aligned to.
+          left: grows ? left + width * side : left,
           top,
-          width,
+          width: grows ? "max-content" : width,
+          minWidth: 2,
+          transform: grows ? `translateX(${-side * 100}%)` : undefined,
           minHeight,
           fontSize: node.fontSize * zoom,
           lineHeight: `${lineHeight}px`,
           textAlign: node.textAlign,
-          whiteSpace: "pre-wrap",
+          whiteSpace: grows ? "pre" : "pre-wrap",
           wordBreak: "break-word",
+          fontWeight: node.fontWeight ?? 400,
+          letterSpacing: node.fontSize * (node.letterSpacing ?? 0) * zoom,
           fontFamily: `'${node.fontFamily}', sans-serif`,
           color: node.fills[0]?.color ?? "#18181b",
         }}

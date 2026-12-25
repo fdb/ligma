@@ -76,6 +76,8 @@ const paths: Record<string, React.ReactNode> = {
   ),
   chevron: <path d="M6 4.5L10 8l-4 3.5" />,
   download: <path d="M8 2.5V10M5 7.5L8 10.5l3-3M3 13h10" />,
+  "fit-width": <path d="M2.5 8h11M5 5.5L2.5 8 5 10.5M11 5.5L13.5 8 11 10.5" />,
+  "fit-height": <path d="M3 3h10M3 6h10M8 8.5v5M5.8 11.3L8 13.5l2.2-2.2" />,
   "align-left": <path d="M3 2.5v11M3 6h7M3 10h4.5" />,
   "align-hcenter": <path d="M8 2.5v11M4 6h8M5.5 10h5" />,
   "align-right": <path d="M13 2.5v11M6 6h7M8.5 10h4.5" />,

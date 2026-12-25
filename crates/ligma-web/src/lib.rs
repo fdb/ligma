@@ -5,7 +5,8 @@
 mod canvas;
 
 use canvas::{CanvasMeasure, CanvasPainter, EffectCache};
-use ligma_editor::Update;
+use ligma_editor::{Mods, Update, FRAME_SIZES};
+use ligma_render::text::text_size;
 use ligma_render::{Affine, Painter};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -211,8 +212,14 @@ impl Engine {
     }
 
     /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect movement.
-    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool) {
-        self.inner.pointer_move(sx, sy, shift, ctrl)
+    /// `alt` draws and resizes from the middle, and shows distances.
+    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool, alt: Option<bool>) {
+        self.inner.pointer_move_with(sx, sy, Mods { shift, alt: alt.unwrap_or(false), ctrl })
+    }
+
+    /// Puts back what is being dragged. Returns whether anything was.
+    pub fn cancel_drag(&mut self) -> bool {
+        self.inner.cancel_drag()
     }
 
     pub fn pointer_up(&mut self) {
@@ -244,12 +251,49 @@ impl Engine {
         self.inner.select(id, shift)
     }
 
+    pub fn select_all(&mut self) {
+        self.inner.select_all()
+    }
+
+    /// Selects these layers, in the order they are stacked.
+    pub fn set_selection(&mut self, ids: &[u32]) {
+        self.inner.set_selection(ids)
+    }
+
+    /// Selects what the selected layers hold. Returns whether that is anything.
+    pub fn select_children(&mut self) -> bool {
+        self.inner.select_children()
+    }
+
+    /// Selects what holds the selected layers.
+    pub fn select_parent(&mut self) -> bool {
+        self.inner.select_parent()
+    }
+
+    /// Selects the next layer down or up beside the selection.
+    pub fn select_sibling(&mut self, down: bool) -> bool {
+        self.inner.select_sibling(down)
+    }
+
+    pub fn zoom_to_selection(&mut self, vw: f64, vh: f64) {
+        self.inner.zoom_to_selection(vw, vh)
+    }
+
     pub fn clear_selection(&mut self) {
         self.inner.clear_selection()
     }
 
     pub fn set_field(&mut self, id: u32, field: &str, value: f64) {
         self.inner.set_field(id, field, value)
+    }
+
+    /// Everything until `end_together` is one undo step.
+    pub fn begin_together(&mut self) {
+        self.inner.begin_together()
+    }
+
+    pub fn end_together(&mut self) {
+        self.inner.end_together()
     }
 
     pub fn begin_edit(&mut self) {
@@ -286,6 +330,69 @@ impl Engine {
     /// Turns fills[index] into a gradient ("linear" or "radial").
     /// `stops_json` is a JSON array of { position, color }; fewer than
     /// two stops are rejected.
+    /// Gives layers the first one's "fills" or "strokes".
+    pub fn share_paints(&mut self, ids: &[u32], kind: &str) {
+        self.inner.share_paints(ids, kind)
+    }
+
+    pub fn add_shadow(&mut self, id: u32, inner: bool) {
+        self.inner.add_shadow(id, inner)
+    }
+
+    pub fn remove_shadow(&mut self, id: u32, index: usize) {
+        self.inner.remove_shadow(id, index)
+    }
+
+    /// Replaces a shadow, given as JSON like in the scene. Its numbers are
+    /// also fields such as `shadow.0.blur`.
+    pub fn set_shadow(&mut self, id: u32, index: usize, json: &str) {
+        if let Ok(shadow) = serde_json::from_str(json) {
+            self.inner.set_shadow(id, index, shadow);
+        }
+    }
+
+    /// As `set_shadow`, between `begin_edit` and `commit_edit`.
+    pub fn set_shadow_live(&mut self, id: u32, index: usize, json: &str) {
+        if let Ok(shadow) = serde_json::from_str(json) {
+            self.inner.set_shadow_live(id, index, shadow);
+        }
+    }
+
+    /// The sizes `add_frame` is offered with, as JSON.
+    pub fn frame_sizes(&self) -> String {
+        serde_json::to_string(FRAME_SIZES).unwrap_or_default()
+    }
+
+    /// Adds a frame in the middle of a view of this size, or beside the last
+    /// one if that spot is taken.
+    pub fn add_frame(&mut self, name: &str, w: f64, h: f64, vw: f64, vh: f64) -> u32 {
+        self.inner.add_frame(name, w, h, vw, vh)
+    }
+
+    pub fn set_frame_size(&mut self, id: u32, w: f64, h: f64) {
+        self.inner.set_frame_size(id, w, h)
+    }
+
+    /// How a text's box follows its text: "fixed", "height" or "width".
+    pub fn set_text_fit(&mut self, id: u32, fit: &str) {
+        self.inner.set_text_fit(id, fit)
+    }
+
+    /// Gives a whole text one weight, also the words that had their own.
+    pub fn set_font_weight(&mut self, id: u32, weight: u16) {
+        let len = self.inner.node(id).map_or(0, |n| n.text.chars().count());
+        self.inner.together(|e| {
+            e.set_field(id, "fontWeight", f64::from(weight));
+            e.set_span_weight(id, 0, len, 0);
+        });
+    }
+
+    /// Width and height of a text's lines, which its box can differ from.
+    pub fn text_size(&self, id: u32) -> Vec<f64> {
+        let size = self.inner.node(id).zip(CanvasMeasure::new()).map(|(n, mut m)| text_size(n, &mut m));
+        size.map_or(Vec::new(), |(w, h)| vec![w, h])
+    }
+
     pub fn set_paint_gradient(&mut self, id: u32, index: usize, kind: &str, angle: f64, stops_json: &str) {
         self.inner.set_paint_gradient(id, index, kind, angle, stops_json)
     }
@@ -496,6 +603,31 @@ impl Engine {
 
     pub fn clipboard_len(&self) -> usize {
         self.inner.clipboard_len()
+    }
+
+    /// Pastes layers where they were copied.
+    pub fn paste_in_place(&mut self) {
+        self.inner.paste_in_place()
+    }
+
+    pub fn copy_style(&mut self) {
+        self.inner.copy_style()
+    }
+
+    pub fn can_paste_style(&self) -> bool {
+        self.inner.can_paste_style()
+    }
+
+    pub fn paste_style(&mut self) {
+        self.inner.paste_style()
+    }
+
+    pub fn bring_forward(&mut self) {
+        self.inner.bring_forward()
+    }
+
+    pub fn send_backward(&mut self) {
+        self.inner.send_backward()
     }
 
     pub fn bring_to_front(&mut self) {

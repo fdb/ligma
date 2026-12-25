@@ -2,6 +2,7 @@
 
 use super::*;
 
+#[derive(Serialize)]
 pub struct FrameSize {
     pub group: &'static str,
     pub name: &'static str,
