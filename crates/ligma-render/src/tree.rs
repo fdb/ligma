@@ -3,6 +3,7 @@
 
 use crate::geometry::{bool_rings, sync_path_bounds};
 use crate::model::rotate_point;
+use crate::painter::{Affine, Bounds};
 use crate::{Node, NodeKind};
 
 pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
@@ -124,12 +125,20 @@ pub fn resize_subtree(n: &mut Node, bx: f64, by: f64, nx: f64, ny: f64, fx: f64,
 pub fn rotate_subtree(n: &mut Node, cx: f64, cy: f64, deg: f64) {
     match n.kind {
         NodeKind::Path => {
+            let before = Bounds::of(n).unit_map();
             for a in n.points.iter_mut().chain(n.inner.iter_mut().flatten()) {
                 (a.x, a.y) = rotate_point(a.x, a.y, cx, cy, deg);
                 (a.hx_in, a.hy_in) = rotate_point(a.hx_in, a.hy_in, cx, cy, deg);
                 (a.hx_out, a.hy_out) = rotate_point(a.hx_out, a.hy_out, cx, cy, deg);
             }
             sync_path_bounds(n);
+            // Placed gradients turn with the anchors, inside the new box.
+            let turn = Affine::rotate_about(deg, cx, cy).then_inner(before);
+            if let Some(to_box) = Bounds::of(n).unit_map().inverse() {
+                for t in n.fills.iter_mut().chain(&mut n.strokes).filter_map(|p| p.transform.as_mut()) {
+                    *t = to_box.then_inner(turn).then_inner(Affine::from_array(*t)).to_array();
+                }
+            }
         }
         NodeKind::Group | NodeKind::Bool => {
             for c in &mut n.children {

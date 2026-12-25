@@ -35,8 +35,13 @@ impl Engine {
         ctx.set_global_alpha(1.0);
     }
 
-    /// Renders one node's subtree at `scale` into a context whose canvas is
-    /// sized ceil(w*scale) × ceil(h*scale). Transparent background; no
+    /// Width and height of one node's export at 1×, strokes included.
+    pub fn export_size(&self, id: u32) -> Vec<f64> {
+        self.inner.export_size(id).map_or(Vec::new(), |(w, h)| vec![w, h])
+    }
+
+    /// Renders one node's subtree at `scale` into a context whose canvas has
+    /// the export's size times `scale`, rounded up. Transparent background; no
     /// selection chrome.
     pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
         let mut p = CanvasPainter { ctx };
@@ -57,6 +62,44 @@ impl Engine {
             // Nothing drawn yet, so nothing to measure with.
             None => self.inner.export_svg(id, &mut ligma_render::svg::NoWrap),
         }
+    }
+
+    /// Adds an SVG's artwork, centered on a world point, as one undo step.
+    /// Returns `{ id, skipped: [{ what, count }], images: [{ hash, mime,
+    /// bytes }] }`; the caller stores the images. Throws a message for the
+    /// user when the file can't be imported.
+    pub fn import_svg(&mut self, svg: &str, name: &str, x: f64, y: f64) -> Result<JsValue, JsValue> {
+        let imported = match &*self.ctx.borrow() {
+            Some(ctx) => {
+                ctx.save();
+                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter { ctx });
+                ctx.restore();
+                r
+            }
+            None => self.inner.import_svg(svg, name, x, y, &mut ligma_render::svg::NoWrap),
+        }
+        .map_err(|message| JsValue::from(js_sys::Error::new(&message)))?;
+
+        let object = |fields: &[(&str, JsValue)]| -> Result<JsValue, JsValue> {
+            let o = js_sys::Object::new();
+            for (key, value) in fields {
+                js_sys::Reflect::set(&o, &JsValue::from(*key), value)?;
+            }
+            Ok(o.into())
+        };
+        let skipped = js_sys::Array::new();
+        for s in &imported.skipped {
+            skipped.push(&object(&[("what", s.what.into()), ("count", (s.count as f64).into())])?);
+        }
+        let images = js_sys::Array::new();
+        for i in &imported.images {
+            images.push(&object(&[
+                ("hash", i.hash.as_str().into()),
+                ("mime", i.mime.into()),
+                ("bytes", js_sys::Uint8Array::from(i.bytes.as_slice()).into()),
+            ])?);
+        }
+        object(&[("id", imported.id.into()), ("skipped", skipped.into()), ("images", images.into())])
     }
 
     pub fn generation(&self) -> u32 {
@@ -204,6 +247,11 @@ impl Engine {
     /// set_field_live).
     pub fn set_paint_gradient_live(&mut self, id: u32, index: usize, kind: &str, angle: f64, stops_json: &str) {
         self.inner.set_paint_gradient_live(id, index, kind, angle, stops_json)
+    }
+
+    /// Sets a node's stroke `cap`, `join` or `dashes` (a list like "4 2").
+    pub fn set_stroke_style(&mut self, id: u32, field: &str, value: &str) {
+        self.inner.set_stroke_style(id, field, value)
     }
 
     /// Sets a node's blend mode (one of the CSS blend modes; "normal"

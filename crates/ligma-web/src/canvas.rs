@@ -2,7 +2,7 @@
 
 use ligma_render::*;
 use wasm_bindgen::JsCast;
-use web_sys::{CanvasRenderingContext2d, CanvasWindingRule};
+use web_sys::{CanvasGradient, CanvasRenderingContext2d, CanvasWindingRule};
 
 pub struct CanvasPainter<'a> {
     pub ctx: &'a CanvasRenderingContext2d,
@@ -16,6 +16,12 @@ fn css_font(f: &Font) -> String {
         f.size,
         f.family
     )
+}
+
+fn add_stops(g: &CanvasGradient, p: &Paint) {
+    for s in &p.stops {
+        let _ = g.add_color_stop(s.position.clamp(0.0, 1.0) as f32, &s.rgba());
+    }
 }
 
 impl CanvasPainter<'_> {
@@ -59,25 +65,43 @@ impl CanvasPainter<'_> {
         ctx.close_path();
     }
 
-    fn set_fill(&self, p: &Paint, b: Bounds) {
+    /// A paint's gradient, or `None` for a flat color. Canvas gradients
+    /// are round, so an ellipse comes back as a circle of the same area.
+    fn gradient(&self, p: &Paint, b: Bounds) -> Option<CanvasGradient> {
         let gradient = match gradient_axis(p, b) {
             Some(GradientAxis::Linear { x0, y0, x1, y1 }) => {
                 Some(self.ctx.create_linear_gradient(x0, y0, x1, y1))
             }
-            Some(GradientAxis::Radial { cx, cy, r }) => {
-                self.ctx.create_radial_gradient(cx, cy, 0.0, cx, cy, r).ok()
+            Some(GradientAxis::Radial(m)) => {
+                self.ctx.create_radial_gradient(m.e, m.f, 0.0, m.e, m.f, m.mean_scale()).ok()
             }
             None => None,
         };
-        match gradient {
-            Some(g) => {
-                for s in &p.stops {
-                    let _ = g.add_color_stop(s.position.clamp(0.0, 1.0) as f32, &s.color);
-                }
-                self.ctx.set_fill_style_canvas_gradient(&g);
-            }
-            None => self.ctx.set_fill_style_str(&p.color),
+        if let Some(g) = &gradient {
+            add_stops(g, p);
         }
+        gradient
+    }
+
+    fn set_stroke_style(&self, s: &StrokeStyle) {
+        self.ctx.set_line_width(s.width);
+        self.ctx.set_line_cap(match s.cap {
+            StrokeCap::Butt => "butt",
+            StrokeCap::Round => "round",
+            StrokeCap::Square => "square",
+        });
+        self.ctx.set_line_join(match s.join {
+            StrokeJoin::Miter => "miter",
+            StrokeJoin::Round => "round",
+            StrokeJoin::Bevel => "bevel",
+        });
+        self.ctx.set_miter_limit(s.miter_limit);
+        let dashes = js_sys::Array::new();
+        for d in s.dashes {
+            dashes.push(&(*d).into());
+        }
+        let _ = self.ctx.set_line_dash(&dashes);
+        self.ctx.set_line_dash_offset(s.dash_offset);
     }
 
     fn set_text(&self, run: &TextRun) {
@@ -119,8 +143,23 @@ impl Painter for CanvasPainter<'_> {
 
     fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64) {
         self.ctx.set_global_alpha(alpha);
-        self.set_fill(paint, bounds);
         let rule = self.trace(o);
+        if let Some(GradientAxis::Radial(m)) = gradient_axis(paint, bounds) {
+            // The outline is already traced, so this only bends the
+            // gradient into its ellipse.
+            if let Ok(g) = self.ctx.create_radial_gradient(0.0, 0.0, 0.0, 0.0, 0.0, 1.0) {
+                add_stops(&g, paint);
+                self.push_transform(m);
+                self.ctx.set_fill_style_canvas_gradient(&g);
+                self.ctx.fill_with_canvas_winding_rule(rule);
+                self.pop();
+                return;
+            }
+        }
+        match self.gradient(paint, bounds) {
+            Some(g) => self.ctx.set_fill_style_canvas_gradient(&g),
+            None => self.ctx.set_fill_style_str(&paint.color),
+        }
         self.ctx.fill_with_canvas_winding_rule(rule);
     }
 
@@ -130,6 +169,19 @@ impl Painter for CanvasPainter<'_> {
         self.ctx.set_line_width(width);
         self.trace(o);
         self.ctx.stroke();
+    }
+
+    fn stroke_styled(&mut self, o: Outline, paint: &Paint, bounds: Bounds, style: &StrokeStyle, alpha: f64) {
+        self.ctx.save();
+        self.ctx.set_global_alpha(alpha);
+        match self.gradient(paint, bounds) {
+            Some(g) => self.ctx.set_stroke_style_canvas_gradient(&g),
+            None => self.ctx.set_stroke_style_str(&paint.color),
+        }
+        self.set_stroke_style(style);
+        self.trace(o);
+        self.ctx.stroke();
+        self.ctx.restore();
     }
 
     fn fill_shadowed(&mut self, r: RoundedRect, paint: &Paint, bounds: Bounds, alpha: f64) {

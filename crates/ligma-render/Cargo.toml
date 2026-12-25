@@ -11,6 +11,12 @@ typeset = ["dep:harfrust", "dep:unicode-bidi", "dep:unicode-script"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# Reading SVG: XML, style sheets, SVG's own value syntax, and embedded images.
+roxmltree = "0.21"
+simplecss = "0.2"
+svgtypes = "0.16"
+imagesize = { version = "0.14", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+sha2 = { version = "0.10", default-features = false }
 harfrust = { version = "0.16", optional = true }
 unicode-bidi = { version = "0.3", optional = true }
 unicode-script = { version = "0.5", optional = true }

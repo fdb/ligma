@@ -401,6 +401,57 @@ fn layers_pictures_and_text_paste_from_the_clipboard() {
     assert_eq!((b.only().text.as_str(), b.only().h), ("two\nlines", 48.0));
 }
 
+const POSTER: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40">
+    <filter id="f"/><rect id="Sky" width="100" height="40" fill="#0000ff" filter="url(#f)"/>
+    <image width="10" height="10" href="data:image/gif;base64,R0lGODlhAgABAIAAAP8AAP///yH5BAAAAAAALAAAAAACAAEAAAICBAoAOw=="/></svg>"##;
+
+#[test]
+fn svg_files_and_markup_become_layers() {
+    let d = temp("svg");
+    std::fs::write(d.join("Poster.svg"), POSTER).unwrap();
+    std::fs::write(d.join("broken.svg"), "<svg").unwrap();
+    let mut r = Rig::new();
+    app::place_files(r.s(), &[d.join("Poster.svg")], Some((300.0, 200.0)));
+    r.settle();
+    let n = r.only().clone();
+    assert_eq!((n.name.as_str(), n.x, n.y, n.w, n.h), ("Poster", 250.0, 180.0, 100.0, 40.0));
+    assert_eq!(n.children[0].name, "Sky");
+    assert!(r.s().cache.borrow().images.used(&[n.children[1].image.clone()].into()).len() == 1, "the picture came along");
+    assert!(r.s().notice.take().unwrap().contains("filters"));
+    app::place_files(r.s(), &[d.join("broken.svg")], None);
+    assert!(r.s().notice.take().unwrap().contains("“broken” can't be imported"));
+
+    for (text, kind) in [(POSTER, ligma_render::NodeKind::Group), ("<svg> tips", ligma_render::NodeKind::Text)] {
+        CLIPBOARD.with(|c| c.set_text(text));
+        r.cmd('v');
+        r.settle();
+        assert!(r.s().engine.nodes().last().unwrap().kind == kind, "{text}");
+    }
+    r.cmd('z');
+    r.cmd('z');
+    r.cmd('z');
+    assert!(r.s().engine.nodes().is_empty(), "each import is one step");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn exported_pictures_show_whole_styled_strokes() {
+    let mut r = Rig::new();
+    let line = r##"<svg viewBox="0 0 60 20"><path d="M10 10H50" stroke="#ff0000" stroke-width="10" stroke-dasharray="10 20" stroke-linecap="CAP"/></svg>"##;
+    // Square ends reach further, into the gap after a dash too.
+    let cases = [("butt", (50, 10), 1, [7, 17, 25, 37], 0), ("square", (55, 15), 7, [10, 20, 27, 40], 255)];
+    for (cap, size, y, at, after_dash) in cases {
+        r.s().import_svg(&line.replace("CAP", cap), "line", None).unwrap();
+        let id = r.s().engine.selection()[0];
+        let out = r.s().exported(id, 1.0, ligma_render::ExportFormat::Png).unwrap();
+        let out = image::load_from_memory(&out).unwrap().to_rgba8();
+        assert_eq!(out.dimensions(), size, "room for the stroke");
+        let row: Vec<u8> = at.map(|x| out.get_pixel(x, y).0[3]).to_vec();
+        assert_eq!(row, [255, after_dash, 0, 255], "{cap}");
+    }
+    r.settle();
+}
+
 #[test]
 fn recent_documents_open_from_the_title() {
     let d = temp("recent");

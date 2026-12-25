@@ -64,6 +64,26 @@ pub struct Span {
 pub struct GradientStop {
     pub position: f64,
     pub color: String,
+    #[serde(default = "default_stop_opacity", skip_serializing_if = "is_one")]
+    pub opacity: f64,
+}
+
+impl GradientStop {
+    /// The stop's color with its opacity folded in, as `#rrggbbaa` when the
+    /// stop is translucent.
+    pub fn rgba(&self) -> String {
+        if self.opacity >= 1.0 || self.color.len() != 7 || !self.color.starts_with('#') {
+            return self.color.clone();
+        }
+        format!("{}{:02x}", self.color, (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u8)
+    }
+}
+
+fn default_stop_opacity() -> f64 {
+    1.0
+}
+fn is_one(v: &f64) -> bool {
+    *v == 1.0
 }
 
 pub fn default_paint_kind() -> String {
@@ -78,12 +98,13 @@ impl Paint {
             kind: default_paint_kind(),
             stops: Vec::new(),
             angle: 0.0,
+            transform: None,
         }
     }
 }
 
-/// A single fill or stroke: a solid color, or a linear gradient across
-/// the node's bounding box. `color` doubles as the solid value and the
+/// A single fill or stroke: a solid color, or a gradient across the
+/// node's bounding box. `color` doubles as the solid value and the
 /// swatch fallback.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +118,42 @@ pub struct Paint {
     /// Gradient direction in degrees; 0 points right, 90 points down.
     #[serde(default)]
     pub angle: f64,
+    /// Exact gradient placement as an `[a, b, c, d, e, f]` matrix, taking
+    /// precedence over `angle`. It maps gradient space to the node's box,
+    /// where (0,0) is the top-left corner and (1,1) the bottom-right. In
+    /// gradient space a linear gradient runs from (0,0) to (1,0), and a
+    /// radial one fills the unit circle around the origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<[f64; 6]>,
+}
+
+/// Which regions of overlapping contours are inside a path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FillRule {
+    NonZero,
+    #[default]
+    EvenOdd,
+}
+
+/// The shape of a stroke's open ends.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+/// The shape of a stroke's corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +176,10 @@ pub fn default_true() -> bool {
 }
 pub fn default_stroke_weight() -> f64 {
     1.0
+}
+/// The 2D canvas default, which every document before v4 was drawn with.
+pub fn default_miter_limit() -> f64 {
+    10.0
 }
 pub fn default_blend_mode() -> String {
     "normal".to_string()
@@ -184,6 +245,17 @@ pub struct Node {
     pub strokes: Vec<Paint>,
     #[serde(default = "default_stroke_weight")]
     pub stroke_weight: f64,
+    #[serde(default)]
+    pub stroke_cap: StrokeCap,
+    #[serde(default)]
+    pub stroke_join: StrokeJoin,
+    #[serde(default = "default_miter_limit")]
+    pub miter_limit: f64,
+    /// Alternating dash and gap lengths; empty draws a solid stroke.
+    #[serde(default)]
+    pub dashes: Vec<f64>,
+    #[serde(default)]
+    pub dash_offset: f64,
     pub opacity: f64,
     #[serde(default = "default_blend_mode")]
     pub blend_mode: String,
@@ -206,10 +278,15 @@ pub struct Node {
     pub points: Vec<Anchor>,
     #[serde(default)]
     pub closed: bool,
-    /// Additional closed contours (flatten results). Filled together
-    /// with `points` under the even-odd rule, so overlaps become holes.
+    /// Additional contours, filled together with `points` under
+    /// `fill_rule`. They are closed unless listed in `open_inner`.
     #[serde(default)]
     pub inner: Vec<Vec<Anchor>>,
+    /// Indices into `inner` of the contours that are open.
+    #[serde(default)]
+    pub open_inner: Vec<usize>,
+    #[serde(default)]
+    pub fill_rule: FillRule,
     /// Styled runs in `text` (text nodes only).
     #[serde(default)]
     pub spans: Vec<Span>,
@@ -234,6 +311,56 @@ pub fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) {
 }
 
 impl Node {
+    /// An empty, unpainted node with every property at its default.
+    pub fn new(id: u32, name: String, kind: NodeKind) -> Node {
+        Node {
+            id,
+            name,
+            kind,
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            rotation: 0.0,
+            visible: true,
+            locked: false,
+            fills: Vec::new(),
+            strokes: Vec::new(),
+            stroke_weight: default_stroke_weight(),
+            stroke_cap: StrokeCap::default(),
+            stroke_join: StrokeJoin::default(),
+            miter_limit: default_miter_limit(),
+            dashes: Vec::new(),
+            dash_offset: 0.0,
+            opacity: 1.0,
+            blend_mode: default_blend_mode(),
+            corner_radius: 0.0,
+            text: String::new(),
+            font_size: 16.0,
+            font_family: default_font_family(),
+            text_align: default_text_align(),
+            text_valign: default_text_valign(),
+            image: String::new(),
+            points: Vec::new(),
+            closed: false,
+            inner: Vec::new(),
+            open_inner: Vec::new(),
+            fill_rule: FillRule::default(),
+            spans: Vec::new(),
+            component: 0,
+            bool_op: String::new(),
+            export_presets: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    /// Every contour of a path node, with whether it is closed.
+    pub fn contours(&self) -> impl Iterator<Item = (&Vec<Anchor>, bool)> {
+        let inner = self.inner.iter().enumerate();
+        std::iter::once((&self.points, self.closed))
+            .chain(inner.map(|(i, c)| (c, !self.open_inner.contains(&i))))
+    }
+
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
     }

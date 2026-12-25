@@ -1,0 +1,82 @@
+import type { Engine } from "../engine/pkg/ligma_core";
+
+interface Imported {
+  id: number;
+  skipped: { what: string; count: number }[];
+  images: { hash: string; mime: string; bytes: Uint8Array<ArrayBuffer> }[];
+}
+
+export function isSvg(file: File) {
+  return file.type === "image/svg+xml" || /\.svg$/i.test(file.name);
+}
+
+/** Imports an SVG file centered on a world point, and stores the bitmaps
+ * embedded in it. Resolves to a message for the user, or null when
+ * everything came through. */
+export async function importSvg(
+  engine: Engine,
+  file: File,
+  x: number,
+  y: number,
+): Promise<string | null> {
+  const name = file.name.replace(/\.svg$/i, "");
+  let result: Imported;
+  try {
+    result = engine.import_svg(await file.text(), name, x, y);
+  } catch (e) {
+    return `${file.name} could not be imported. ${e instanceof Error ? e.message : ""}`.trim();
+  }
+  const problems: string[] = [];
+  if (result.skipped.length > 0) {
+    const list = result.skipped.map((s) => (s.count > 1 ? `${s.what} (${s.count})` : s.what));
+    problems.push(`Ligma left out or simplified: ${list.join(", ")}.`);
+  }
+  const stored = await Promise.all(result.images.map(storeImage));
+  const lost = stored.filter((ok) => !ok).length;
+  if (lost > 0) {
+    problems.push(`${lost} of its images could not be uploaded. Undo and import it again to retry.`);
+  }
+  return problems.length > 0 ? `Imported ${file.name}. ${problems.join(" ")}` : null;
+}
+
+async function storeImage({ mime, bytes }: Imported["images"][number]) {
+  try {
+    // Assets are named by their content, so this lands under the hash
+    // the imported layers already refer to.
+    const res = await fetch("/api/assets", {
+      method: "POST",
+      headers: { "Content-Type": mime },
+      body: bytes,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Serializes a node as an SVG that stands on its own: bitmaps are
+ * embedded, because their addresses only work inside the app. */
+export async function standaloneSvg(engine: Engine, id: number) {
+  const svg = engine.export_svg(id);
+  const hashes = new Set([...svg.matchAll(/href="\/api\/assets\/([0-9a-f]{32})"/g)].map((m) => m[1]));
+  const data = new Map<string, string>();
+  await Promise.all(
+    [...hashes].map(async (hash) => {
+      const res = await fetch(`/api/assets/${hash}`);
+      if (res.ok) data.set(hash, await dataUri(await res.blob()));
+    }),
+  );
+  return svg.replace(
+    /href="\/api\/assets\/([0-9a-f]{32})"/g,
+    (whole, hash: string) => (data.has(hash) ? `href="${data.get(hash)}"` : whole),
+  );
+}
+
+function dataUri(blob: Blob) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}

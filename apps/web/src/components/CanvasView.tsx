@@ -3,6 +3,7 @@ import type { Engine } from "../engine/pkg/ligma_core";
 import { fontMetrics, wrapLines } from "../lib/fontMetrics";
 import { TextEditorOverlay } from "./TextEditorOverlay";
 import { placementSize, uploadImage } from "../lib/images";
+import { importSvg, isSvg } from "../lib/svg";
 import type { Peer } from "../lib/usePresence";
 import type { CommentRow } from "../lib/useComments";
 import { CommentsLayer } from "./Comments";
@@ -16,6 +17,7 @@ interface Props {
   /** View-only access: pan, zoom and comments, but no editing. */
   readOnly: boolean;
   onSave: () => void;
+  onNotice: (message: string | null) => void;
   wrapRef: React.RefObject<HTMLDivElement | null>;
   peers: Record<string, Peer>;
   reportCursor: (x: number, y: number) => void;
@@ -56,6 +58,7 @@ export function CanvasView({
   scene,
   readOnly,
   onSave,
+  onNotice,
   wrapRef,
   peers,
   reportCursor,
@@ -434,10 +437,15 @@ export function CanvasView({
     e.preventDefault();
     if (readOnly) return;
     const file = e.dataTransfer.files?.[0];
-    if (!file || !file.type.startsWith("image/")) return;
+    if (!file || !(isSvg(file) || file.type.startsWith("image/"))) return;
     const r = canvasRef.current!.getBoundingClientRect();
     const sx = e.clientX - r.left;
     const sy = e.clientY - r.top;
+    if (isSvg(file)) {
+      const { panX, panY, zoom } = sceneRef.current;
+      onNotice(await importSvg(engine, file, (sx - panX) / zoom, (sy - panY) / zoom));
+      return;
+    }
     const up = await uploadImage(file);
     if (!up) return;
     const s = sceneRef.current;
@@ -535,6 +543,8 @@ export function CanvasView({
         const n = findNode(scene.nodes, scene.selection[0]);
         const g = n?.fills[0];
         if (!n || !g || g.kind !== "linear" || g.stops.length < 2) return null;
+        // An exactly placed gradient doesn't run through the center.
+        if (g.transform) return null;
         const cx = (n.x + n.w / 2) * scene.zoom + scene.panX;
         const cy = (n.y + n.h / 2) * scene.zoom + scene.panY;
         const rad = (g.angle * Math.PI) / 180;
