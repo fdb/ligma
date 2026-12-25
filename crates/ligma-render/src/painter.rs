@@ -4,7 +4,8 @@
 //! is matched by a [`Painter::pop`], so an implementation can keep one stack
 //! or build a tree of layers.
 
-use crate::model::{FillRule, Node, Paint, StrokeCap, StrokeJoin};
+use crate::effects::Effect;
+use crate::model::{FillRule, Node, Paint, StrokeCap, StrokeJoin, fit_radii};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PathEl {
@@ -95,19 +96,62 @@ impl Affine {
     }
 }
 
-/// An axis-aligned box in the current space, with one corner radius.
+/// An axis-aligned box in the current space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoundedRect {
     pub x: f64,
     pub y: f64,
     pub w: f64,
     pub h: f64,
-    pub radius: f64,
+    /// Corner radii clockwise from the top left.
+    pub radii: [f64; 4],
 }
 
 impl RoundedRect {
     pub fn new(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Self {
-        RoundedRect { x, y, w, h, radius: radius.min(w / 2.0).min(h / 2.0).max(0.0) }
+        RoundedRect { x, y, w, h, radii: fit_radii([radius; 4], w, h) }
+    }
+
+    pub fn of(n: &Node) -> Self {
+        RoundedRect { x: n.x, y: n.y, w: n.w, h: n.h, radii: n.radii() }
+    }
+
+    /// The radius all corners have, if they have the same one.
+    pub fn radius(&self) -> Option<f64> {
+        let r = self.radii;
+        r.iter().all(|v| *v == r[0]).then_some(r[0])
+    }
+
+    pub fn is_square(&self) -> bool {
+        self.radii == [0.0; 4]
+    }
+
+    /// The outline as lines and curves.
+    pub fn path(&self) -> Vec<PathEl> {
+        let RoundedRect { x, y, w, h, radii: [a, b, c, d] } = *self;
+        if self.is_square() {
+            return vec![
+                PathEl::Move(x, y),
+                PathEl::Line(x + w, y),
+                PathEl::Line(x + w, y + h),
+                PathEl::Line(x, y + h),
+                PathEl::Close,
+            ];
+        }
+        // How far from the corner a circle's handles stop, per unit of radius.
+        const K: f64 = 0.447_715_25;
+        vec![
+            PathEl::Move(x + a, y),
+            PathEl::Line(x + w - b, y),
+            PathEl::Cubic(x + w - b * K, y, x + w, y + b * K, x + w, y + b),
+            PathEl::Line(x + w, y + h - c),
+            PathEl::Cubic(x + w, y + h - c * K, x + w - c * K, y + h, x + w - c, y + h),
+            PathEl::Line(x + d, y + h),
+            PathEl::Cubic(x + d * K, y + h, x, y + h - d * K, x, y + h - d),
+            PathEl::Line(x, y + a),
+            PathEl::Cubic(x, y + a * K, x + a * K, y, x + a, y),
+            PathEl::Close,
+        ]
     }
 }
 
@@ -223,8 +267,18 @@ pub fn gradient_axis(p: &Paint, b: Bounds) -> Option<GradientAxis> {
 pub struct Font<'a> {
     pub family: &'a str,
     pub size: f64,
-    pub bold: bool,
+    /// From 1 to 1000; 400 is regular and 700 is bold.
+    pub weight: u16,
     pub italic: bool,
+    /// Extra room after every character, as a multiple of the size.
+    pub spacing: f64,
+}
+
+impl Font<'_> {
+    /// The font of the editor's own labels.
+    pub fn label(size: f64) -> Font<'static> {
+        Font { family: "Hanken Grotesk", size, weight: 400, italic: false, spacing: 0.0 }
+    }
 }
 
 /// Where a run's `y` sits.
@@ -257,6 +311,10 @@ pub trait Painter: TextMeasure {
     fn push_clip(&mut self, r: RoundedRect);
     /// Blends everything until the matching pop with a CSS blend mode.
     fn push_blend(&mut self, mode: &str);
+    /// Draws everything until the matching pop as a picture with `effect`
+    /// applied to it. `ink` is a box around those things. They look the same
+    /// whenever `look` is the same, wherever they are.
+    fn push_effect(&mut self, look: u64, effect: Effect, ink: Bounds, alpha: f64);
     fn pop(&mut self);
 
     fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64);

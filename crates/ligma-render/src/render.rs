@@ -1,7 +1,10 @@
 //! The drawing pass: walks a node tree and issues [`Painter`] calls. Shared
 //! by the editor canvas and by exports, on every platform.
 
-use crate::geometry::{bool_rings, ellipse_contour};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use crate::effects::Effect;
+use crate::geometry::{bool_rings, ellipse_contour, plain_ink};
 use crate::model::*;
 use crate::painter::*;
 use crate::text::layout_text;
@@ -40,6 +43,109 @@ pub fn draw_node(
     if blended {
         p.push_blend(&n.blend_mode);
     }
+    if n.shadows.is_empty() && n.blur <= 0.0 {
+        draw_content(p, n, alpha, scene, depth);
+    } else {
+        draw_with_effects(p, n, alpha, scene, depth);
+    }
+    if blended {
+        p.pop();
+    }
+}
+
+/// Draws a node between its shadows, blurred if it is.
+fn draw_with_effects(p: &mut dyn Painter, n: &Node, alpha: f64, scene: &Scene, depth: u32) {
+    let Some((x0, y0, x1, y1)) = plain_ink(n) else { return };
+    let ink = Bounds { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+    // An effect needs the whole layer, also what is off screen.
+    let whole = Scene { visible: None, ..*scene };
+    let look = |n: &Node| {
+        let mut h = DefaultHasher::new();
+        hash_look(n, (ink.x, ink.y), scene, depth, &mut h);
+        h.finish()
+    };
+    // A frame with a solid ground casts the shadow of its box, whatever is
+    // in it.
+    let solid = |f: &Paint| f.stops.is_empty() && f.opacity >= 1.0;
+    let boxed = matches!(n.kind, NodeKind::Frame | NodeKind::Component) && n.fills.iter().any(solid);
+    let caster = boxed.then(|| Node { children: Vec::new(), ..n.clone() });
+    let caster = caster.as_ref().unwrap_or(n);
+    let key = if n.shadows.is_empty() { 0 } else { look(caster) };
+    let cast = |p: &mut dyn Painter, inner: bool| {
+        for s in n.shadows.iter().filter(|s| s.inner == inner) {
+            p.push_effect(key, Effect::Shadow(s), ink, alpha * s.opacity);
+            draw_content(p, caster, 1.0, &whole, depth);
+            p.pop();
+        }
+    };
+    cast(p, false);
+    if n.blur > 0.0 {
+        p.push_effect(look(n), Effect::Blur(n.blur), ink, alpha);
+        draw_content(p, n, 1.0, &whole, depth);
+        p.pop();
+    } else {
+        draw_content(p, n, alpha, scene, depth);
+    }
+    cast(p, true);
+}
+
+/// Everything that decides how a node looks, apart from where it is: places
+/// count from `from`.
+fn hash_look(n: &Node, from: (f64, f64), scene: &Scene, depth: u32, h: &mut DefaultHasher) {
+    fn num(v: f64, h: &mut DefaultHasher) {
+        v.to_bits().hash(h);
+    }
+    // Moving a layer changes the last digits of what is in it.
+    let place = |x: f64, y: f64, h: &mut DefaultHasher| {
+        [x - from.0, y - from.1].map(|v| (v * 1024.0).round() as i64).hash(h);
+    };
+    fn paints(list: &[Paint], h: &mut DefaultHasher) {
+        for p in list {
+            (&p.color, &p.kind).hash(h);
+            num(p.opacity, h);
+            num(p.angle, h);
+            p.transform.iter().flatten().for_each(|v| num(*v, h));
+            for s in &p.stops {
+                s.color.hash(h);
+                num(s.position, h);
+                num(s.opacity, h);
+            }
+        }
+        list.len().hash(h);
+    }
+    (n.id, n.visible, n.kind as u8, n.stroke_cap as u8, n.stroke_join as u8, n.fill_rule as u8, n.closed).hash(h);
+    (&n.blend_mode, &n.text, &n.font_family, &n.text_align, &n.text_valign, &n.image, &n.bool_op).hash(h);
+    (n.font_weight, n.text_fit as u8, &n.open_inner, scene.skip_text == Some(n.id)).hash(h);
+    let more = [n.stroke_weight, n.miter_limit, n.dash_offset, n.opacity, n.font_size, n.line_height, n.letter_spacing];
+    place(n.x, n.y, h);
+    [n.w, n.h, n.rotation, n.blur].iter().chain(&more).chain(&n.dashes).chain(&n.radii()).for_each(|v| num(*v, h));
+    paints(&n.fills, h);
+    paints(&n.strokes, h);
+    for (points, _) in n.contours() {
+        points.len().hash(h);
+        for a in points {
+            [(a.x, a.y), (a.hx_in, a.hy_in), (a.hx_out, a.hy_out)].iter().for_each(|&(x, y)| place(x, y, h));
+        }
+    }
+    for s in &n.spans {
+        (s.start, s.len, s.bold, s.italic, &s.color, &s.family, s.weight).hash(h);
+        num(s.size, h);
+    }
+    for s in &n.shadows {
+        (s.inner, &s.color).hash(h);
+        [s.x, s.y, s.blur, s.spread, s.opacity].iter().for_each(|v| num(*v, h));
+    }
+    if n.kind == NodeKind::Instance && depth < MAX_INSTANCE_DEPTH {
+        if let Some(m) = find_node(scene.root, n.component) {
+            hash_look(m, from, scene, depth + 1, h);
+        }
+    }
+    n.children.len().hash(h);
+    n.children.iter().for_each(|c| hash_look(c, from, scene, depth, h));
+}
+
+/// Draws a node and what is in it, without its blend mode and effects.
+fn draw_content(p: &mut dyn Painter, n: &Node, alpha: f64, scene: &Scene, depth: u32) {
     // Rotation applies to this node's own geometry only: children keep
     // world-true coordinates (frames un-rotate before drawing theirs).
     let rotated = n.rotation != 0.0;
@@ -48,7 +154,7 @@ pub fn draw_node(
         p.push_transform(Affine::rotate_about(n.rotation, cx, cy));
     }
     let bounds = Bounds::of(n);
-    let rect = RoundedRect::new(n.x, n.y, n.w, n.h, n.corner_radius);
+    let rect = RoundedRect::of(n);
     match n.kind {
         NodeKind::Group => {
             for c in &n.children {
@@ -160,19 +266,18 @@ pub fn draw_node(
     if rotated {
         p.pop();
     }
-    if blended {
-        p.pop();
-    }
 }
 
 /// Whether any of a node's ink can fall inside the visible region.
 fn on_screen(n: &Node, v: Bounds) -> bool {
+    let soft = n.shadows.iter().map(|s| s.x.abs().max(s.y.abs()) + s.blur * 1.5 + s.spread);
+    let effects = soft.fold(n.blur * 1.5, f64::max).max(0.0);
     // Groups and booleans draw children that carry their own strokes, so
     // each child decides for itself.
     if n.kind == NodeKind::Group {
         return true;
     }
-    let mut pad = n.stroke_weight.max(0.0) * n.miter_limit.clamp(2.0, 12.0) / 2.0 + 8.0; // miter joins reach past the edge
+    let mut pad = n.stroke_weight.max(0.0) * n.miter_limit.clamp(2.0, 12.0) / 2.0 + 8.0 + effects; // miter joins reach past the edge
     if n.kind == NodeKind::Text {
         // Text can overflow its box, at most by all of it on one line or
         // with every character on a line of its own.

@@ -709,11 +709,11 @@ impl Shape {
             Shape::Rect { x, y, w, h, rx, ry } if rx > 0.0 && ry > 0.0 => {
                 // Round the corners evenly in a stretched space.
                 let k = rx / ry;
-                let mut points = rect_contour(x, y * k, w, h * k, rx);
+                let mut points = rect_contour(x, y * k, w, h * k, [rx; 4]);
                 transform_points(&mut points, Affine::scale(1.0, 1.0 / k));
                 closed(points)
             }
-            Shape::Rect { x, y, w, h, .. } => closed(rect_contour(x, y, w, h, 0.0)),
+            Shape::Rect { x, y, w, h, .. } => closed(rect_contour(x, y, w, h, [0.0; 4])),
             Shape::Ellipse { cx, cy, rx, ry } => {
                 closed(ellipse_contour(cx - rx, cy - ry, rx * 2.0, ry * 2.0))
             }
@@ -1074,11 +1074,13 @@ fn same_outline(a: &Node, b: &Node) -> bool {
                 for s in &mut spans {
                     s.color.clear();
                 }
-                spans.iter().map(|s| (s.start, s.len, s.bold, s.italic, s.size.to_bits(), s.family.clone())).collect()
+                spans.iter().map(|s| (s.start, s.len, s.weight, s.italic, s.size.to_bits(), s.family.clone())).collect()
             };
             a.text == b.text
                 && a.font_size == b.font_size
                 && a.font_family == b.font_family
+                && a.font_weight == b.font_weight
+                && a.letter_spacing == b.letter_spacing
                 && a.text_align == b.text_align
                 && (runs(a) == runs(b) || a.strokes.is_empty() && b.fills.is_empty() && b.spans.is_empty())
         }

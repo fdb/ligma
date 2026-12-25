@@ -4,9 +4,10 @@
 use std::cell::RefCell;
 
 use ligma_editor::Engine;
+use ligma_render::effects::{Effect, Frame};
 use ligma_render::typeset::map_el;
 use ligma_render::{
-    Affine, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, StrokeCap,
+    Affine, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, Shadow, StrokeCap,
     StrokeJoin, StrokeStyle, TextMeasure, TextRun, gradient_axis,
 };
 use tiny_skia::{
@@ -15,7 +16,7 @@ use tiny_skia::{
     Transform,
 };
 
-use crate::painter::{DrawCache, rounded_path};
+use crate::painter::DrawCache;
 
 /// The longest side of an exported picture. A larger one would need more
 /// memory than most computers can give one image.
@@ -30,15 +31,9 @@ pub fn export_png(engine: &Engine, id: u32, scale: f64, cache: &RefCell<DrawCach
     }
     let page = Pixmap::new(w as u32, h as u32).ok_or("There isn't enough memory for a picture this large.")?;
     let mut cache = cache.borrow_mut();
-    let mut p = RasterPainter {
-        cache: &mut cache,
-        m: Affine::IDENTITY,
-        clip: None,
-        scopes: Vec::new(),
-        pages: vec![page],
-    };
+    let mut p = RasterPainter { cache: &mut cache, s: Raster::on(page, Affine::IDENTITY) };
     engine.render_export(&mut p, id, scale);
-    let page = p.pages.swap_remove(0);
+    let page = p.s.pages.swap_remove(0);
     page.encode_png().map_err(|e| format!("The PNG can't be written: {e}."))
 }
 
@@ -48,12 +43,56 @@ enum Scope {
     Blend(BlendMode, Option<Mask>),
 }
 
-struct RasterPainter<'a> {
-    cache: &'a mut DrawCache,
+/// A drawing in progress.
+pub struct Raster {
     m: Affine,
     clip: Option<Mask>,
     scopes: Vec<(Scope, Affine)>,
     pages: Vec<Pixmap>,
+    /// Where this drawing goes, if it is one that gets an effect.
+    outer: Option<Box<(Raster, Developing, f64)>>,
+}
+
+/// An effect and the picture it is for.
+pub struct Developing {
+    shadow: Option<Shadow>,
+    blur: f64,
+    pub frame: Frame,
+}
+
+impl Developing {
+    pub fn new(effect: Effect, frame: Frame) -> Self {
+        match effect {
+            Effect::Shadow(s) => Developing { shadow: Some(s.clone()), blur: 0.0, frame },
+            Effect::Blur(blur) => Developing { shadow: None, blur, frame },
+        }
+    }
+
+    /// An empty drawing for what gets the effect.
+    pub fn begin(&self) -> Option<Raster> {
+        let f = &self.frame;
+        let m = Affine { a: f.k, d: f.k, e: -f.at.x * f.k, f: -f.at.y * f.k, ..Affine::IDENTITY };
+        Some(Raster::on(Pixmap::new(f.w, f.h)?, m))
+    }
+
+    /// Applies the effect to the finished drawing.
+    pub fn finish(&self, mut drawing: Raster) -> Pixmap {
+        let mut page = drawing.pages.swap_remove(0);
+        let effect = self.shadow.as_ref().map_or(Effect::Blur(self.blur), Effect::Shadow);
+        effect.apply(page.data_mut(), &self.frame);
+        page
+    }
+}
+
+impl Raster {
+    fn on(page: Pixmap, m: Affine) -> Self {
+        Raster { m, clip: None, scopes: Vec::new(), pages: vec![page], outer: None }
+    }
+}
+
+pub struct RasterPainter<'a> {
+    pub cache: &'a mut DrawCache,
+    pub s: Raster,
 }
 
 fn sk(m: Affine) -> Transform {
@@ -68,7 +107,7 @@ fn sk_color(css: &str, alpha: f64) -> Color {
 
 impl RasterPainter<'_> {
     fn page(&self) -> (u32, u32) {
-        (self.pages[0].width(), self.pages[0].height())
+        (self.s.pages[0].width(), self.s.pages[0].height())
     }
 
     /// A path in pixels. Transforming here keeps f64 precision for layers
@@ -76,7 +115,7 @@ impl RasterPainter<'_> {
     fn path(&self, els: &[PathEl]) -> Option<Path> {
         let mut b = PathBuilder::new();
         for e in els {
-            match map_el(*e, |x, y| self.m.apply(x, y)) {
+            match map_el(*e, |x, y| self.s.m.apply(x, y)) {
                 PathEl::Move(x, y) => b.move_to(x as f32, y as f32),
                 PathEl::Line(x, y) => b.line_to(x as f32, y as f32),
                 PathEl::Quad(a, c, x, y) => b.quad_to(a as f32, c as f32, x as f32, y as f32),
@@ -100,10 +139,10 @@ impl RasterPainter<'_> {
         match gradient_axis(paint, bounds) {
             None => flat,
             Some(GradientAxis::Linear { x0, y0, x1, y1 }) => {
-                LinearGradient::new(at(x0, y0), at(x1, y1), stops, SpreadMode::Pad, sk(self.m)).unwrap_or(flat)
+                LinearGradient::new(at(x0, y0), at(x1, y1), stops, SpreadMode::Pad, sk(self.s.m)).unwrap_or(flat)
             }
             Some(GradientAxis::Radial(m)) => {
-                let to_page = sk(self.m.then_inner(m));
+                let to_page = sk(self.s.m.then_inner(m));
                 RadialGradient::new(at(0.0, 0.0), 0.0, at(0.0, 0.0), 1.0, stops, SpreadMode::Pad, to_page)
                     .unwrap_or(flat)
             }
@@ -117,13 +156,13 @@ impl RasterPainter<'_> {
             FillRule::NonZero => SkRule::Winding,
             FillRule::EvenOdd => SkRule::EvenOdd,
         };
-        let page = self.pages.last_mut().expect("the page is never popped");
-        page.fill_path(&path, &paint, rule, Transform::identity(), self.clip.as_ref());
+        let page = self.s.pages.last_mut().expect("the page is never popped");
+        page.fill_path(&path, &paint, rule, Transform::identity(), self.s.clip.as_ref());
     }
 
     fn stroke_els(&mut self, els: &[PathEl], style: &StrokeStyle, shader: Shader) {
         let Some(path) = self.path(els) else { return };
-        let k = self.m.mean_scale();
+        let k = self.s.m.mean_scale();
         // Dashes come in pairs, so an odd list goes around twice.
         let rounds = if style.dashes.len() % 2 == 1 { 2 } else { 1 };
         let dashes: Vec<f32> = style.dashes.repeat(rounds).iter().map(|d| (d * k) as f32).collect();
@@ -146,13 +185,13 @@ impl RasterPainter<'_> {
             return;
         }
         let paint = tiny_skia::Paint { shader, anti_alias: true, ..Default::default() };
-        let page = self.pages.last_mut().expect("the page is never popped");
-        page.stroke_path(&path, &paint, &stroke, Transform::identity(), self.clip.as_ref());
+        let page = self.s.pages.last_mut().expect("the page is never popped");
+        page.stroke_path(&path, &paint, &stroke, Transform::identity(), self.s.clip.as_ref());
     }
 
     fn stroke_outline(&mut self, o: Outline, style: &StrokeStyle, shader: Shader) {
         match o {
-            Outline::Rect(r) => self.stroke_els(&rounded_path(r), style, shader),
+            Outline::Rect(r) => self.stroke_els(&r.path(), style, shader),
             Outline::Path(path, _) => self.stroke_els(path, style, shader),
         }
     }
@@ -166,47 +205,65 @@ impl TextMeasure for RasterPainter<'_> {
 
 impl Painter for RasterPainter<'_> {
     fn push_transform(&mut self, m: Affine) {
-        self.scopes.push((Scope::Transform, self.m));
-        self.m = self.m.then_inner(m);
+        self.s.scopes.push((Scope::Transform, self.s.m));
+        self.s.m = self.s.m.then_inner(m);
     }
 
     fn push_clip(&mut self, r: RoundedRect) {
-        let outer = self.clip.take();
+        let outer = self.s.clip.take();
         let (w, h) = self.page();
         let mut mask = outer.clone().or_else(|| Mask::new(w, h));
         if let Some(mask) = mask.as_mut() {
-            let path = self.path(&rounded_path(r));
+            let path = self.path(&r.path());
             match (path, &outer) {
                 (Some(p), None) => mask.fill_path(&p, SkRule::Winding, true, Transform::identity()),
                 (Some(p), Some(_)) => mask.intersect_path(&p, SkRule::Winding, true, Transform::identity()),
                 (None, _) => mask.clear(),
             }
         }
-        self.clip = mask;
-        self.scopes.push((Scope::Clip(outer), self.m));
+        self.s.clip = mask;
+        self.s.scopes.push((Scope::Clip(outer), self.s.m));
     }
 
     fn push_blend(&mut self, mode: &str) {
         let (w, h) = self.page();
         // The layer is clipped as a whole when it lands, so nothing inside
         // it needs the outer clip too.
-        let outer = self.clip.take();
-        self.scopes.push((Scope::Blend(blend(mode), outer), self.m));
-        self.pages.push(Pixmap::new(w, h).expect("the page has this size already"));
+        let outer = self.s.clip.take();
+        self.s.scopes.push((Scope::Blend(blend(mode), outer), self.s.m));
+        self.s.pages.push(Pixmap::new(w, h).expect("the page has this size already"));
+    }
+
+    fn push_effect(&mut self, _: u64, effect: Effect, ink: Bounds, alpha: f64) {
+        let effect = Developing::new(effect, effect.frame(ink, self.s.m.mean_scale().max(1e-3)));
+        let inner = effect.begin().unwrap_or_else(|| Raster::on(Pixmap::new(1, 1).expect("one pixel"), self.s.m));
+        let outer = std::mem::replace(&mut self.s, inner);
+        self.s.outer = Some(Box::new((outer, effect, alpha)));
     }
 
     fn pop(&mut self) {
-        let Some((scope, m)) = self.scopes.pop() else { return };
-        self.m = m;
+        if self.s.scopes.is_empty() {
+            let Some(outer) = self.s.outer.take() else { return };
+            let (outer, effect, alpha) = *outer;
+            let page = effect.finish(std::mem::replace(&mut self.s, outer));
+            let f = effect.frame;
+            let to = Affine { a: 1.0 / f.k, d: 1.0 / f.k, e: f.at.x + f.shift.0, f: f.at.y + f.shift.1, ..Affine::IDENTITY };
+            let place = sk(self.s.m.then_inner(to));
+            let shader = Pattern::new(page.as_ref(), SpreadMode::Pad, FilterQuality::Bilinear, alpha as f32, place);
+            let r = RoundedRect::new(f.at.x + f.shift.0, f.at.y + f.shift.1, f.at.w, f.at.h, 0.0);
+            return self.fill_els(&r.path(), FillRule::NonZero, shader);
+        }
+        let Some((scope, m)) = self.s.scopes.pop() else { return };
+        self.s.m = m;
         match scope {
             Scope::Transform => {}
-            Scope::Clip(outer) => self.clip = outer,
+            Scope::Clip(outer) => self.s.clip = outer,
             Scope::Blend(blend_mode, outer) => {
-                self.clip = outer;
-                let Some(layer) = self.pages.pop() else { return };
+                self.s.clip = outer;
+                let Some(layer) = self.s.pages.pop() else { return };
                 let paint = PixmapPaint { blend_mode, ..Default::default() };
-                let page = self.pages.last_mut().expect("the page is never popped");
-                page.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), self.clip.as_ref());
+                let page = self.s.pages.last_mut().expect("the page is never popped");
+                page.draw_pixmap(0, 0, layer.as_ref(), &paint, Transform::identity(), self.s.clip.as_ref());
             }
         }
     }
@@ -214,7 +271,7 @@ impl Painter for RasterPainter<'_> {
     fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64) {
         let shader = self.shader(paint, bounds, alpha);
         match o {
-            Outline::Rect(r) => self.fill_els(&rounded_path(r), FillRule::NonZero, shader),
+            Outline::Rect(r) => self.fill_els(&r.path(), FillRule::NonZero, shader),
             Outline::Path(path, rule) => self.fill_els(path, rule, shader),
         }
     }
@@ -256,9 +313,9 @@ impl Painter for RasterPainter<'_> {
         let Some(picture) = IntSize::from_wh(w, h).and_then(|s| Pixmap::from_vec(data, s)) else { return false };
         let cover = (r.w / f64::from(w)).max(r.h / f64::from(h));
         let (x, y) = (r.x + (r.w - f64::from(w) * cover) / 2.0, r.y + (r.h - f64::from(h) * cover) / 2.0);
-        let place = self.m.then_inner(Affine { a: cover, d: cover, e: x, f: y, ..Affine::IDENTITY });
+        let place = self.s.m.then_inner(Affine { a: cover, d: cover, e: x, f: y, ..Affine::IDENTITY });
         let shader = Pattern::new(picture.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, alpha as f32, sk(place));
-        self.fill_els(&rounded_path(r), FillRule::NonZero, shader);
+        self.fill_els(&r.path(), FillRule::NonZero, shader);
         true
     }
 }

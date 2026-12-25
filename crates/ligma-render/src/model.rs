@@ -90,6 +90,10 @@ pub struct Span {
     /// Font family override; empty = the node's own family.
     #[serde(default)]
     pub family: String,
+    /// Font weight override from 1 to 1000; 0 = bold if `bold`, or else the
+    /// node's own weight.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub weight: u16,
 }
 
 /// A gradient color stop at a 0..1 position along the gradient axis.
@@ -230,8 +234,54 @@ pub fn default_text_valign() -> String {
     "middle".to_string()
 }
 
-/// Line height as a multiple of font size.
+/// Line height as a multiple of font size, where a text sets none.
 pub const LINE_HEIGHT: f64 = 1.4;
+fn default_line_height() -> f64 {
+    LINE_HEIGHT
+}
+fn is_default_line_height(v: &f64) -> bool {
+    *v == LINE_HEIGHT
+}
+pub const REGULAR: u16 = 400;
+pub const BOLD: u16 = 700;
+fn default_weight() -> u16 {
+    REGULAR
+}
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+fn is_regular(v: &u16) -> bool {
+    *v == REGULAR
+}
+
+/// How a text's box follows what is in it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TextFit {
+    /// The box stays as it was drawn; longer text runs over its edge.
+    #[default]
+    Fixed,
+    /// Lines wrap at the width, and the box is as tall as the lines.
+    Height,
+    /// Lines never wrap, and the box is as large as the text.
+    Width,
+}
+
+/// A soft copy of a layer's outline: under it, or inside its edge.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shadow {
+    #[serde(default)]
+    pub inner: bool,
+    pub x: f64,
+    pub y: f64,
+    /// As in CSS: twice the standard deviation of the blur.
+    pub blur: f64,
+    #[serde(default)]
+    pub spread: f64,
+    pub color: String,
+    pub opacity: f64,
+}
 
 /// CSS blend modes shared by canvas (globalCompositeOperation) and SVG
 /// (mix-blend-mode). "normal" maps to canvas "source-over".
@@ -296,10 +346,30 @@ pub struct Node {
     #[serde(default = "default_blend_mode")]
     pub blend_mode: String,
     pub corner_radius: f64,
+    /// A radius for each corner, clockwise from the top left, instead of
+    /// `corner_radius`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corner_radii: Option<[f64; 4]>,
+    /// Drawn in order: the first one is furthest from the layer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shadows: Vec<Shadow>,
+    /// Blurs the layer itself. As in shadows, twice the standard deviation.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub blur: f64,
     pub text: String,
     pub font_size: f64,
     #[serde(default = "default_font_family")]
     pub font_family: String,
+    #[serde(default = "default_weight", skip_serializing_if = "is_regular")]
+    pub font_weight: u16,
+    /// As a multiple of the font size.
+    #[serde(default = "default_line_height", skip_serializing_if = "is_default_line_height")]
+    pub line_height: f64,
+    /// Extra room after every character, as a multiple of the font size.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub letter_spacing: f64,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub text_fit: TextFit,
     #[serde(default = "default_text_align")]
     pub text_align: String,
     #[serde(default = "default_text_valign")]
@@ -346,6 +416,14 @@ pub fn rotate_point(x: f64, y: f64, cx: f64, cy: f64, deg: f64) -> (f64, f64) {
     (cx + (x - cx) * cos - (y - cy) * sin, cy + (x - cx) * sin + (y - cy) * cos)
 }
 
+/// Scales radii down together until neighbours fit along every side.
+pub fn fit_radii(r: [f64; 4], w: f64, h: f64) -> [f64; 4] {
+    let r = r.map(|v| v.max(0.0));
+    let sides = [(r[0] + r[1], w), (r[2] + r[3], w), (r[1] + r[2], h), (r[3] + r[0], h)];
+    let k = sides.iter().filter(|(sum, _)| *sum > 0.0).map(|(sum, side)| side.max(0.0) / sum).fold(1.0, f64::min);
+    r.map(|v| v * k)
+}
+
 impl Node {
     /// An empty, unpainted node with every property at its default.
     pub fn new(id: u32, name: String, kind: NodeKind) -> Node {
@@ -372,9 +450,16 @@ impl Node {
             opacity: 1.0,
             blend_mode: default_blend_mode(),
             corner_radius: 0.0,
+            corner_radii: None,
+            shadows: Vec::new(),
+            blur: 0.0,
             text: String::new(),
             font_size: 16.0,
             font_family: default_font_family(),
+            font_weight: REGULAR,
+            line_height: LINE_HEIGHT,
+            letter_spacing: 0.0,
+            text_fit: TextFit::default(),
             text_align: default_text_align(),
             text_valign: default_text_valign(),
             image: String::new(),
@@ -400,6 +485,11 @@ impl Node {
 
     pub fn center(&self) -> (f64, f64) {
         (self.x + self.w / 2.0, self.y + self.h / 2.0)
+    }
+
+    /// Corner radii clockwise from the top left, made to fit the box.
+    pub fn radii(&self) -> [f64; 4] {
+        fit_radii(self.corner_radii.unwrap_or([self.corner_radius; 4]), self.w, self.h)
     }
 
     /// The node's corners in world space (rotation applied), clockwise

@@ -162,6 +162,30 @@ fn styled_text_survives_the_round_trip() {
 }
 
 #[test]
+fn text_settings_survive_the_round_trip() {
+    let mut t = one(r##"<text y="40" font-size="10" font-weight="300" letter-spacing="0.1em"
+        >Light <tspan font-weight="900">heavy</tspan></text>"##);
+    assert_eq!((t.font_weight, t.letter_spacing, t.spans[0].weight), (300, 0.1, 900));
+    let (x, y) = (t.x, t.y);
+    tree::shift_subtree(&mut t, -x, -y);
+    let back = round_trip(&t);
+    assert_eq!((back.font_weight, back.letter_spacing, back.spans[0].weight), (300, 0.1, 900));
+}
+
+#[test]
+fn effects_are_written_as_a_filter_with_room_around_it() {
+    let mut r = node(1, NodeKind::Rect, "Card", [0.0, 0.0, 100.0, 60.0]);
+    r.fills = vec![Paint::solid("#ffffff", 1.0)];
+    r.corner_radii = Some([20.0, 0.0, 5.0, 0.0]);
+    let shadow = Shadow { inner: false, x: 0.0, y: 10.0, blur: 20.0, spread: 0.0, color: "#102030".into(), opacity: 0.5 };
+    r.shadows = vec![shadow.clone(), Shadow { inner: true, ..shadow }];
+    let svg = export_svg(std::slice::from_ref(&r), 1, &mut Mono).unwrap();
+    assert!(svg.contains(r#"viewBox="0 0 160 120""#), "{svg}");
+    assert!(svg.contains(r#"filter="url(#"#) && svg.contains("<path"), "{svg}");
+    assert_eq!(svg.matches("stdDeviation=\"10\"").count(), 2);
+}
+
+#[test]
 fn exports_leave_room_for_strokes() {
     let line = one(r#"<path d="M10 50 H90" stroke="black" stroke-width="4" fill="none"/>"#);
     let svg = export_svg(&[Node { id: 1, ..line }], 1, &mut Mono).unwrap();

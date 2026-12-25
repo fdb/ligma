@@ -195,7 +195,7 @@ impl Engine {
 
     /// The size of each equal gap, in screen space beside its line.
     fn draw_gap_sizes(&self, p: &mut dyn Painter) {
-        let font = Font { family: "Hanken Grotesk", size: 11.0, bold: false, italic: false };
+        let font = Font::label(11.0);
         for g in &self.gaps {
             let size = ((g.to - g.from) * 10.0).round() / 10.0;
             let text = size.to_string();
@@ -215,7 +215,7 @@ impl Engine {
 
     /// Frame names, in screen space so they stay readable at any zoom.
     fn draw_frame_labels(&self, p: &mut dyn Painter) {
-        let font = Font { family: "Hanken Grotesk", size: 11.0, bold: false, italic: false };
+        let font = Font::label(11.0);
         for n in &self.nodes {
             if n.kind != NodeKind::Frame || !n.visible || self.editing == Some(n.id) {
                 continue;

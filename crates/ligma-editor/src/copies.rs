@@ -132,6 +132,8 @@ impl Engine {
             let Some(n) = find_node_mut(&mut self.nodes, id) else { continue };
             n.opacity = from.opacity;
             n.blend_mode.clone_from(&from.blend_mode);
+            n.shadows.clone_from(&from.shadows);
+            n.blur = from.blur;
             // A group has no paints of its own, and an image none by default.
             if from.kind != NodeKind::Group && n.kind != NodeKind::Group {
                 if from.kind != NodeKind::Image && n.kind != NodeKind::Image {
@@ -148,12 +150,17 @@ impl Engine {
             let has_corners = |k| matches!(k, NodeKind::Rect | NodeKind::Frame | NodeKind::Component | NodeKind::Image);
             if has_corners(from.kind) && has_corners(n.kind) {
                 n.corner_radius = from.corner_radius;
+                n.corner_radii = from.corner_radii;
             }
             if from.kind == NodeKind::Text && n.kind == NodeKind::Text {
                 n.font_family.clone_from(&from.font_family);
                 n.font_size = from.font_size;
+                n.font_weight = from.font_weight;
+                n.line_height = from.line_height;
+                n.letter_spacing = from.letter_spacing;
                 n.text_align.clone_from(&from.text_align);
             }
+            self.refit(id);
         }
         self.touch();
     }

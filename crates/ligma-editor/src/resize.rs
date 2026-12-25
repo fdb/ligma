@@ -194,9 +194,20 @@ impl Engine {
                     shift_subtree(child, to.0 - corner.0, to.1 - corner.1);
                 }
             }
-            if let Some(slot) = find_node_mut(&mut self.nodes, c.id) {
+            let id = c.id;
+            if g.starts.len() == 1 {
+                // A side sets the width that lines wrap at; any other handle
+                // sets a size to keep.
+                c.text_fit = match c.text_fit {
+                    TextFit::Fixed => TextFit::Fixed,
+                    _ if hy == 0.5 => TextFit::Height,
+                    _ => TextFit::Fixed,
+                };
+            }
+            if let Some(slot) = find_node_mut(&mut self.nodes, id) {
                 *slot = c;
             }
+            self.refit(id);
         }
         recompute_group_bounds(&mut self.nodes);
     }

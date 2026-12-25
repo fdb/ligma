@@ -1,21 +1,84 @@
 //! [`Painter`] on a browser 2D canvas.
 
+use std::cell::RefCell;
+
+use ligma_render::effects::{Effect, Frame, Pictures};
 use ligma_render::*;
-use wasm_bindgen::JsCast;
-use web_sys::{CanvasGradient, CanvasRenderingContext2d, CanvasWindingRule};
+use wasm_bindgen::{Clamped, JsCast};
+use web_sys::{CanvasGradient, CanvasRenderingContext2d, CanvasWindingRule, HtmlCanvasElement, ImageData};
+
+/// Pictures of shadows and blurred layers, kept between frames.
+pub type EffectCache = RefCell<Pictures<HtmlCanvasElement>>;
 
 pub struct CanvasPainter<'a> {
-    pub ctx: &'a CanvasRenderingContext2d,
+    ctx: CanvasRenderingContext2d,
+    effects: &'a EffectCache,
+    /// The effects being drawn, outermost first.
+    open: Vec<Open>,
+    /// Pushes since the last effect began.
+    depth: usize,
+    /// Whether a picture in the drawing is still loading.
+    incomplete: bool,
+}
+
+/// An effect whose layer is being drawn.
+struct Open {
+    ctx: CanvasRenderingContext2d,
+    depth: usize,
+    incomplete: bool,
+    alpha: f64,
+    frame: Frame,
+    key: u64,
+    /// The finished picture, if there was one. What is drawn meanwhile goes
+    /// nowhere.
+    known: Option<HtmlCanvasElement>,
+    apply: Box<dyn Fn(&mut [u8])>,
+}
+
+fn offscreen(w: u32, h: u32) -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
+    let canvas: HtmlCanvasElement = web_sys::window()?.document()?.create_element("canvas").ok()?.dyn_into().ok()?;
+    canvas.set_width(w);
+    canvas.set_height(h);
+    let ctx = canvas.get_context("2d").ok()??.dyn_into().ok()?;
+    Some((canvas, ctx))
+}
+
+/// Applies an effect to a canvas. Its pixels don't have their colors
+/// multiplied by alpha, unlike what effects work on.
+fn develop(ctx: &CanvasRenderingContext2d, f: &Frame, apply: &dyn Fn(&mut [u8])) -> Option<()> {
+    let mut px = ctx.get_image_data(0.0, 0.0, f.w.into(), f.h.into()).ok()?.data().0;
+    for p in px.chunks_exact_mut(4) {
+        let a = u16::from(p[3]);
+        p[..3].iter_mut().for_each(|c| *c = ((u16::from(*c) * a + 127) / 255) as u8);
+    }
+    apply(&mut px);
+    for p in px.chunks_exact_mut(4).filter(|p| p[3] > 0) {
+        let a = u16::from(p[3]);
+        p[..3].iter_mut().for_each(|c| *c = ((u16::from(*c) * 255 + a / 2) / a).min(255) as u8);
+    }
+    let data = ImageData::new_with_u8_clamped_array_and_sh(Clamped(&px), f.w, f.h).ok()?;
+    ctx.put_image_data(&data, 0.0, 0.0).ok()
 }
 
 fn css_font(f: &Font) -> String {
     format!(
         "{}{}{}px '{}', sans-serif",
         if f.italic { "italic " } else { "" },
-        if f.bold { "700 " } else { "" },
+        if f.weight == 400 { String::new() } else { format!("{} ", f.weight) },
         f.size,
         f.family
     )
+}
+
+/// The font, and the room between letters where the browser knows how.
+fn set_font(ctx: &CanvasRenderingContext2d, f: &Font) {
+    ctx.set_font(&css_font(f));
+    let _ = js_sys::Reflect::set(ctx, &"letterSpacing".into(), &format!("{}px", f.spacing * f.size).into());
+}
+
+fn width(ctx: &CanvasRenderingContext2d, text: &str, font: &Font) -> f64 {
+    set_font(ctx, font);
+    ctx.measure_text(text).map_or(0.0, |m| m.width())
 }
 
 fn add_stops(g: &CanvasGradient, p: &Paint) {
@@ -24,9 +87,39 @@ fn add_stops(g: &CanvasGradient, p: &Paint) {
     }
 }
 
-impl CanvasPainter<'_> {
+impl<'a> CanvasPainter<'a> {
+    pub fn new(ctx: &CanvasRenderingContext2d, effects: &'a EffectCache) -> Self {
+        CanvasPainter { ctx: ctx.clone(), effects, open: Vec::new(), depth: 0, incomplete: false }
+    }
+
+    fn close_effect(&mut self) {
+        let Some(open) = self.open.pop() else { return };
+        let drawn = std::mem::replace(&mut self.ctx, open.ctx);
+        self.depth = open.depth;
+        let complete = !self.incomplete;
+        self.incomplete |= open.incomplete;
+        let f = open.frame;
+        let picture = open.known.or_else(|| {
+            develop(&drawn, &f, &*open.apply)?;
+            let canvas = drawn.canvas()?;
+            if complete {
+                self.effects.borrow_mut().put(open.key, &f, canvas.clone());
+            }
+            Some(canvas)
+        });
+        let Some(picture) = picture else { return };
+        self.ctx.set_global_alpha(open.alpha);
+        let (x, y) = (f.at.x + f.shift.0, f.at.y + f.shift.1);
+        let _ = self.ctx.draw_image_with_html_canvas_element_and_dw_and_dh(&picture, x, y, f.at.w, f.at.h);
+    }
+
+    fn save(&mut self) {
+        self.ctx.save();
+        self.depth += 1;
+    }
+
     fn trace(&self, o: Outline) -> CanvasWindingRule {
-        let ctx = self.ctx;
+        let ctx = &self.ctx;
         ctx.begin_path();
         match o {
             Outline::Rect(r) => {
@@ -51,17 +144,18 @@ impl CanvasPainter<'_> {
         }
     }
 
-    fn trace_rect(&self, RoundedRect { x, y, w, h, radius: r }: RoundedRect) {
-        let ctx = self.ctx;
-        if r <= 0.0 {
+    fn trace_rect(&self, r: RoundedRect) {
+        let ctx = &self.ctx;
+        let RoundedRect { x, y, w, h, radii: [a, b, c, d] } = r;
+        if r.is_square() {
             ctx.rect(x, y, w, h);
             return;
         }
-        ctx.move_to(x + r, y);
-        let _ = ctx.arc_to(x + w, y, x + w, y + h, r);
-        let _ = ctx.arc_to(x + w, y + h, x, y + h, r);
-        let _ = ctx.arc_to(x, y + h, x, y, r);
-        let _ = ctx.arc_to(x, y, x + w, y, r);
+        ctx.move_to(x + a, y);
+        let _ = ctx.arc_to(x + w, y, x + w, y + h, b);
+        let _ = ctx.arc_to(x + w, y + h, x, y + h, c);
+        let _ = ctx.arc_to(x, y + h, x, y, d);
+        let _ = ctx.arc_to(x, y, x + w, y, a);
         ctx.close_path();
     }
 
@@ -105,7 +199,7 @@ impl CanvasPainter<'_> {
     }
 
     fn set_text(&self, run: &TextRun) {
-        self.ctx.set_font(&css_font(&run.font));
+        set_font(&self.ctx, &run.font);
         self.ctx.set_text_baseline(match run.baseline {
             Baseline::EmTop => "top",
             Baseline::Alphabetic => "alphabetic",
@@ -115,29 +209,77 @@ impl CanvasPainter<'_> {
 
 impl TextMeasure for CanvasPainter<'_> {
     fn text_width(&mut self, text: &str, font: &Font) -> f64 {
-        self.ctx.set_font(&css_font(font));
-        self.ctx.measure_text(text).map(|m| m.width()).unwrap_or(0.0)
+        width(&self.ctx, text, font)
+    }
+}
+
+/// Measures text for the engine, on a canvas of its own.
+pub struct CanvasMeasure(CanvasRenderingContext2d);
+
+impl CanvasMeasure {
+    /// `None` outside a browser.
+    pub fn new() -> Option<Self> {
+        offscreen(1, 1).map(|(_, ctx)| CanvasMeasure(ctx))
+    }
+}
+
+impl TextMeasure for CanvasMeasure {
+    fn text_width(&mut self, text: &str, font: &Font) -> f64 {
+        width(&self.0, text, font)
     }
 }
 
 impl Painter for CanvasPainter<'_> {
     fn push_transform(&mut self, m: Affine) {
-        self.ctx.save();
+        self.save();
         let _ = self.ctx.transform(m.a, m.b, m.c, m.d, m.e, m.f);
     }
 
     fn push_clip(&mut self, r: RoundedRect) {
-        self.ctx.save();
+        self.save();
         self.trace(Outline::Rect(r));
         self.ctx.clip();
     }
 
     fn push_blend(&mut self, mode: &str) {
-        self.ctx.save();
+        self.save();
         let _ = self.ctx.set_global_composite_operation(mode);
     }
 
+    fn push_effect(&mut self, look: u64, effect: Effect, ink: Bounds, alpha: f64) {
+        // Pictures are made for the next power of two, so that zooming
+        // reuses them.
+        let scale = self.ctx.get_transform().map_or(1.0, |t| (t.a() * t.d() - t.b() * t.c()).abs().sqrt());
+        let frame = effect.frame(ink, scale.max(1e-3).log2().ceil().exp2());
+        let key = effect.key(look, &frame);
+        let known = self.effects.borrow_mut().get(key, &frame);
+        let (w, h) = if known.is_some() { (1, 1) } else { (frame.w, frame.h) };
+        let ctx = offscreen(w, h).map_or_else(|| self.ctx.clone(), |(_, ctx)| ctx);
+        let _ = ctx.set_transform(frame.k, 0.0, 0.0, frame.k, -frame.at.x * frame.k, -frame.at.y * frame.k);
+        let apply: Box<dyn Fn(&mut [u8])> = match effect {
+            Effect::Shadow(s) => {
+                let s = s.clone();
+                Box::new(move |px| Effect::Shadow(&s).apply(px, &frame))
+            }
+            Effect::Blur(b) => Box::new(move |px| Effect::Blur(b).apply(px, &frame)),
+        };
+        self.open.push(Open {
+            ctx: std::mem::replace(&mut self.ctx, ctx),
+            depth: std::mem::take(&mut self.depth),
+            incomplete: std::mem::take(&mut self.incomplete),
+            alpha,
+            frame,
+            key,
+            known,
+            apply,
+        });
+    }
+
     fn pop(&mut self) {
+        if self.depth == 0 {
+            return self.close_effect();
+        }
+        self.depth -= 1;
         self.ctx.restore();
     }
 
@@ -217,6 +359,7 @@ impl Painter for CanvasPainter<'_> {
             .and_then(|m| js_sys::Reflect::get(&m, &key.into()).ok())
             .and_then(|v| v.dyn_into::<web_sys::HtmlImageElement>().ok())
         else {
+            self.incomplete = true;
             return false;
         };
         let (iw, ih) = (img.natural_width() as f64, img.natural_height() as f64);
@@ -224,7 +367,7 @@ impl Painter for CanvasPainter<'_> {
             let scale = (r.w / iw).max(r.h / ih);
             let (sw, sh) = (r.w / scale, r.h / scale);
             let (sx, sy) = ((iw - sw) / 2.0, (ih - sh) / 2.0);
-            let clipped = r.radius > 0.0;
+            let clipped = !r.is_square();
             if clipped {
                 self.push_clip(r);
             }

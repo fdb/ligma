@@ -11,7 +11,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use harfrust::font::glyph::outline::{DrawMemory, DrawOptions, PathSink};
-use harfrust::{Buffer, Direction, Font as ShapeFont, GlyphId, ShapeOptions, ShaperFont};
+use harfrust::{Buffer, Direction, Feature, Font as ShapeFont, GlyphId, ShapeOptions, ShaperFont};
 use unicode_bidi::BidiInfo;
 use unicode_script::{Script, UnicodeScript};
 
@@ -41,20 +41,20 @@ pub struct FontData {
 
 /// Finds font files. Answers are cached by the [`Typesetter`].
 pub trait FontSource {
-    fn load(&mut self, family: &str, bold: bool, italic: bool) -> Option<FontData>;
+    fn load(&mut self, family: &str, weight: u16, italic: bool) -> Option<FontData>;
     /// A font that has a glyph for `c`, when the requested one doesn't.
-    fn fallback(&mut self, c: char, bold: bool, italic: bool) -> Option<FontData>;
+    fn fallback(&mut self, c: char, weight: u16, italic: bool) -> Option<FontData>;
 }
 
 /// Only the bundled family.
 pub struct BundledFonts;
 
 impl FontSource for BundledFonts {
-    fn load(&mut self, family: &str, _bold: bool, italic: bool) -> Option<FontData> {
+    fn load(&mut self, family: &str, _weight: u16, italic: bool) -> Option<FontData> {
         family.eq_ignore_ascii_case(DEFAULT_FAMILY).then(|| bundled(italic))
     }
 
-    fn fallback(&mut self, _c: char, _bold: bool, _italic: bool) -> Option<FontData> {
+    fn fallback(&mut self, _c: char, _weight: u16, _italic: bool) -> Option<FontData> {
         None
     }
 }
@@ -102,8 +102,10 @@ struct Face {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Style {
     family: u32,
-    bold: bool,
+    weight: u16,
     italic: bool,
+    /// Letters set apart don't join into ligatures.
+    ligatures: bool,
 }
 
 type RunCache = HashMap<Style, HashMap<Box<str>, Rc<ShapedRun>>>;
@@ -113,8 +115,8 @@ pub struct Typesetter {
     families: HashMap<Box<str>, u32>,
     faces: Vec<Face>,
     by_style: HashMap<Style, FaceId>,
-    by_file: HashMap<(usize, u32, bool, bool), FaceId>,
-    fallbacks: HashMap<(char, bool, bool), Option<FaceId>>,
+    by_file: HashMap<(usize, u32, u16, bool), FaceId>,
+    fallbacks: HashMap<(char, u16, bool), Option<FaceId>>,
     recent: RunCache,
     older: RunCache,
     recent_len: usize,
@@ -153,6 +155,26 @@ impl Typesetter {
 
     /// Shapes a single-style run. Independent of `font.size`.
     pub fn shape(&mut self, text: &str, font: &Font) -> Rc<ShapedRun> {
+        let run = self.shape_tight(text, font);
+        if font.spacing == 0.0 || run.glyphs.is_empty() {
+            return run;
+        }
+        let mut run = (*run).clone();
+        let mut room = 0.0;
+        let mut last = run.glyphs[0].cluster;
+        for g in &mut run.glyphs {
+            // Accents stay with their letter.
+            if g.cluster != last {
+                room += font.spacing;
+                last = g.cluster;
+            }
+            g.x += room;
+        }
+        run.width += room + font.spacing;
+        Rc::new(run)
+    }
+
+    fn shape_tight(&mut self, text: &str, font: &Font) -> Rc<ShapedRun> {
         let style = self.style(font);
         if let Some(run) = self.recent.get(&style).and_then(|m| m.get(text)) {
             return run.clone();
@@ -218,31 +240,30 @@ impl Typesetter {
                 id
             }
         };
-        Style { family, bold: font.bold, italic: font.italic }
+        Style { family, weight: font.weight, italic: font.italic, ligatures: font.spacing == 0.0 }
     }
 
     fn face_for(&mut self, family: &str, style: Style) -> FaceId {
         if let Some(&id) = self.by_style.get(&style) {
             return id;
         }
-        let found = self.source.load(family, style.bold, style.italic);
+        let found = self.source.load(family, style.weight, style.italic);
         let id = found
-            .and_then(|d| self.add_face(d, style.bold, style.italic))
-            .or_else(|| self.add_face(bundled(style.italic), style.bold, style.italic))
+            .and_then(|d| self.add_face(d, style.weight, style.italic))
+            .or_else(|| self.add_face(bundled(style.italic), style.weight, style.italic))
             .expect("the bundled font is valid");
         self.by_style.insert(style, id);
         id
     }
 
-    fn add_face(&mut self, data: FontData, bold: bool, italic: bool) -> Option<FaceId> {
-        let key = ((*data.bytes).as_ref().as_ptr() as usize, data.index, bold, italic);
+    fn add_face(&mut self, data: FontData, weight: u16, italic: bool) -> Option<FaceId> {
+        let key = ((*data.bytes).as_ref().as_ptr() as usize, data.index, weight, italic);
         if let Some(&id) = self.by_file.get(&key) {
             return Some(id);
         }
         let font = ShapeFont::new(data.bytes, data.index)?;
         // Static faces ignore this; variable ones move to the right weight.
-        let weight = if bold { 700.0 } else { 400.0 };
-        let font = font.instance_builder().variations([("wght", weight)]).build();
+        let font = font.instance_builder().variations([("wght", f32::from(weight))]).build();
         let slant = if italic && !data.italic { SYNTHETIC_SLANT } else { 0.0 };
         let id = FaceId(self.faces.len() as u32);
         // The face keeps the bytes alive, so the address stays unique.
@@ -259,14 +280,14 @@ impl Typesetter {
         if self.has_glyph(primary, c) {
             return primary;
         }
-        let key = (c, style.bold, style.italic);
+        let key = (c, style.weight, style.italic);
         if let Some(&found) = self.fallbacks.get(&key) {
             return found.unwrap_or(primary);
         }
         let found = self
             .source
-            .fallback(c, style.bold, style.italic)
-            .and_then(|d| self.add_face(d, style.bold, style.italic))
+            .fallback(c, style.weight, style.italic)
+            .and_then(|d| self.add_face(d, style.weight, style.italic))
             .filter(|&id| self.has_glyph(id, c));
         self.fallbacks.insert(key, found);
         found.unwrap_or(primary)
@@ -280,7 +301,7 @@ impl Typesetter {
         }
         let pieces = self.itemize(text, primary, style);
         for p in pieces {
-            self.shape_piece(text, &p, &mut run);
+            self.shape_piece(text, &p, style.ligatures, &mut run);
         }
         run
     }
@@ -338,7 +359,7 @@ impl Typesetter {
         out
     }
 
-    fn shape_piece(&mut self, text: &str, p: &Piece, run: &mut ShapedRun) {
+    fn shape_piece(&mut self, text: &str, p: &Piece, ligatures: bool, run: &mut ShapedRun) {
         let font = &self.faces[p.face.0 as usize].font;
         let mut buf = Buffer::new();
         buf.set_pre_context(&text[..p.range.start]);
@@ -346,7 +367,9 @@ impl Typesetter {
         buf.set_post_context(&text[p.range.end..]);
         buf.guess_segment_properties();
         buf.set_direction(if p.rtl { Direction::RightToLeft } else { Direction::LeftToRight });
-        if harfrust::shape(&ShaperFont::new(font), &mut buf, ShapeOptions::new()).is_err() {
+        let apart: Vec<Feature> = ["-liga", "-clig"].iter().filter_map(|f| f.parse().ok()).collect();
+        let options = ShapeOptions::new().features(if ligatures { &[] } else { &apart });
+        if harfrust::shape(&ShaperFont::new(font), &mut buf, options).is_err() {
             return;
         }
         let em = f64::from(font.units_per_em());
@@ -457,7 +480,7 @@ mod tests {
     use super::*;
 
     fn font(size: f64) -> Font<'static> {
-        Font { family: DEFAULT_FAMILY, size, bold: false, italic: false }
+        Font { family: DEFAULT_FAMILY, size, weight: 400, italic: false, spacing: 0.0 }
     }
 
     fn setter() -> Typesetter {
@@ -476,9 +499,20 @@ mod tests {
     fn bold_is_wider_and_width_scales_with_size() {
         let mut t = setter();
         let regular = t.width("Hamburg", &font(10.0));
-        let bold = t.width("Hamburg", &Font { bold: true, ..font(10.0) });
+        let bold = t.width("Hamburg", &Font { weight: 700, ..font(10.0) });
         assert!(bold > regular);
         assert!((t.width("Hamburg", &font(20.0)) - 2.0 * regular).abs() < 1e-9);
+    }
+
+    #[test]
+    fn letter_spacing_adds_room_after_every_letter() {
+        let mut t = setter();
+        let wide = |spacing| Font { spacing, ..font(10.0) };
+        // The accent is no letter of its own.
+        let added = t.width("ne\u{301}t", &wide(0.1)) - t.width("ne\u{301}t", &wide(0.0));
+        assert!((added - 3.0).abs() < 1e-9, "{added}");
+        let x = |t: &mut Typesetter, s| t.shape("ab", &wide(s)).glyphs[1].x;
+        assert!((x(&mut t, 0.5) - x(&mut t, 0.0) - 0.5).abs() < 1e-9);
     }
 
     #[test]

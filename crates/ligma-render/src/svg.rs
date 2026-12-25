@@ -78,7 +78,11 @@ impl Writer<'_> {
         if !n.visible {
             return;
         }
+        let filter = self.effects(n, ox, oy);
         self.out.push_str("<g");
+        if let Some(id) = filter {
+            let _ = write!(self.out, r#" filter="url(#{id})""#);
+        }
         if !n.name.is_empty() {
             let _ = write!(self.out, r#" data-name="{}""#, xml_escape(&n.name));
         }
@@ -139,7 +143,7 @@ impl Writer<'_> {
             }
             NodeKind::Image => {
                 let shape = box_shape(n, ox, oy);
-                let clipped = n.corner_radius > 0.0;
+                let clipped = n.radii() != [0.0; 4];
                 if clipped {
                     self.open_clip(&shape);
                 }
@@ -160,6 +164,55 @@ impl Writer<'_> {
             }
         }
         self.out.push_str("</g>");
+    }
+
+    /// Writes a node's shadows and blur as a filter, and returns its id.
+    fn effects(&mut self, n: &Node, ox: f64, oy: f64) -> Option<String> {
+        if n.shadows.is_empty() && n.blur <= 0.0 {
+            return None;
+        }
+        let (x0, y0, x1, y1) = ink_bounds(n)?;
+        let id = self.uid();
+        let mut f = String::new();
+        let mut layers: Vec<String> = Vec::new();
+        for (i, s) in n.shadows.iter().enumerate() {
+            let (dx, dy, soft) = (num(s.x), num(s.y), num(s.blur.max(0.0) / 2.0));
+            let (color, opacity) = (xml_escape(&s.color), num(s.opacity));
+            let grow = if s.inner { -s.spread } else { s.spread };
+            let mut from = "SourceAlpha".to_string();
+            if grow != 0.0 {
+                let op = if grow > 0.0 { "dilate" } else { "erode" };
+                let _ = write!(f, r#"<feMorphology in="{from}" operator="{op}" radius="{}" result="m{i}"/>"#, num(grow.abs()));
+                from = format!("m{i}");
+            }
+            let _ = write!(
+                f,
+                r#"<feOffset in="{from}" dx="{dx}" dy="{dy}"/><feGaussianBlur stdDeviation="{soft}" result="b{i}"/><feFlood flood-color="{color}" flood-opacity="{opacity}"/>"#
+            );
+            if s.inner {
+                let _ = write!(f, r#"<feComposite in2="b{i}" operator="out"/><feComposite in2="SourceAlpha" operator="in" result="s{i}"/>"#);
+            } else {
+                let _ = write!(f, r#"<feComposite in2="b{i}" operator="in" result="s{i}"/>"#);
+                layers.push(format!("s{i}"));
+            }
+        }
+        if n.blur > 0.0 {
+            let _ = write!(f, r#"<feGaussianBlur in="SourceGraphic" stdDeviation="{}" result="layer"/>"#, num(n.blur / 2.0));
+            layers.push("layer".to_string());
+        } else {
+            layers.push("SourceGraphic".to_string());
+        }
+        layers.extend(n.shadows.iter().enumerate().filter(|(_, s)| s.inner).map(|(i, _)| format!("s{i}")));
+        let merged: String = layers.iter().map(|l| format!(r#"<feMergeNode in="{l}"/>"#)).collect();
+        let _ = write!(
+            self.out,
+            r#"<filter id="{id}" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB" x="{}" y="{}" width="{}" height="{}">{f}<feMerge>{merged}</feMerge></filter>"#,
+            num(x0 + ox),
+            num(y0 + oy),
+            num(x1 - x0),
+            num(y1 - y0)
+        );
+        Some(id)
     }
 
     fn children(&mut self, n: &Node, ox: f64, oy: f64, depth: u32) {
@@ -290,17 +343,17 @@ impl Writer<'_> {
             _ => ("start", n.x),
         };
         for line in &lines {
-            let max_size = line.height / LINE_HEIGHT;
-            let y = line.y + (line.height - max_size) / 2.0 + max_size * 0.8;
+            let y = line.baseline;
             // Viewers collapse runs of spaces unless told otherwise.
             let spaced = line.text.starts_with(' ') || line.text.ends_with(' ') || line.text.contains("  ");
             let open = format!(
-                r#"<text x="{}" y="{}"{} text-anchor="{anchor}" font-family="{}, sans-serif" font-size="{}"{}"#,
+                r#"<text x="{}" y="{}"{} text-anchor="{anchor}" font-family="{}, sans-serif" font-size="{}"{}{}"#,
                 num(x + ox),
                 num(y + oy),
                 rotate_attr(n, ox, oy),
                 xml_escape(&n.font_family),
                 num(n.font_size),
+                text_attrs(n),
                 if spaced { r#" xml:space="preserve""# } else { "" },
             );
             let segments = line_segments(&styles, &line.text, line.start);
@@ -324,14 +377,26 @@ impl Writer<'_> {
     }
 }
 
+/// The weight and letter spacing of a whole text.
+fn text_attrs(n: &Node) -> String {
+    let mut a = String::new();
+    if n.font_weight != REGULAR {
+        let _ = write!(a, r#" font-weight="{}""#, n.font_weight);
+    }
+    if n.letter_spacing != 0.0 {
+        let _ = write!(a, r#" letter-spacing="{}""#, num(n.letter_spacing * n.font_size));
+    }
+    a
+}
+
 /// A line's runs as text and tspans. Stroke-only copies leave run colors
 /// out, which would fill them.
 fn text_body(segments: &[(String, CharStyle)], colors: bool) -> String {
     let mut body = String::new();
     for (text, st) in segments {
         let mut attrs = String::new();
-        if st.bold {
-            attrs.push_str(r#" font-weight="700""#);
+        if st.weight > 0 || st.bold {
+            let _ = write!(attrs, r#" font-weight="{}""#, if st.weight > 0 { st.weight } else { BOLD });
         }
         if st.italic {
             attrs.push_str(r#" font-style="italic""#);
@@ -392,7 +457,12 @@ fn stroke_attrs(n: &Node, p: &Paint, value: &str) -> String {
 }
 
 fn box_shape(n: &Node, ox: f64, oy: f64) -> String {
-    let rx = n.corner_radius.min(n.w / 2.0).min(n.h / 2.0);
+    let radii = n.radii();
+    if radii.iter().any(|r| *r != radii[0]) {
+        let d = path_d(&rect_contour(n.x, n.y, n.w, n.h, radii), true, ox, oy);
+        return format!(r#"<path d="{d}"{}"#, rotate_attr(n, ox, oy));
+    }
+    let rx = radii[0];
     let rx = if rx > 0.0 { format!(r#" rx="{}""#, num(rx)) } else { String::new() };
     format!(
         r#"<rect x="{}" y="{}" width="{}" height="{}"{rx}{}"#,

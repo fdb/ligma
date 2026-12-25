@@ -26,11 +26,11 @@ impl SystemFonts {
         SystemFonts { db, files: HashMap::new() }
     }
 
-    fn find(&self, family: &str, bold: bool, italic: bool) -> Option<ID> {
+    fn find(&self, family: &str, weight: u16, italic: bool) -> Option<ID> {
         let query = |style| {
             self.db.query(&Query {
                 families: &[Family::Name(family)],
-                weight: if bold { Weight::BOLD } else { Weight::NORMAL },
+                weight: Weight(weight),
                 stretch: Stretch::Normal,
                 style,
             })
@@ -57,17 +57,17 @@ impl SystemFonts {
 }
 
 impl FontSource for SystemFonts {
-    fn load(&mut self, family: &str, bold: bool, italic: bool) -> Option<FontData> {
+    fn load(&mut self, family: &str, weight: u16, italic: bool) -> Option<FontData> {
         if family.eq_ignore_ascii_case(DEFAULT_FAMILY) {
             return None; // the bundled copy, so documents look the same everywhere
         }
-        let id = self.find(family, bold, italic)?;
+        let id = self.find(family, weight, italic)?;
         self.data(id)
     }
 
-    fn fallback(&mut self, c: char, bold: bool, italic: bool) -> Option<FontData> {
+    fn fallback(&mut self, c: char, weight: u16, italic: bool) -> Option<FontData> {
         let mut seen = BTreeSet::new();
-        let mut ids: Vec<ID> = FALLBACKS.iter().filter_map(|f| self.find(f, bold, italic)).collect();
+        let mut ids: Vec<ID> = FALLBACKS.iter().filter_map(|f| self.find(f, weight, italic)).collect();
         ids.extend(
             self.db
                 .faces()

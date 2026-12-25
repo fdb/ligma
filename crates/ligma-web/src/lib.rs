@@ -4,7 +4,7 @@
 
 mod canvas;
 
-use canvas::CanvasPainter;
+use canvas::{CanvasMeasure, CanvasPainter, EffectCache};
 use ligma_editor::Update;
 use ligma_render::{Affine, Painter};
 use std::cell::RefCell;
@@ -16,6 +16,7 @@ pub struct Engine {
     inner: ligma_editor::Engine,
     /// The last canvas drawn to, kept for measuring text during SVG export.
     ctx: RefCell<Option<CanvasRenderingContext2d>>,
+    effects: EffectCache,
 }
 
 #[wasm_bindgen]
@@ -24,7 +25,11 @@ impl Engine {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Engine {
         console_error_panic_hook::set_once();
-        Engine { inner: ligma_editor::Engine::new(), ctx: RefCell::new(None) }
+        let mut inner = ligma_editor::Engine::new();
+        if let Some(measure) = CanvasMeasure::new() {
+            inner.set_measure(Box::new(measure));
+        }
+        Engine { inner, ctx: RefCell::new(None), effects: EffectCache::default() }
     }
 
     pub fn render(&self, ctx: &CanvasRenderingContext2d, width: f64, height: f64, dpr: f64) {
@@ -32,7 +37,7 @@ impl Engine {
             *self.ctx.borrow_mut() = Some(ctx.clone());
         }
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        self.inner.render(&mut CanvasPainter { ctx }, width, height);
+        self.inner.render(&mut CanvasPainter::new(ctx, &self.effects), width, height);
         ctx.set_global_alpha(1.0);
     }
 
@@ -45,7 +50,7 @@ impl Engine {
     /// the export's size times `scale`, rounded up. Transparent background; no
     /// selection chrome.
     pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
-        let mut p = CanvasPainter { ctx };
+        let mut p = CanvasPainter::new(ctx, &self.effects);
         p.push_transform(Affine::IDENTITY);
         self.inner.render_export(&mut p, id, scale);
         p.pop();
@@ -56,7 +61,7 @@ impl Engine {
         match &*self.ctx.borrow() {
             Some(ctx) => {
                 ctx.save();
-                let svg = self.inner.export_svg(id, &mut CanvasPainter { ctx });
+                let svg = self.inner.export_svg(id, &mut CanvasPainter::new(ctx, &self.effects));
                 ctx.restore();
                 svg
             }
@@ -73,7 +78,7 @@ impl Engine {
         let imported = match &*self.ctx.borrow() {
             Some(ctx) => {
                 ctx.save();
-                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter { ctx });
+                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter::new(ctx, &self.effects));
                 ctx.restore();
                 r
             }

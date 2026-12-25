@@ -20,7 +20,9 @@ use ligma_render::tree::*;
 
 mod access;
 mod copies;
+mod fit;
 mod import;
+mod look;
 mod merge;
 mod navigate;
 mod overlay;
@@ -36,8 +38,10 @@ pub use sync::Update;
 // v3 adds `rotation`; v4 adds stroke caps, joins, dashes, fill rules, open
 // inner contours and gradient placement. Older documents load through the
 // same serde path, with defaults that draw them exactly as before. v5 adds
-// `uid`, which `give_uids` fills in for older documents.
-const DOC_VERSION: u32 = 5;
+// `uid`, which `give_uids` fills in for older documents. v6 adds font weight,
+// line height, letter spacing, boxes that fit their text, shadows, blur and
+// separate corner radii, again with defaults that change nothing.
+const DOC_VERSION: u32 = 6;
 
 // ----- tools & interaction -----
 
@@ -462,6 +466,7 @@ pub struct Engine {
     /// An edit was recorded since; the selection it left belongs to it.
     edited: bool,
     clipboard: Vec<Node>,
+    measure: Option<Box<dyn TextMeasure>>,
     copied: Option<copies::Copied>,
     /// A layer whose look can be pasted onto others.
     style: Option<Node>,
@@ -500,6 +505,7 @@ impl Engine {
             settled: Vec::new(),
             edited: false,
             clipboard: Vec::new(),
+            measure: None,
             copied: None,
             style: None,
             conflicts: Vec::new(),
@@ -698,9 +704,10 @@ impl Engine {
             if let Some(n) = find_node_mut(&mut self.nodes, id) {
                 n.points = match n.kind {
                     NodeKind::Ellipse => ellipse_contour(n.x, n.y, n.w, n.h),
-                    _ => rect_contour(n.x, n.y, n.w, n.h, n.corner_radius),
+                    _ => rect_contour(n.x, n.y, n.w, n.h, n.radii()),
                 };
                 n.corner_radius = 0.0;
+                n.corner_radii = None;
                 n.closed = true;
                 n.kind = NodeKind::Path;
             }
@@ -1592,8 +1599,15 @@ impl Engine {
         match std::mem::replace(&mut self.drag, Drag::None) {
             Drag::Draw { id, .. } => {
                 if let Some(n) = find_node_mut(&mut self.nodes, id) {
+                    // Clicked text grows with what is typed, and drawn text
+                    // wraps at the width it was given.
+                    let clicked = n.w < 4.0 && n.h < 4.0;
+                    if n.kind == NodeKind::Text && self.measure.is_some() {
+                        n.text_fit = if clicked { TextFit::Width } else { TextFit::Height };
+                        n.text_valign = "top".to_string();
+                    }
                     // A click without a drag places a default-sized node.
-                    if n.w < 4.0 && n.h < 4.0 {
+                    if clicked {
                         let (w, h) = match n.kind {
                             NodeKind::Frame => (400.0, 300.0),
                             NodeKind::Text => (160.0, 24.0),
@@ -1604,6 +1618,7 @@ impl Engine {
                     }
                     round_subtree(n);
                 }
+                self.refit(id);
                 // (Frame parenting happened at pointer-down, so the
                 // outliner never shows the shape at the top level.)
                 // A frame drawn around existing objects adopts everything
@@ -1674,6 +1689,7 @@ impl Engine {
                     if let Some(n) = find_node_mut(&mut self.nodes, s.id) {
                         settle_box(n);
                     }
+                    self.refit(s.id);
                 }
                 recompute_group_bounds(&mut self.nodes);
                 self.commit_mutation();
@@ -1891,11 +1907,27 @@ impl Engine {
                     rotate_subtree(n, cx, cy, delta);
                 }
                 "opacity" => n.opacity = value.clamp(0.0, 1.0),
-                "cornerRadius" => n.corner_radius = value.max(0.0),
+                "cornerRadius" => {
+                    n.corner_radius = value.max(0.0);
+                    n.corner_radii = None;
+                }
+                "blur" => n.blur = value.clamp(0.0, look::MAX_BLUR),
+                "fontWeight" => n.font_weight = value.round().clamp(1.0, 1000.0) as u16,
+                "lineHeight" => n.line_height = value.clamp(0.1, 10.0),
+                "letterSpacing" => n.letter_spacing = value.clamp(-0.5, 10.0),
                 "fontSize" => n.font_size = value.max(1.0),
                 "strokeWeight" => n.stroke_weight = value.max(0.0),
+                _ => look::set_corner(n, field, value),
+            }
+            // A size typed for a text is one to keep.
+            match field {
+                "w" if n.text_fit == TextFit::Width => n.text_fit = TextFit::Height,
+                "h" => n.text_fit = TextFit::Fixed,
                 _ => {}
             }
+        }
+        if !matches!(field, "x" | "y" | "rotation" | "opacity") {
+            self.refit(id);
         }
         recompute_group_bounds(&mut self.nodes);
     }
@@ -2078,11 +2110,7 @@ impl Engine {
         if family.is_empty() || family.len() > 80 || family.contains(['\'', '"', ';']) {
             return;
         }
-        self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            n.font_family = family.to_string();
-        }
-        self.touch();
+        self.edit_text(id, |n| n.font_family = family.to_string());
     }
 
     pub fn set_text_align(&mut self, id: u32, align: &str) {
@@ -2168,6 +2196,7 @@ impl Engine {
             n.spans = run_length_spans(&styles);
         }
         n.text = text.to_string();
+        self.refit(id);
     }
 
     /// Replaces a text node's content and spans together, as one undo
@@ -2192,84 +2221,54 @@ impl Engine {
             });
             for s in &mut spans {
                 s.len = s.len.min(len - s.start);
+                s.weight = s.weight.min(1000);
             }
             n.spans = spans;
         }
+        self.refit(id);
         self.touch();
     }
 
-    /// Toggles bold/italic over a char range of a text node. Spans are
-    /// rebuilt from a per-char style map, so overlaps merge and split
-    /// cleanly no matter how ranges are applied.
+    /// Toggles bold/italic over a char range of a text node.
     pub fn set_span_style(&mut self, id: u32, start: usize, len: usize, field: &str, on: bool) {
-        if len == 0 || !["bold", "italic"].contains(&field) {
-            return;
+        match field {
+            "bold" => self.edit_span(id, start, len, |n, c| {
+                c.bold = on;
+                // Within a heavy text, regular words need a weight to say so.
+                c.weight = if !on && n.font_weight >= 600 { REGULAR } else { 0 };
+            }),
+            "italic" => self.edit_span(id, start, len, |_, c| c.italic = on),
+            _ => {}
         }
-        self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            let chars = n.text.chars().count();
-            let mut styles = char_styles(n);
-            for c in styles.iter_mut().skip(start).take(len.min(chars.saturating_sub(start))) {
-                if field == "bold" {
-                    c.bold = on;
-                } else {
-                    c.italic = on;
-                }
-            }
-            n.spans = run_length_spans(&styles);
-        }
-        self.touch();
+    }
+
+    /// Sets (or clears, with 0) the font weight of a char range.
+    pub fn set_span_weight(&mut self, id: u32, start: usize, len: usize, weight: u16) {
+        self.edit_span(id, start, len, |_, c| {
+            c.bold = false;
+            c.weight = weight.min(1000);
+        });
     }
 
     /// Sets (or clears, with "") the fill-color override on a char range.
     pub fn set_span_color(&mut self, id: u32, start: usize, len: usize, color: &str) {
-        if len == 0 || color.len() > 32 || color.contains(['<', '"', ';']) {
-            return;
+        if color.len() <= 32 && !color.contains(['<', '"', ';']) {
+            self.edit_span(id, start, len, |_, c| c.color = color.to_string());
         }
-        self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            let chars = n.text.chars().count();
-            let mut styles = char_styles(n);
-            for c in styles.iter_mut().skip(start).take(len.min(chars.saturating_sub(start))) {
-                c.color = color.to_string();
-            }
-            n.spans = run_length_spans(&styles);
-        }
-        self.touch();
     }
 
     /// Sets (or clears, with 0) the font-size override on a char range.
     pub fn set_span_size(&mut self, id: u32, start: usize, len: usize, size: f64) {
-        if len == 0 || !(size == 0.0 || (1.0..=400.0).contains(&size)) {
-            return;
+        if size == 0.0 || (1.0..=400.0).contains(&size) {
+            self.edit_span(id, start, len, |_, c| c.size = size);
         }
-        self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            let chars = n.text.chars().count();
-            let mut styles = char_styles(n);
-            for c in styles.iter_mut().skip(start).take(len.min(chars.saturating_sub(start))) {
-                c.size = size;
-            }
-            n.spans = run_length_spans(&styles);
-        }
-        self.touch();
     }
 
     /// Sets (or clears, with "") the font-family override on a char range.
     pub fn set_span_family(&mut self, id: u32, start: usize, len: usize, family: &str) {
-        if len == 0 || family.len() > 64 || family.contains(['<', '"', ';', '\'']) {
-            return;
+        if family.len() <= 64 && !family.contains(['<', '"', ';', '\'']) {
+            self.edit_span(id, start, len, |_, c| c.family = family.to_string());
         }
-        self.snapshot_now();
-        if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            let chars = n.text.chars().count();
-            let mut styles = char_styles(n);
-            for c in styles.iter_mut().skip(start).take(len.min(chars.saturating_sub(start))) {
-                c.family = family.to_string();
-            }
-            n.spans = run_length_spans(&styles);
-        }
-        self.touch();
     }
 
     // ----- grouping -----
@@ -2894,14 +2893,23 @@ impl Engine {
         id
     }
 
-    /// Adds a text with its box at (x, y).
+    /// Adds a text with its box at (x, y). It wraps only if it is wider than
+    /// `w`, and is as tall as its lines.
     pub fn add_text(&mut self, text: &str, x: f64, y: f64, w: f64, h: f64) -> u32 {
         self.snapshot_now();
         let id = self.add_node(NodeKind::Text, x, y, w.max(1.0), h.max(1.0));
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             n.text = text.to_string();
             round_subtree(n);
+            if let Some(m) = &mut self.measure {
+                n.text_valign = "top".to_string();
+                n.text_fit = TextFit::Width;
+                if text_size(n, m.as_mut()).0 > n.w {
+                    n.text_fit = TextFit::Height;
+                }
+            }
         }
+        self.refit(id);
         self.selection = vec![id];
         self.touch();
         id
