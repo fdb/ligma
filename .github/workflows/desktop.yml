@@ -3,9 +3,9 @@ name: Desktop app
 on:
   push:
     branches: [main]
-    paths: [apps/desktop/**, crates/**, .github/workflows/desktop.yml]
+    paths: [apps/desktop/**, apps/worker/**, crates/**, .github/workflows/desktop.yml]
   pull_request:
-    paths: [apps/desktop/**, crates/**, .github/workflows/desktop.yml]
+    paths: [apps/desktop/**, apps/worker/**, crates/**, .github/workflows/desktop.yml]
 
 permissions:
   contents: read
@@ -30,6 +30,9 @@ jobs:
       - name: Test
         working-directory: apps/desktop
         run: cargo test --locked
+      - name: Test cloud files against the server
+        timeout-minutes: 15
+        run: npm ci --prefix apps/worker && ./apps/desktop/e2e.sh
       - name: Build Ligma.app
         run: ./apps/desktop/bundle-mac.sh
       - name: Pack
@@ -41,6 +44,9 @@ jobs:
       - name: Save, export and open through the real dialogs
         timeout-minutes: 5
         run: ./apps/desktop/mac/check.sh apps/desktop/target/Ligma.app checked
+      - name: Sign in with the real browser and Keychain
+        timeout-minutes: 5
+        run: ./apps/desktop/mac/check-cloud.sh apps/desktop/target/Ligma.app checked
       - uses: actions/upload-artifact@v4
         if: always()
         with:

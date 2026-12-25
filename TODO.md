@@ -3,7 +3,8 @@
 - work more on refining the design: tighten up in some spaces, where you can, make the UI feel nice and usable
 
 - SVG import, what is still reported as left out: clips that aren't a rectangle or circle, masks, filters, patterns, arrowheads (markers), text on a path
-- Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app has no cloud files yet; `Engine::update` is ready for it
+- Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app does this
+- Desktop cloud files: others' changes arrive within 10 seconds, not instantly (the web uses a WebSocket); version history and sharing open in the browser
 - Import by pasting SVG code on the web (desktop does)
 - The desktop canvas draws elliptical gradients as circles and gradient strokes in one color (its exports are exact)
 - Group opacity and blend modes apply to each child separately instead of to the group as a whole
@@ -12,6 +13,8 @@
 - Web: opacity typed as two digits is two undo steps (one on the desktop)
 
 # DONE (things are moved here once they are done)
+
+- Cloud files on the desktop: optional Google sign-in (session in the keychain), a list of your own and shared files, autosave, opening and editing without a connection, merging with a conflict list, view-only files
 
 - Editing several layers at once, in both apps: the panel shows "Mixed" where layers differ, and an edit reaches all of them as one undo step
 - Typography: font weights 100 to 900, line height, letter spacing, and text boxes as wide or as high as their text (doc v5→v6). A click with the text tool starts writing, and a text layer is called after what it says until it is renamed. The web text editor has its own undo and treats emoji as whole characters

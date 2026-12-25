@@ -5,6 +5,7 @@
 
 mod app;
 mod clipboard;
+mod cloud;
 mod file;
 mod fonts;
 mod icons;
@@ -52,25 +53,24 @@ const TOOLS: [(&str, &rune::Icon, &str, &str); 7] = [
 ];
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let viewing = s.cloud.read_only();
     let kit = Kit::from_palette(PaletteSeed { bg: ui::white(), fg: ui::zinc_800(), accent: ui::sky_500() });
     let mut root = col()
         .w_full()
         .h_full()
         .fill(ui::white())
-        .child(top_bar(s, cx))
-        .child(
-            row()
-                .key("body")
-                .grow(1.0)
-                .min_h(0.0)
-                .w_full()
-                .items_stretch()
-                .child(layers::view(s, cx))
-                .child(stage::view(s, cx))
-                .child(inspector::view(s, cx)),
-        );
-    if let Some(note) = &s.notice {
-        root = root.child(notice(note, cx.window_size().0));
+        .child(top_bar(s, cx));
+    let mut body = row().key("body").grow(1.0).min_h(0.0).w_full().items_stretch();
+    if !viewing {
+        body = body.child(layers::view(s, cx));
+    }
+    body = body.child(stage::view(s, cx));
+    if !viewing {
+        body = body.child(inspector::view(s, cx));
+    }
+    root = root.child(body);
+    if let Some(list) = cloud::conflicts(s, cx.window_size().0) {
+        root = root.child(list);
     }
     if let Some(picker) = inspector::picker(s, &kit, cx) {
         root = root.child(picker);
@@ -84,6 +84,13 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .build(&kit, &mut layer);
         root = root.children(layer);
     }
+    if let Some(dialog) = cloud::dialog(s) {
+        root = root.child(dialog);
+    }
+    // On top, as it may say why the dialog didn't do what it was asked.
+    if let Some(note) = &s.notice {
+        root = root.child(notice(note, cx.window_size().0));
+    }
     if let Some(prompt) = &s.prompt {
         root = root.child(unsaved(s, &prompt.0));
     }
@@ -93,7 +100,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
 fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
     let insets = cx.chrome_insets();
     let mut tools = row().key("tools").gap(2.0).center_y();
-    for (id, glyph, name, key) in TOOLS {
+    let shown: &[_] = if s.cloud.read_only() { &[] } else { &TOOLS };
+    for &(id, glyph, name, key) in shown {
         let on = s.engine.tool() == id;
         let help = format!("{name} ({})", key.to_uppercase());
         let button = el()
@@ -122,7 +130,9 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         .on_press(document_menu)
         .child(text(s.title()).font(BODY).color(ui::zinc_800()).max_w(180.0).truncate())
         .child(icon(&icons::CHEVRON_DOWN, 10.0).color(ui::zinc_400()));
-    let name = if s.dirty() { name.child(text("Edited").font(ui::SMALL).color(ui::zinc_500())) } else { name };
+    let name = if let Some(status) = cloud::status_label(s) {
+        name.child(status)
+    } else if s.dirty() { name.child(text("Edited").font(ui::SMALL).color(ui::zinc_500())) } else { name };
     let zoom = |key: &str, i, help: &str, cmd| {
         ui::icon_button(key, i, help, false, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
     };
@@ -168,9 +178,14 @@ fn document_menu(s: &mut State, tx: &mut Tx) {
     s.settle();
     let recent: Vec<PathBuf> = s.data.as_deref().map(file::recent).unwrap_or_default();
     let recent: Vec<PathBuf> = recent.into_iter().filter(|p| s.path.as_ref() != Some(p)).collect();
-    let cmds = [Cmd::New, Cmd::Open, Cmd::Save, Cmd::SaveAs, Cmd::PlaceImage, Cmd::Export, Cmd::ExportAll];
+    let mut cmds = vec![Cmd::New, Cmd::Open, Cmd::OpenCloud, Cmd::Save, Cmd::SaveAs];
+    cmds.extend(match s.cloud.open {
+        Some(_) => &[Cmd::RenameCloud, Cmd::ShareCloud][..],
+        None => &[Cmd::SaveCloud],
+    });
+    cmds.extend([Cmd::PlaceImage, Cmd::Export, Cmd::ExportAll]);
     let mut menu = PopupMenu::new();
-    for cmd in cmds {
+    for &cmd in &cmds {
         if cmd == Cmd::Save {
             if !recent.is_empty() {
                 menu = menu.separator();
@@ -179,7 +194,7 @@ fn document_menu(s: &mut State, tx: &mut Tx) {
                 menu = menu.item(PopupItem::new(format!("recent-{i}"), file::name(path)));
             }
         }
-        if matches!(cmd, Cmd::Save | Cmd::PlaceImage) {
+        if matches!(cmd, Cmd::Save | Cmd::SaveCloud | Cmd::RenameCloud | Cmd::PlaceImage) {
             menu = menu.separator();
         }
         menu = menu.item(app::menu_item(s, cmd));
@@ -231,11 +246,12 @@ fn unsaved(s: &State, next: &Next) -> El {
             .radius(6.0)
             .on_press(f)
             .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
-        if main { b.fill(ui::sky_600()).autofocus() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
+        if main { b.fill(ui::sky_600()).default_button().autofocus() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
     };
     let verb = match next {
         Next::New => "making a new document",
-        Next::Open(_) => "opening another document",
+        Next::Open(_) | Next::Cloud(_) => "opening another document",
+        Next::NewCloud => "making a new document",
         Next::Close => "closing",
         Next::Quit => "quitting",
     };
@@ -285,6 +301,9 @@ fn unsaved(s: &State, next: &Next) -> El {
 }
 
 fn set_tool(s: &mut State, tool: &'static str) {
+    if s.cloud.read_only() {
+        return;
+    }
     s.settle();
     s.engine.set_tool(tool);
 }
@@ -305,7 +324,7 @@ fn is_shortcut(keys: &str, ev: &KeyEvent) -> bool {
 }
 
 fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if s.prompt.is_some() {
+    if s.modal() {
         return false;
     }
     let in_field = tx.text_focused();
@@ -319,7 +338,7 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         run(s, c.cmd, tx);
         return true;
     }
-    if in_field || ev.mods.cmd || ev.mods.ctrl {
+    if in_field || ev.mods.cmd || ev.mods.ctrl || s.cloud.read_only() {
         return false;
     }
     if s.press != app::Press::None {
@@ -421,28 +440,21 @@ fn on_key_up(s: &mut State, ev: &KeyEvent, _: &mut Tx) -> bool {
 }
 
 /// Loses the held space bar when the window does: its release goes elsewhere.
+/// Coming back is when others' changes matter.
 fn on_focus(s: &mut State, focused: bool, _: &mut Tx) {
-    if !focused && let Some(tool) = s.space.take() {
+    if focused {
+        cloud::focused(s);
+    } else if let Some(tool) = s.space.take() {
         s.engine.set_tool(tool);
     }
 }
 
-fn on_close(s: &mut State, tx: &mut Tx) -> CloseResponse {
-    s.settle();
-    if s.dirty() {
-        app::leave(s, Next::Close, tx);
-        return CloseResponse::Defer;
-    }
-    CloseResponse::Close
+fn on_close(s: &mut State, _: &mut Tx) -> CloseResponse {
+    if app::ready(s, &Next::Close) { CloseResponse::Close } else { CloseResponse::Defer }
 }
 
-fn on_quit(s: &mut State, tx: &mut Tx) -> QuitResponse {
-    s.settle();
-    if s.dirty() {
-        app::leave(s, Next::Quit, tx);
-        return QuitResponse::Defer;
-    }
-    QuitResponse::Quit
+fn on_quit(s: &mut State, _: &mut Tx) -> QuitResponse {
+    if app::ready(s, &Next::Quit) { QuitResponse::Quit } else { QuitResponse::Defer }
 }
 
 fn menus(mut app: App<State>) -> App<State> {
@@ -491,6 +503,24 @@ fn keep_backups(handle: AppHandle<State>) {
                 }
                 false
             });
+        }
+    });
+}
+
+/// Keeps cloud files in step, a few times a second.
+fn keep_synced(handle: AppHandle<State>) {
+    if rune::is_headless() {
+        return; // a picture of the window has no account
+    }
+    let start = handle.clone();
+    handle.update_if(move |s: &mut State, _| {
+        cloud::start(s, start, file::data_dir());
+        false
+    });
+    let _ = rune::task::spawn("sync", move || {
+        loop {
+            std::thread::sleep(Duration::from_millis(400));
+            handle.update_if(cloud::tick);
         }
     });
 }
@@ -580,6 +610,21 @@ fn demo_asking(s: &mut State) {
     s.prompt = Some(app::Prompt(Next::Quit));
 }
 
+fn demo_cloud(s: &mut State) {
+    demo(s);
+    cloud::demo(s, "files");
+}
+
+fn demo_signin(s: &mut State) {
+    demo(s);
+    cloud::demo(s, "signin");
+}
+
+fn demo_conflicts(s: &mut State) {
+    demo(s);
+    cloud::demo(s, "conflicts");
+}
+
 /// Rune also builds without its file dialogs, and then every Open, Save and
 /// Export fails when it is used. This makes the build fail instead.
 const _: fn() -> rune::FileDialogs = rune::FileDialogs::native;
@@ -592,6 +637,7 @@ fn build() -> App<State> {
             ("demo", demo), ("looks", demo_looks), ("frames", demo_frames), ("many", demo_many),
             ("turned", demo_turned),
             ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking),
+            ("cloud", demo_cloud), ("signin", demo_signin), ("conflicts", demo_conflicts),
         ],
         fonts: FONTS,
         families: (DEFAULT_FAMILY, "monospace"),
@@ -617,5 +663,6 @@ fn main() {
     app.spec.setup = Some(setup);
     load_fonts(app.handle());
     keep_backups(app.handle());
+    keep_synced(app.handle());
     app.run();
 }

@@ -18,6 +18,7 @@ use rune_kit::Hsv;
 use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx};
 
 use crate::clipboard;
+use crate::cloud::{self, Cloud};
 use crate::file::{self, Backup};
 use crate::painter::{DrawCache, EngineMeasure, Measure};
 use crate::typing::Typing;
@@ -67,6 +68,7 @@ pub struct State {
     pub data: Option<PathBuf>,
     /// An open menu, where the system has none of its own.
     pub popup: Option<PopupMenuRequest>,
+    pub cloud: Cloud,
 }
 
 /// What a press on the canvas is doing.
@@ -126,6 +128,9 @@ pub struct Prompt(pub Next);
 pub enum Next {
     New,
     Open(Option<PathBuf>),
+    /// A cloud file, by its id.
+    Cloud(String),
+    NewCloud,
     Close,
     Quit,
 }
@@ -171,15 +176,26 @@ impl State {
             copied: None,
             data: None,
             popup: None,
+            cloud: Cloud::new(),
         }
     }
 
+    /// Whether a question or a wait covers the window.
+    pub fn modal(&self) -> bool {
+        self.prompt.is_some() || self.cloud.modal()
+    }
+
+    /// Whether there are changes that aren't on disk, or in the cloud for a
+    /// cloud file.
     pub fn dirty(&self) -> bool {
         self.engine.doc_generation() != self.saved
     }
 
     pub fn title(&self) -> String {
-        self.path.as_deref().map_or_else(|| "Untitled".to_string(), file::name)
+        match &self.cloud.open {
+            Some(file) => file.name().to_string(),
+            None => self.path.as_deref().map_or_else(|| "Untitled".to_string(), file::name),
+        }
     }
 
     /// The canvas size in points.
@@ -224,11 +240,23 @@ impl State {
         self.cache.borrow_mut().images.clear();
     }
 
-    fn load(&mut self, doc: file::Loaded) -> Result<(), String> {
+    /// Starts an empty document.
+    pub fn clear(&mut self) {
+        cloud::detach(self);
+        self.reset();
+        self.engine = new_engine(&self.cache);
+        self.path = None;
+        self.saved = self.engine.doc_generation();
+        self.forget_backups();
+    }
+
+    /// Shows a document that was read. It has no file yet.
+    pub fn load(&mut self, doc: file::Loaded) -> Result<(), String> {
         let mut engine = new_engine(&self.cache);
         if !engine.load_json(&doc.json) {
             return Err("This file was made by a newer version of Ligma. Update the app to open it.".into());
         }
+        cloud::detach(self);
         self.reset();
         self.engine = engine;
         for (key, bytes) in doc.assets {
@@ -272,6 +300,11 @@ impl State {
         self.settle();
         file::write(&path, self.encoded().as_bytes())
             .map_err(|e| format!("“{}” can't be saved: {e}. Your changes are still here.", file::name(&path)))?;
+        if self.cloud.open.is_some() {
+            // The window stays on the cloud file.
+            self.notice = Some(format!("A copy is saved as “{}”.", file::name(&path)));
+            return Ok(());
+        }
         self.path = Some(path);
         self.saved = self.engine.doc_generation();
         self.remember();
@@ -285,7 +318,7 @@ impl State {
         }
     }
 
-    fn forget_backups(&mut self) {
+    pub fn forget_backups(&mut self) {
         self.backed_up = self.engine.doc_generation();
         if let Some(b) = &self.backup {
             b.clear();
@@ -299,7 +332,8 @@ impl State {
     /// protect.
     pub fn backup_due(&mut self) -> Option<BackupJob> {
         let now = self.engine.doc_generation();
-        if !self.dirty() || now == self.backed_up || self.engine.dragging() {
+        // An open cloud file is kept in a place of its own.
+        if self.cloud.open.is_some() || !self.dirty() || now == self.backed_up || self.engine.dragging() {
             return None;
         }
         let to = self.backup.as_ref()?.path().to_path_buf();
@@ -456,13 +490,22 @@ pub enum Needs {
     Style,
     /// At least one frame at the top of the document.
     Frames,
+    /// A document that isn't in the cloud.
+    Local,
+    Cloud,
+    /// A cloud file that may be changed.
+    Editor,
 }
 
 commands! {
     New "File" "New" "mod+n" File,
     Open "File" "Open…" "mod+o" File,
+    OpenCloud "File" "Open from Cloud…" "mod+shift+o" File,
     Save "File" "Save" "mod+s" File,
     SaveAs "File" "Save As…" "mod+shift+s" File,
+    SaveCloud "File" "Save to Cloud…" "" Local,
+    RenameCloud "File" "Rename Cloud File…" "" Editor,
+    ShareCloud "File" "Share in Browser…" "" Cloud,
     PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
     ExportAll "File" "Export All Frames…" "" Frames,
@@ -515,7 +558,8 @@ commands! {
 
 /// Commands that a separator goes before in the menus.
 pub const GROUP_STARTS: &[Cmd] = &[
-    Cmd::Save, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::FlipH, Cmd::Group, Cmd::Union, Cmd::Component,
+    Cmd::Save, Cmd::SaveCloud, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::FlipH,
+    Cmd::Group, Cmd::Union, Cmd::Component,
     Cmd::Hide, Cmd::ZoomActual, Cmd::AlignTop, Cmd::SpreadH,
 ];
 
@@ -523,7 +567,16 @@ pub fn command(cmd: Cmd) -> &'static Command {
     COMMANDS.iter().find(|c| c.cmd == cmd).expect("every command is in the table")
 }
 
+/// What still works on a file that may only be looked at.
+const VIEWING: &[Cmd] = &[
+    Cmd::New, Cmd::Open, Cmd::OpenCloud, Cmd::SaveAs, Cmd::ShareCloud, Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomActual,
+    Cmd::ZoomFit, Cmd::ZoomSelection,
+];
+
 pub fn available(s: &State, cmd: Cmd) -> bool {
+    if s.cloud.read_only() && !VIEWING.contains(&cmd) {
+        return false;
+    }
     let n = s.engine.selection().len();
     match command(cmd).needs {
         Needs::File | Needs::Nothing => true,
@@ -538,6 +591,8 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::Align => s.engine.can_align(),
         Needs::Style => s.engine.can_paste_style(),
         Needs::Frames => !artboards(s.engine.nodes()).is_empty(),
+        Needs::Local => s.cloud.open.is_none(),
+        Needs::Cloud | Needs::Editor => s.cloud.open.is_some(),
     }
 }
 
@@ -552,7 +607,7 @@ pub fn menu_item(s: &State, cmd: Cmd) -> PopupItem {
 }
 
 pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
-    if s.prompt.is_some() {
+    if s.modal() {
         return;
     }
     s.settle();
@@ -569,6 +624,9 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
     match cmd {
         Cmd::New => leave(s, Next::New, tx),
         Cmd::Open => leave(s, Next::Open(None), tx),
+        Cmd::OpenCloud => cloud::show_files(s),
+        Cmd::SaveCloud | Cmd::RenameCloud => cloud::ask_name(s, tx),
+        Cmd::ShareCloud => cloud::show_in_browser(s, tx),
         Cmd::Save => save(s, None, tx),
         Cmd::SaveAs => save_as(s, None, tx),
         Cmd::PlaceImage => {
@@ -690,6 +748,10 @@ fn chosen(s: &mut State, answer: rune::FileDialogResult) -> Option<PathBuf> {
 
 /// Drops or picks files: pictures are placed, a document is opened.
 pub fn place_files(s: &mut State, paths: &[PathBuf], at: Option<(f64, f64)>) {
+    if s.cloud.read_only() {
+        s.notice = Some("You can only look at this file.".into());
+        return;
+    }
     for (i, path) in paths.iter().enumerate() {
         let at = at.map(|(x, y)| (x + 24.0 * i as f64, y + 24.0 * i as f64));
         let read = std::fs::read(path).map_err(|e| format!("“{}” can't be opened: {e}.", file::name(path)));
@@ -715,6 +777,13 @@ fn document_dialog(s: &State) -> FileDialogOptions {
 }
 
 pub fn save(s: &mut State, next: Option<Next>, tx: &mut Tx) {
+    if s.cloud.open.is_some() {
+        match next {
+            Some(next) => leave(s, next, tx),
+            None => cloud::save_now(s),
+        }
+        return;
+    }
     match s.path.clone() {
         Some(path) => {
             let saved = s.save_to(path);
@@ -744,12 +813,22 @@ fn save_as(s: &mut State, next: Option<Next>, tx: &mut Tx) {
     });
 }
 
-/// Moves on from this document, asking about unsaved changes first.
-pub fn leave(s: &mut State, next: Next, tx: &mut Tx) {
+/// Whether there is nothing to lose by moving on. Otherwise this asks about
+/// unsaved changes, or sends the last ones to the cloud, and moves on later.
+pub fn ready(s: &mut State, next: &Next) -> bool {
     s.settle();
+    if s.cloud.open.is_some() {
+        return cloud::ready(s, next);
+    }
     if s.dirty() {
-        s.prompt = Some(Prompt(next));
-    } else {
+        s.prompt = Some(Prompt(next.clone()));
+    }
+    s.prompt.is_none()
+}
+
+/// Moves on from this document once it is safe.
+pub fn leave(s: &mut State, next: Next, tx: &mut Tx) {
+    if ready(s, &next) {
         go(s, next, tx);
     }
 }
@@ -758,13 +837,9 @@ pub fn leave(s: &mut State, next: Next, tx: &mut Tx) {
 pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
     s.prompt = None;
     match next {
-        Next::New => {
-            s.reset();
-            s.engine = new_engine(&s.cache);
-            s.path = None;
-            s.saved = s.engine.doc_generation();
-            s.forget_backups();
-        }
+        Next::New => s.clear(),
+        Next::Cloud(id) => cloud::open(s, &id),
+        Next::NewCloud => cloud::create(s, "Untitled", true),
         Next::Open(Some(path)) => {
             let opened = s.open(&path);
             report(s, opened);
