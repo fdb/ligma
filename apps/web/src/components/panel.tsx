@@ -35,7 +35,9 @@ export function Section({
   return (
     <div data-section={title} className="border-b border-zinc-100 px-4 py-3">
       <div className="mb-2 flex items-center justify-between">
-        <span className="text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
+        {/* On one line: a layer that gets a longer name must not push away the
+            button that someone is pressing. */}
+        <span className="truncate text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
           {title}
         </span>
         {onAdd && (
