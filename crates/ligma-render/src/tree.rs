@@ -30,6 +30,24 @@ pub fn find_node_mut(nodes: &mut [Node], id: u32) -> Option<&mut Node> {
     None
 }
 
+/// The frames at the top of a document, in reading order: a page each when
+/// a whole document is exported.
+pub fn artboards(root: &[Node]) -> Vec<u32> {
+    let mut frames: Vec<&Node> = root.iter().filter(|n| n.visible && n.kind == NodeKind::Frame).collect();
+    frames.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut out = Vec::new();
+    while let Some(first) = frames.first() {
+        // Whatever starts in the upper half of a row's first frame is beside
+        // it. `max` keeps the row from being empty, whatever a file says.
+        let middle = first.y.max(first.y + first.h / 2.0);
+        let (mut row, rest): (Vec<&Node>, Vec<&Node>) = frames.iter().partition(|n| n.y <= middle);
+        row.sort_by(|a, b| a.x.total_cmp(&b.x));
+        out.extend(row.iter().map(|n| n.id));
+        frames = rest;
+    }
+    out
+}
+
 /// Index path from the root list to the node (last entry is the index in
 /// its parent's list).
 pub fn path_to(nodes: &[Node], id: u32) -> Option<Vec<usize>> {

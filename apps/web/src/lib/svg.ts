@@ -1,8 +1,18 @@
 import type { Engine } from "../engine/pkg/ligma_core";
 
+/** Something a file format couldn't hold, and how often. */
+export interface Skipped {
+  what: string;
+  count: number;
+}
+
+export function listSkipped(skipped: Skipped[]) {
+  return skipped.map((s) => (s.count > 1 ? `${s.what} (${s.count})` : s.what)).join(", ");
+}
+
 interface Imported {
   id: number;
-  skipped: { what: string; count: number }[];
+  skipped: Skipped[];
   images: { hash: string; mime: string; bytes: Uint8Array<ArrayBuffer> }[];
 }
 
@@ -28,8 +38,7 @@ export async function importSvg(
   }
   const problems: string[] = [];
   if (result.skipped.length > 0) {
-    const list = result.skipped.map((s) => (s.count > 1 ? `${s.what} (${s.count})` : s.what));
-    problems.push(`Ligma left out or simplified: ${list.join(", ")}.`);
+    problems.push(`Ligma left out or simplified: ${listSkipped(result.skipped)}.`);
   }
   const stored = await Promise.all(result.images.map(storeImage));
   const lost = stored.filter((ok) => !ok).length;

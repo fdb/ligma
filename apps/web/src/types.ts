@@ -42,7 +42,7 @@ export interface Paint {
   transform?: number[];
 }
 
-export type ExportFormat = "png" | "svg";
+export type ExportFormat = "png" | "svg" | "pdf";
 
 export interface ExportPreset {
   scale: number;
