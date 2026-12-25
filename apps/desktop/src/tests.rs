@@ -8,7 +8,7 @@ use crate::*;
 
 const SHIFT: Mods = Mods { shift: true, ..Mods::NONE };
 
-struct Rig(Runtime<State>);
+pub struct Rig(pub Runtime<State>);
 
 thread_local! {
     /// Shared by the windows of one test, like the system's.
@@ -16,8 +16,11 @@ thread_local! {
 }
 
 impl Rig {
-    fn new() -> Rig {
-        let mut rt = build().headless_runtime((1280.0, 820.0), Env::default());
+    pub fn new() -> Rig {
+        let app = build();
+        let handle = app.handle();
+        let mut rt = app.headless_runtime((1280.0, 820.0), Env::default());
+        rt.state.cloud.handle = Some(handle);
         CLIPBOARD.with(|c| rt.use_clipboard(c));
         rt.frame(0.0);
         rt.frame(0.1);
@@ -30,16 +33,16 @@ impl Rig {
         rig
     }
 
-    fn s(&mut self) -> &mut State {
+    pub fn s(&mut self) -> &mut State {
         &mut self.0.state
     }
 
-    fn settle(&mut self) {
+    pub fn settle(&mut self) {
         self.0.frame(0.016);
         self.0.frame(1.0);
     }
 
-    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+    pub fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
         self.press(from);
         self.move_to(((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0));
         self.move_to(to);
@@ -81,31 +84,31 @@ impl Rig {
         self.settle();
     }
 
-    fn key(&mut self, key: Key, mods: Mods) {
+    pub fn key(&mut self, key: Key, mods: Mods) {
         self.0.key(KeyEvent { key, mods });
         self.settle();
     }
 
-    fn cmd(&mut self, c: char) {
+    pub fn cmd(&mut self, c: char) {
         self.key(Key::Command(c), Mods { cmd: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
     }
 
-    fn text(&mut self, t: &str) {
+    pub fn text(&mut self, t: &str) {
         for c in t.chars() {
             self.key(Key::Text(c.to_string()), Mods::NONE);
         }
     }
 
-    fn click(&mut self, key: &str) {
+    pub fn click(&mut self, key: &str) {
         self.0.click(key);
         self.settle();
     }
 
-    fn only(&self) -> &ligma_render::Node {
+    pub fn only(&self) -> &ligma_render::Node {
         self.0.state.engine.selected().expect("one layer is selected")
     }
 
-    fn rect(&mut self, from: (f32, f32), to: (f32, f32)) -> u32 {
+    pub fn rect(&mut self, from: (f32, f32), to: (f32, f32)) -> u32 {
         self.text("r");
         self.drag(from, to);
         self.only().id
@@ -470,7 +473,7 @@ fn recent_documents_open_from_the_title() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
-fn temp(name: &str) -> PathBuf {
+pub fn temp(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("ligma-app-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();

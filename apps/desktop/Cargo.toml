@@ -31,6 +31,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 serde = { version = "1", features = ["derive"] }
 base64 = "0.22"
 sha2 = "0.10"
+# Cloud files. Certificates are checked by the system, as in a browser.
+ureq = { version = "3.6", default-features = false, features = ["rustls", "platform-verifier", "gzip"] }
+getrandom = "0.2"
 
 # Dependencies run at full speed even in debug builds: an unoptimized
 # renderer is too slow to judge anything by.

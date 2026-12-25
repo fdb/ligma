@@ -136,7 +136,7 @@ fn aim_handle(s: &State) -> Option<((f64, f64), (f64, f64))> {
 fn hover(s: &mut State, x: f32, y: f32, _: &mut Tx) {
     let (x, y) = (f64::from(x), f64::from(y));
     s.pointer = (x, y);
-    if s.press == Press::None && s.prompt.is_none() {
+    if s.press == Press::None && !s.modal() {
         s.engine.pointer_move(x, y, false, false);
     }
     set_cursor(s);
