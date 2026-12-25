@@ -5,6 +5,7 @@ use crate::geometry::{bool_rings, sync_path_bounds};
 use crate::model::rotate_point;
 use crate::painter::{Affine, Bounds};
 use crate::{Node, NodeKind, Uid};
+use std::collections::{HashMap, HashSet};
 
 pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
     for n in nodes {
@@ -16,6 +17,55 @@ pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
         }
     }
     None
+}
+
+/// Several layers, in the order of `ids`. Ids without a layer are left out.
+pub fn find_nodes<'a>(nodes: &'a [Node], ids: &[u32]) -> Vec<&'a Node> {
+    fn walk<'a>(nodes: &'a [Node], places: &HashMap<u32, usize>, found: &mut Vec<Option<&'a Node>>) {
+        for n in nodes {
+            if let Some(&i) = places.get(&n.id) {
+                found[i] = Some(n);
+            }
+            walk(&n.children, places, found);
+        }
+    }
+    if let [id] = ids {
+        return find_node(nodes, *id).into_iter().collect();
+    }
+    let places = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut found = vec![None; ids.len()];
+    walk(nodes, &places, &mut found);
+    found.into_iter().flatten().collect()
+}
+
+/// Changes several layers. None of them may lie inside another, because what
+/// is in a changed layer isn't visited.
+pub fn change_nodes(nodes: &mut [Node], ids: &[u32], mut change: impl FnMut(&mut Node)) {
+    fn walk(nodes: &mut [Node], ids: &HashSet<u32>, change: &mut impl FnMut(&mut Node)) {
+        for n in nodes {
+            if ids.contains(&n.id) {
+                change(n);
+            } else {
+                walk(&mut n.children, ids, change);
+            }
+        }
+    }
+    walk(nodes, &ids.iter().copied().collect(), &mut change);
+}
+
+/// Takes the layers at some places out of a list, keeping their order.
+pub fn take_at(list: &mut Vec<Node>, places: &[usize]) -> Vec<Node> {
+    let places: HashSet<usize> = places.iter().copied().collect();
+    let (taken, rest): (Vec<_>, Vec<_>) =
+        std::mem::take(list).into_iter().enumerate().partition(|(i, _)| places.contains(i));
+    *list = rest.into_iter().map(|(_, n)| n).collect();
+    taken.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Removes layers, wherever they are.
+pub fn remove_nodes(nodes: &mut Vec<Node>, ids: &HashSet<u32>) {
+    nodes.retain(|n| !ids.contains(&n.id));
+    nodes.iter_mut().for_each(|n| remove_nodes(&mut n.children, ids));
 }
 
 pub fn find_node_mut(nodes: &mut [Node], id: u32) -> Option<&mut Node> {

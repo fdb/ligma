@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import type { Scene, SceneNode } from "../types";
 import { Icon } from "./Icon";
@@ -92,147 +92,142 @@ function LayerRow({
           : "";
 
   return (
-    <>
-      <div
-        data-layer={node.id}
-        draggable
-        onDragStart={(e) => {
-          e.dataTransfer.setData("text/plain", String(node.id));
-          e.dataTransfer.effectAllowed = "move";
-          onDragStartRow(node.id);
-        }}
-        onDragOver={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const r = e.currentTarget.getBoundingClientRect();
-          const f = (e.clientY - r.top) / r.height;
-          const zone: Zone = isContainer
-            ? f < 0.3
-              ? "above"
-              : f > 0.7
-                ? "below"
-                : "into"
-            : f < 0.5
-              ? "above"
-              : "below";
-          onDragOverRow(node.id, zone);
-        }}
-        onDrop={(e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          onDropRow(node.id);
-        }}
-        onDragEnd={onDragEndRow}
-        onPointerDown={(e) => {
-          // Pressing an already-selected row keeps the stack so a drag
-          // moves all of it; a click without a drag narrows below.
-          const add = e.metaKey || e.ctrlKey;
-          if (!e.shiftKey && !add && scene.selection.includes(node.id)) return;
-          if (e.shiftKey) onSelectTo(node.id);
-          else engine.select(node.id, add);
-        }}
+    <div
+      data-layer={node.id}
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/plain", String(node.id));
+        e.dataTransfer.effectAllowed = "move";
+        onDragStartRow(node.id);
+      }}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const r = e.currentTarget.getBoundingClientRect();
+        const f = (e.clientY - r.top) / r.height;
+        const zone: Zone = isContainer
+          ? f < 0.3
+            ? "above"
+            : f > 0.7
+              ? "below"
+              : "into"
+          : f < 0.5
+            ? "above"
+            : "below";
+        onDragOverRow(node.id, zone);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onDropRow(node.id);
+      }}
+      onDragEnd={onDragEndRow}
+      onPointerDown={(e) => {
+        // Pressing an already-selected row keeps the stack so a drag
+        // moves all of it; a click without a drag narrows below.
+        const add = e.metaKey || e.ctrlKey;
+        if (!e.shiftKey && !add && scene.selection.includes(node.id)) return;
+        if (e.shiftKey) onSelectTo(node.id);
+        else engine.select(node.id, add);
+      }}
+      onClick={(e) => {
+        // A completed drag suppresses the click, so this only fires
+        // for plain clicks.
+        if (!e.shiftKey && !e.metaKey && !e.ctrlKey) engine.select(node.id, false);
+      }}
+      onDoubleClick={() => setEditing(node.id)}
+      className={`group/row flex h-7 cursor-default items-center gap-1.5 rounded-md pr-1 ${
+        selected
+          ? "bg-sky-50 text-sky-800"
+          : hovered
+            ? "bg-zinc-50 text-zinc-700"
+            : "text-zinc-600 hover:bg-zinc-50"
+      } ${!node.visible ? "opacity-45" : ""} ${hintClass}`}
+      style={{ paddingLeft: 8 + depth * 14 }}
+    >
+      {isGroup ? (
+        <button
+          title={open ? "Collapse" : "Expand"}
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            onToggleExpand(node.id);
+          }}
+          className={`flex size-4 shrink-0 items-center justify-center text-zinc-400 transition-transform ${open ? "rotate-90" : ""}`}
+        >
+          <Icon name="chevron" size={10} />
+        </button>
+      ) : (
+        <span className="size-4 shrink-0" />
+      )}
+      <span className={selected ? "text-sky-500" : "text-zinc-400"}>
+        <Icon name={kindIcon(node.kind)} size={12} />
+      </span>
+      {editing === node.id ? (
+        <input
+          autoFocus
+          defaultValue={node.name}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => {
+            engine.set_name(node.id, e.currentTarget.value || node.name);
+            setEditing(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") setEditing(null);
+            e.stopPropagation();
+          }}
+          className="w-full rounded-sm bg-white px-1 text-[12px] ring-1 ring-sky-400 outline-none"
+        />
+      ) : (
+        <span className="flex-1 truncate text-[12px]">{node.name}</span>
+      )}
+      <button
+        title={node.locked ? "Unlock" : "Lock"}
+        onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => {
-          // A completed drag suppresses the click, so this only fires
-          // for plain clicks.
-          if (!e.shiftKey && !e.metaKey && !e.ctrlKey) engine.select(node.id, false);
+          e.stopPropagation();
+          engine.set_locked(node.id, !node.locked);
         }}
-        onDoubleClick={() => setEditing(node.id)}
-        className={`group/row flex h-7 cursor-default items-center gap-1.5 rounded-md pr-1 ${
-          selected
-            ? "bg-sky-50 text-sky-800"
-            : hovered
-              ? "bg-zinc-50 text-zinc-700"
-              : "text-zinc-600 hover:bg-zinc-50"
-        } ${!node.visible ? "opacity-45" : ""} ${hintClass}`}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        className={`flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 ${
+          node.locked ? "" : "opacity-0 group-hover/row:opacity-100"
+        }`}
       >
-        {isGroup ? (
-          <button
-            title={open ? "Collapse" : "Expand"}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onToggleExpand(node.id);
-            }}
-            className={`flex size-4 shrink-0 items-center justify-center text-zinc-400 transition-transform ${open ? "rotate-90" : ""}`}
-          >
-            <Icon name="chevron" size={10} />
-          </button>
-        ) : (
-          <span className="size-4 shrink-0" />
-        )}
-        <span className={selected ? "text-sky-500" : "text-zinc-400"}>
-          <Icon name={kindIcon(node.kind)} size={12} />
-        </span>
-        {editing === node.id ? (
-          <input
-            autoFocus
-            defaultValue={node.name}
-            onFocus={(e) => e.currentTarget.select()}
-            onBlur={(e) => {
-              engine.set_name(node.id, e.currentTarget.value || node.name);
-              setEditing(null);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") setEditing(null);
-              e.stopPropagation();
-            }}
-            className="w-full rounded-sm bg-white px-1 text-[12px] ring-1 ring-sky-400 outline-none"
-          />
-        ) : (
-          <span className="flex-1 truncate text-[12px]">{node.name}</span>
-        )}
-        <button
-          title={node.locked ? "Unlock" : "Lock"}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            engine.set_locked(node.id, !node.locked);
-          }}
-          className={`flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 ${
-            node.locked ? "" : "opacity-0 group-hover/row:opacity-100"
-          }`}
-        >
-          <Icon name={node.locked ? "lock" : "unlock"} size={11} />
-        </button>
-        <button
-          title={node.visible ? "Hide" : "Show"}
-          onPointerDown={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            engine.set_visible(node.id, !node.visible);
-          }}
-          className={`flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 ${
-            node.visible ? "opacity-0 group-hover/row:opacity-100" : ""
-          }`}
-        >
-          <Icon name={node.visible ? "eye" : "eye-off"} size={11} />
-        </button>
-      </div>
-      {isGroup &&
-        open &&
-        [...node.children].reverse().map((c) => (
-          <LayerRow
-            key={c.id}
-            engine={engine}
-            scene={scene}
-            node={c}
-            depth={depth + 1}
-            expanded={expanded}
-            onToggleExpand={onToggleExpand}
-            editing={editing}
-            setEditing={setEditing}
-            dropHint={dropHint}
-            onDragStartRow={onDragStartRow}
-            onDragOverRow={onDragOverRow}
-            onDropRow={onDropRow}
-            onDragEndRow={onDragEndRow}
-            onSelectTo={onSelectTo}
-          />
-        ))}
-    </>
+        <Icon name={node.locked ? "lock" : "unlock"} size={11} />
+      </button>
+      <button
+        title={node.visible ? "Hide" : "Show"}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          engine.set_visible(node.id, !node.visible);
+        }}
+        className={`flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 ${
+          node.visible ? "opacity-0 group-hover/row:opacity-100" : ""
+        }`}
+      >
+        <Icon name={node.visible ? "eye" : "eye-off"} size={11} />
+      </button>
+    </div>
   );
+}
+
+/** The height of a row in pixels (h-7). */
+const ROW = 28;
+
+/** The rows as they are listed: topmost layer first, matching Figma's
+ * convention, and what is in closed containers left out. */
+function listRows(nodes: SceneNode[], expanded: Set<number>) {
+  const rows: { node: SceneNode; depth: number }[] = [];
+  const walk = (list: SceneNode[], depth: number) => {
+    for (let i = list.length - 1; i >= 0; i--) {
+      rows.push({ node: list[i], depth });
+      if (list[i].children.length > 0 && expanded.has(list[i].id))
+        walk(list[i].children, depth + 1);
+    }
+  };
+  walk(nodes, 0);
+  return rows;
 }
 
 export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene }) {
@@ -272,6 +267,42 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
     });
   }, [scene.selection, scene.nodes]);
 
+  const rows = useMemo(() => listRows(scene.nodes, expanded), [scene.nodes, expanded]);
+
+  // Only the rows in sight are drawn: a document can have thousands.
+  const list = useRef<HTMLDivElement>(null);
+  const [sight, setSight] = useState({ top: 0, height: 0 });
+  const look = () => {
+    const { scrollTop, clientHeight } = list.current!;
+    setSight((s) =>
+      s.top === scrollTop && s.height === clientHeight
+        ? s
+        : { top: scrollTop, height: clientHeight },
+    );
+  };
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(look);
+    observer.observe(list.current!);
+    look();
+    return () => observer.disconnect();
+  }, []);
+  const first = Math.max(0, Math.floor(sight.top / ROW) - 8);
+  const last = Math.min(rows.length, Math.ceil((sight.top + sight.height) / ROW) + 8);
+
+  // Scrolls to what gets selected elsewhere.
+  const chosen = scene.selection[0];
+  useEffect(() => {
+    const i = rows.findIndex((r) => r.node.id === chosen);
+    const el = list.current;
+    if (i < 0 || !el) return;
+    if (i * ROW < el.scrollTop) el.scrollTop = i * ROW;
+    else if ((i + 1) * ROW > el.scrollTop + el.clientHeight)
+      el.scrollTop = (i + 1) * ROW - el.clientHeight;
+    // Not when the list changes for another reason: that would fight someone
+    // who scrolls away from the selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosen, expanded]);
+
   const toggleExpand = (id: number) =>
     setExpanded((prev) => {
       const next = new Set(prev);
@@ -284,21 +315,14 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
   const rangeFrom = useRef<number | null>(null);
   if (scene.selection.length === 1) rangeFrom.current = scene.selection[0];
   const selectTo = (id: number) => {
-    const rows: number[] = [];
-    const walk = (nodes: SceneNode[]) => {
-      for (const n of [...nodes].reverse()) {
-        rows.push(n.id);
-        if (expanded.has(n.id)) walk(n.children);
-      }
-    };
-    walk(scene.nodes);
-    const from = rows.indexOf(rangeFrom.current ?? -1);
-    const to = rows.indexOf(id);
+    const ids = rows.map((r) => r.node.id);
+    const from = ids.indexOf(rangeFrom.current ?? -1);
+    const to = ids.indexOf(id);
     if (from < 0 || scene.selection.length === 0) {
       engine.select(id, false);
       return;
     }
-    engine.set_selection(Uint32Array.from(rows.slice(Math.min(from, to), Math.max(from, to) + 1)));
+    engine.set_selection(Uint32Array.from(ids.slice(Math.min(from, to), Math.max(from, to) + 1)));
   };
 
   const clearDrag = () => {
@@ -331,9 +355,6 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
     }
   };
 
-  // Topmost layer first, matching Figma's convention.
-  const layers = [...scene.nodes].reverse();
-
   return (
     <aside
       data-testid="layers"
@@ -342,19 +363,25 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
       <div className="px-4 pt-4 pb-2 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
         Layers
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2" onDragLeave={() => setDropHint(null)}>
-        {layers.length === 0 && (
+      <div
+        ref={list}
+        className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+        onScroll={look}
+        onDragLeave={() => setDropHint(null)}
+      >
+        {rows.length === 0 && (
           <p className="px-2 py-1 text-[12px] leading-5 text-zinc-400">
             Nothing here yet. Draw a frame (F) or rectangle (R) to get started.
           </p>
         )}
-        {layers.map((n) => (
+        <div style={{ height: first * ROW }} />
+        {rows.slice(first, last).map(({ node: n, depth }) => (
           <LayerRow
             key={n.id}
             engine={engine}
             scene={scene}
             node={n}
-            depth={0}
+            depth={depth}
             expanded={expanded}
             onToggleExpand={toggleExpand}
             editing={editing}
@@ -375,6 +402,7 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
             onSelectTo={selectTo}
           />
         ))}
+        <div style={{ height: (rows.length - last) * ROW }} />
       </div>
     </aside>
   );

@@ -57,6 +57,19 @@ impl Engine {
         self.touch();
     }
 
+    /// Sizes the selected texts again, after a font arrived that they were
+    /// given here. Opening a document never changes it, so other texts keep
+    /// the size they came with.
+    pub fn fonts_changed(&mut self) {
+        if self.edited {
+            for id in self.selection.clone() {
+                self.refit(id);
+            }
+            self.touch_doc();
+        }
+        self.touch();
+    }
+
     /// Sizes a layer's texts by what is in them, where they ask for it.
     pub(super) fn refit(&mut self, id: u32) {
         let Some(m) = &mut self.measure else { return };

@@ -41,8 +41,7 @@ const WEIGHTS = Object.keys(FONT_WEIGHTS).join(";");
 const requested = new Set<string>(["Hanken Grotesk"]); // shipped with the app shell
 
 /** Injects the Google Fonts stylesheet for a family (once). The canvas
- * re-renders every frame, so text snaps to the real font as soon as it
- * decodes — no engine notification needed. */
+ * is drawn again when the font arrives, see CanvasView. */
 export function ensureFont(family: string) {
   if (!family || requested.has(family)) return;
   requested.add(family);

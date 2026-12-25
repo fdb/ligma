@@ -77,6 +77,7 @@ impl Engine {
     /// Draws the canvas at a size in screen points. The painter's space on
     /// entry is screen points with the origin at the canvas's top-left.
     pub fn render(&self, p: &mut dyn Painter, width: f64, height: f64) {
+        self.shown.set(Some((width, height)));
         let screen = Bounds { x: 0.0, y: 0.0, w: width, h: height };
         p.fill(
             Outline::Rect(RoundedRect::new(0.0, 0.0, width, height, 0.0)),
@@ -139,10 +140,8 @@ impl Engine {
 
     /// Outlines, then resize handles on the joint bounding box.
     fn draw_selection(&self, c: &mut Chrome) {
-        for &id in &self.selection {
-            if let Some(n) = find_node(&self.nodes, id) {
-                stroke_node_outline(c.p, n, SKY, 1.5 / self.zoom);
-            }
+        for n in find_nodes(&self.nodes, &self.selection) {
+            stroke_node_outline(c.p, n, SKY, 1.5 / self.zoom);
         }
         let Some((b, turn)) = self.selection_box() else { return };
         if self.selection.len() > 1 {

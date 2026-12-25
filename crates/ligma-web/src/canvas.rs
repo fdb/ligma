@@ -1,18 +1,57 @@
 //! [`Painter`] on a browser 2D canvas.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::rc::Rc;
 
 use ligma_render::effects::{Effect, Frame, Pictures};
 use ligma_render::*;
 use wasm_bindgen::{Clamped, JsCast};
 use web_sys::{CanvasGradient, CanvasRenderingContext2d, CanvasWindingRule, HtmlCanvasElement, ImageData};
 
-/// Pictures of shadows and blurred layers, kept between frames.
-pub type EffectCache = RefCell<Pictures<HtmlCanvasElement>>;
+/// What is kept between frames.
+#[derive(Default)]
+pub struct Cache {
+    /// Pictures of shadows and blurred layers.
+    effects: RefCell<Pictures<HtmlCanvasElement>>,
+    pub widths: Widths,
+}
+
+/// Widths of texts by what they say and their font, because asking the
+/// browser is slow. They are wrong once a font arrives that wasn't there.
+#[derive(Clone, Default)]
+pub struct Widths(Rc<RefCell<HashMap<u64, f64>>>);
+
+impl Widths {
+    const MOST: usize = 100_000;
+
+    pub fn clear(&self) {
+        self.0.borrow_mut().clear();
+    }
+
+    fn of(&self, text: &str, font: &Font, measure: impl FnOnce() -> f64) -> f64 {
+        let mut h = DefaultHasher::new();
+        (font_key(font), text).hash(&mut h);
+        let mut widths = self.0.borrow_mut();
+        if widths.len() > Self::MOST {
+            widths.clear();
+        }
+        *widths.entry(h.finish()).or_insert_with(measure)
+    }
+}
+
+fn font_key(f: &Font) -> u64 {
+    let mut h = DefaultHasher::new();
+    (f.family, f.size.to_bits(), f.weight, f.italic, f.spacing.to_bits()).hash(&mut h);
+    h.finish()
+}
 
 pub struct CanvasPainter<'a> {
     ctx: CanvasRenderingContext2d,
-    effects: &'a EffectCache,
+    cache: &'a Cache,
+    /// The font that the context is set to, if that is known.
+    font: Option<u64>,
     /// The effects being drawn, outermost first.
     open: Vec<Open>,
     /// Pushes since the last effect began.
@@ -88,13 +127,14 @@ fn add_stops(g: &CanvasGradient, p: &Paint) {
 }
 
 impl<'a> CanvasPainter<'a> {
-    pub fn new(ctx: &CanvasRenderingContext2d, effects: &'a EffectCache) -> Self {
-        CanvasPainter { ctx: ctx.clone(), effects, open: Vec::new(), depth: 0, incomplete: false }
+    pub fn new(ctx: &CanvasRenderingContext2d, cache: &'a Cache) -> Self {
+        CanvasPainter { ctx: ctx.clone(), cache, font: None, open: Vec::new(), depth: 0, incomplete: false }
     }
 
     fn close_effect(&mut self) {
         let Some(open) = self.open.pop() else { return };
         let drawn = std::mem::replace(&mut self.ctx, open.ctx);
+        self.font = None;
         self.depth = open.depth;
         let complete = !self.incomplete;
         self.incomplete |= open.incomplete;
@@ -103,7 +143,7 @@ impl<'a> CanvasPainter<'a> {
             develop(&drawn, &f, &*open.apply)?;
             let canvas = drawn.canvas()?;
             if complete {
-                self.effects.borrow_mut().put(open.key, &f, canvas.clone());
+                self.cache.effects.borrow_mut().put(open.key, &f, canvas.clone());
             }
             Some(canvas)
         });
@@ -198,8 +238,16 @@ impl<'a> CanvasPainter<'a> {
         self.ctx.set_line_dash_offset(s.dash_offset);
     }
 
-    fn set_text(&self, run: &TextRun) {
-        set_font(&self.ctx, &run.font);
+    fn set_font(&mut self, font: &Font) {
+        let key = Some(font_key(font));
+        if self.font != key {
+            set_font(&self.ctx, font);
+            self.font = key;
+        }
+    }
+
+    fn set_text(&mut self, run: &TextRun) {
+        self.set_font(&run.font);
         self.ctx.set_text_baseline(match run.baseline {
             Baseline::EmTop => "top",
             Baseline::Alphabetic => "alphabetic",
@@ -209,23 +257,27 @@ impl<'a> CanvasPainter<'a> {
 
 impl TextMeasure for CanvasPainter<'_> {
     fn text_width(&mut self, text: &str, font: &Font) -> f64 {
-        width(&self.ctx, text, font)
+        let widths = &self.cache.widths;
+        widths.of(text, font, || {
+            self.font = None;
+            width(&self.ctx, text, font)
+        })
     }
 }
 
 /// Measures text for the engine, on a canvas of its own.
-pub struct CanvasMeasure(CanvasRenderingContext2d);
+pub struct CanvasMeasure(CanvasRenderingContext2d, Widths);
 
 impl CanvasMeasure {
     /// `None` outside a browser.
-    pub fn new() -> Option<Self> {
-        offscreen(1, 1).map(|(_, ctx)| CanvasMeasure(ctx))
+    pub fn new(widths: &Widths) -> Option<Self> {
+        offscreen(1, 1).map(|(_, ctx)| CanvasMeasure(ctx, widths.clone()))
     }
 }
 
 impl TextMeasure for CanvasMeasure {
     fn text_width(&mut self, text: &str, font: &Font) -> f64 {
-        width(&self.0, text, font)
+        self.1.of(text, font, || width(&self.0, text, font))
     }
 }
 
@@ -252,7 +304,7 @@ impl Painter for CanvasPainter<'_> {
         let scale = self.ctx.get_transform().map_or(1.0, |t| (t.a() * t.d() - t.b() * t.c()).abs().sqrt());
         let frame = effect.frame(ink, scale.max(1e-3).log2().ceil().exp2());
         let key = effect.key(look, &frame);
-        let known = self.effects.borrow_mut().get(key, &frame);
+        let known = self.cache.effects.borrow_mut().get(key, &frame);
         let (w, h) = if known.is_some() { (1, 1) } else { (frame.w, frame.h) };
         let ctx = offscreen(w, h).map_or_else(|| self.ctx.clone(), |(_, ctx)| ctx);
         let _ = ctx.set_transform(frame.k, 0.0, 0.0, frame.k, -frame.at.x * frame.k, -frame.at.y * frame.k);
@@ -263,6 +315,7 @@ impl Painter for CanvasPainter<'_> {
             }
             Effect::Blur(b) => Box::new(move |px| Effect::Blur(b).apply(px, &frame)),
         };
+        self.font = None;
         self.open.push(Open {
             ctx: std::mem::replace(&mut self.ctx, ctx),
             depth: std::mem::take(&mut self.depth),
@@ -280,6 +333,7 @@ impl Painter for CanvasPainter<'_> {
             return self.close_effect();
         }
         self.depth -= 1;
+        self.font = None;
         self.ctx.restore();
     }
 

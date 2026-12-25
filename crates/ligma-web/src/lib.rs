@@ -4,8 +4,8 @@
 
 mod canvas;
 
-use canvas::{CanvasMeasure, CanvasPainter, EffectCache};
-use ligma_editor::{Mods, Update, FRAME_SIZES};
+use canvas::{Cache, CanvasMeasure, CanvasPainter};
+use ligma_editor::{Mirror, Mods, Update, FRAME_SIZES};
 use ligma_render::text::text_size;
 use ligma_render::{Affine, Painter};
 use std::cell::RefCell;
@@ -17,7 +17,9 @@ pub struct Engine {
     inner: ligma_editor::Engine,
     /// The last canvas drawn to, kept for measuring text during SVG export.
     ctx: RefCell<Option<CanvasRenderingContext2d>>,
-    effects: EffectCache,
+    cache: Cache,
+    /// The layers that React has.
+    mirror: Mirror,
 }
 
 #[wasm_bindgen]
@@ -27,10 +29,11 @@ impl Engine {
     pub fn new() -> Engine {
         console_error_panic_hook::set_once();
         let mut inner = ligma_editor::Engine::new();
-        if let Some(measure) = CanvasMeasure::new() {
+        let cache = Cache::default();
+        if let Some(measure) = CanvasMeasure::new(&cache.widths) {
             inner.set_measure(Box::new(measure));
         }
-        Engine { inner, ctx: RefCell::new(None), effects: EffectCache::default() }
+        Engine { inner, ctx: RefCell::new(None), cache, mirror: Mirror::default() }
     }
 
     pub fn render(&self, ctx: &CanvasRenderingContext2d, width: f64, height: f64, dpr: f64) {
@@ -38,8 +41,14 @@ impl Engine {
             *self.ctx.borrow_mut() = Some(ctx.clone());
         }
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        self.inner.render(&mut CanvasPainter::new(ctx, &self.effects), width, height);
+        self.inner.render(&mut CanvasPainter::new(ctx, &self.cache), width, height);
         ctx.set_global_alpha(1.0);
+    }
+
+    /// Fonts have arrived, so texts may be wider or narrower than they were.
+    pub fn fonts_changed(&mut self) {
+        self.cache.widths.clear();
+        self.inner.fonts_changed();
     }
 
     /// Width and height of one node's export at 1×, strokes included.
@@ -51,7 +60,7 @@ impl Engine {
     /// the export's size times `scale`, rounded up. Transparent background; no
     /// selection chrome.
     pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
-        let mut p = CanvasPainter::new(ctx, &self.effects);
+        let mut p = CanvasPainter::new(ctx, &self.cache);
         p.push_transform(Affine::IDENTITY);
         self.inner.render_export(&mut p, id, scale);
         p.pop();
@@ -67,7 +76,7 @@ impl Engine {
         match &*self.ctx.borrow() {
             Some(ctx) => {
                 ctx.save();
-                let svg = self.inner.export_svg(id, &mut CanvasPainter::new(ctx, &self.effects));
+                let svg = self.inner.export_svg(id, &mut CanvasPainter::new(ctx, &self.cache));
                 ctx.restore();
                 svg
             }
@@ -84,7 +93,7 @@ impl Engine {
         let imported = match &*self.ctx.borrow() {
             Some(ctx) => {
                 ctx.save();
-                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter::new(ctx, &self.effects));
+                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter::new(ctx, &self.cache));
                 ctx.restore();
                 r
             }
@@ -126,6 +135,23 @@ impl Engine {
 
     pub fn scene(&self) -> String {
         self.inner.scene()
+    }
+
+    /// The scene without its layers.
+    pub fn view(&self) -> String {
+        self.inner.view()
+    }
+
+    /// The layers that changed since the last call; see
+    /// [`ligma_editor::Engine::changes`].
+    pub fn changes(&mut self) -> String {
+        self.inner.changes(&mut self.mirror)
+    }
+
+    /// What kind of layer an id stands for.
+    pub fn kind(&self, id: u32) -> Option<String> {
+        let node = ligma_render::tree::find_node(self.inner.nodes(), id)?;
+        Some(serde_json::to_value(node.kind).ok()?.as_str()?.to_string())
     }
 
     pub fn to_json(&self) -> String {
@@ -389,7 +415,7 @@ impl Engine {
 
     /// Width and height of a text's lines, which its box can differ from.
     pub fn text_size(&self, id: u32) -> Vec<f64> {
-        let size = self.inner.node(id).zip(CanvasMeasure::new()).map(|(n, mut m)| text_size(n, &mut m));
+        let size = self.inner.node(id).zip(CanvasMeasure::new(&self.cache.widths)).map(|(n, mut m)| text_size(n, &mut m));
         size.map_or(Vec::new(), |(w, h)| vec![w, h])
     }
 

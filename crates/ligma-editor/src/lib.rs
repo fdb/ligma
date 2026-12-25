@@ -9,6 +9,8 @@
 //! of groups — a group's rect is derived as the union of its children.
 
 use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 
 use ligma_render::clip::*;
 use ligma_render::geometry::*;
@@ -25,6 +27,7 @@ mod fit;
 mod import;
 mod look;
 mod merge;
+mod mirror;
 mod navigate;
 mod overlay;
 mod resize;
@@ -35,6 +38,7 @@ use resize::{Grip, settle_box};
 
 pub use artboards::{FRAME_SIZES, FrameSize};
 pub use import::Imported;
+pub use mirror::Mirror;
 pub use sync::Update;
 
 // v3 adds `rotation`; v4 adds stroke caps, joins, dashes, fill rules, open
@@ -352,7 +356,9 @@ fn migrate_v1(doc: v1::Document) -> Document {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SceneInfo<'a> {
-    nodes: &'a [Node],
+    /// Left out of a view, which is the scene without its layers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    nodes: Option<&'a [Node]>,
     selection: &'a [u32],
     hovered: Option<u32>,
     tool: &'static str,
@@ -467,6 +473,8 @@ pub struct Engine {
     settled: Vec<u32>,
     /// An edit was recorded since; the selection it left belongs to it.
     edited: bool,
+    /// The size of the view that was drawn last.
+    shown: Cell<Option<(f64, f64)>>,
     clipboard: Vec<Node>,
     measure: Option<Box<dyn TextMeasure>>,
     copied: Option<copies::Copied>,
@@ -506,6 +514,7 @@ impl Engine {
             redo: Vec::new(),
             settled: Vec::new(),
             edited: false,
+            shown: Cell::new(None),
             clipboard: Vec::new(),
             measure: None,
             copied: None,
@@ -529,8 +538,17 @@ impl Engine {
     }
 
     pub fn scene(&self) -> String {
+        self.info(Some(&self.nodes))
+    }
+
+    /// The scene without its layers: selection, tool and camera.
+    pub fn view(&self) -> String {
+        self.info(None)
+    }
+
+    fn info(&self, nodes: Option<&[Node]>) -> String {
         serde_json::to_string(&SceneInfo {
-            nodes: &self.nodes,
+            nodes,
             selection: &self.selection,
             hovered: self.hovered,
             tool: self.tool.as_str(),
@@ -1224,14 +1242,14 @@ impl Engine {
                 if let Some(handle) = self.handle_at(sx, sy) {
                     let (from, turn) = self.selection_box().unwrap();
                     let starts: Vec<Node> =
-                        self.tops().iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
+                        find_nodes(&self.nodes, &self.tops()).into_iter().cloned().collect();
                     self.begin_mutation();
                     self.drag = Drag::Resize(Grip { starts, from, turn, handle, ox: x, oy: y });
                 } else if self.rotate_zone_at(sx, sy) {
                     let ids = self.tops();
                     let (bx, by, bx2, by2) = self.selection_bbox(&ids).unwrap();
                     let starts: Vec<Node> =
-                        ids.iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
+                        find_nodes(&self.nodes, &ids).into_iter().cloned().collect();
                     self.begin_mutation();
                     let (cx, cy) = ((bx + bx2) / 2.0, (by + by2) / 2.0);
                     self.drag = Drag::Rotate {
@@ -1514,15 +1532,13 @@ impl Engine {
                     return;
                 }
                 *moved = true;
-                let updates: Vec<(u32, f64, f64)> =
-                    starts.iter().map(|&(id, nx, ny)| (id, nx + dx, ny + dy)).collect();
+                let to: HashMap<u32, (f64, f64)> =
+                    starts.iter().map(|&(id, nx, ny)| (id, (nx + dx, ny + dy))).collect();
                 let ids: Vec<u32> = starts.iter().map(|s| s.0).collect();
-                for (id, nx, ny) in updates {
-                    if let Some(n) = find_node_mut(&mut self.nodes, id) {
-                        let (ddx, ddy) = (nx - n.x, ny - n.y);
-                        shift_subtree(n, ddx, ddy);
-                    }
-                }
+                change_nodes(&mut self.nodes, &ids, |n| {
+                    let (nx, ny) = to[&n.id];
+                    shift_subtree(n, nx - n.x, ny - n.y);
+                });
                 recompute_group_bounds(&mut self.nodes);
                 if ctrl {
                     self.guides.clear();
@@ -1662,11 +1678,7 @@ impl Engine {
                     // arranged as it was and artwork keeps its shape.
                     let first = ids.first().and_then(|&id| find_node(&self.nodes, id));
                     if let Some((dx, dy)) = first.map(|n| (n.x.round() - n.x, n.y.round() - n.y)) {
-                        for &id in &ids {
-                            if let Some(n) = find_node_mut(&mut self.nodes, id) {
-                                shift_subtree(n, dx, dy);
-                            }
-                        }
+                        change_nodes(&mut self.nodes, &ids, |n| shift_subtree(n, dx, dy));
                     }
                     self.reparent_dropped(&ids);
                     recompute_group_bounds(&mut self.nodes);
@@ -2305,10 +2317,7 @@ impl Engine {
             p
         };
         let list = list_at(&mut self.nodes, &full_parent_path);
-        let mut children = Vec::new();
-        for &i in indices.iter().rev() {
-            children.insert(0, list.remove(i));
-        }
+        let children = take_at(list, &indices);
 
         let id = self.next_id;
         self.next_id += 1;
@@ -2348,9 +2357,7 @@ impl Engine {
                 let list = list_at(&mut self.nodes, &path);
                 let group = list.remove(index);
                 new_selection.extend(group.children.iter().map(|c| c.id));
-                for (offset, child) in group.children.into_iter().enumerate() {
-                    list.insert(index + offset, child);
-                }
+                list.splice(index..index, group.children);
             }
         }
         recompute_group_bounds(&mut self.nodes);
@@ -2663,10 +2670,7 @@ impl Engine {
             p
         };
         let list = list_at(&mut self.nodes, &full_parent_path);
-        let mut children = Vec::new();
-        for &i in indices.iter().rev() {
-            children.insert(0, list.remove(i));
-        }
+        let children = take_at(list, &indices);
 
         let id = self.next_id;
         self.next_id += 1;
@@ -2866,12 +2870,7 @@ impl Engine {
             return;
         }
         self.snapshot_now();
-        for id in self.selection.clone() {
-            if let Some(path) = path_to(&self.nodes, id) {
-                let index = *path.last().unwrap();
-                list_at(&mut self.nodes, &path).remove(index);
-            }
-        }
+        remove_nodes(&mut self.nodes, &self.selection.iter().copied().collect());
         dissolve_empty_groups(&mut self.nodes);
         recompute_group_bounds(&mut self.nodes);
         self.selection.clear();
@@ -2998,7 +2997,12 @@ impl Engine {
                     && f.contains(cx, cy)
             })
             .map_or(0, |f| f.id);
+        // Layers that lie loose on the page can stay where they are.
+        let loose: HashSet<u32> = self.nodes.iter().map(|n| n.id).collect();
         for &id in ids {
+            if target == 0 && loose.contains(&id) {
+                continue;
+            }
             let Some(n) = find_node(&self.nodes, id) else { continue };
             // Frames don't nest (Figma 1.0 scope); group/bool members
             // travel with their container instead of escaping it.
@@ -3027,7 +3031,7 @@ impl Engine {
     /// Copies the selection into the engine's internal clipboard.
     pub fn copy_selection(&mut self) {
         let copies: Vec<Node> =
-            self.tops().iter().filter_map(|&id| find_node(&self.nodes, id).cloned()).collect();
+            find_nodes(&self.nodes, &self.tops()).into_iter().cloned().collect();
         if !copies.is_empty() {
             self.clipboard = copies;
         }
@@ -3245,11 +3249,8 @@ impl Engine {
             return;
         }
         self.snapshot_now();
-        for id in self.tops() {
-            if let Some(n) = find_node_mut(&mut self.nodes, id) {
-                shift_subtree(n, dx, dy);
-            }
-        }
+        let ids = self.tops();
+        change_nodes(&mut self.nodes, &ids, |n| shift_subtree(n, dx, dy));
         recompute_group_bounds(&mut self.nodes);
         self.touch();
     }
@@ -3453,7 +3454,7 @@ impl Engine {
     /// The selected layers in stacking order, without those that travel with
     /// a selected container.
     fn tops(&self) -> Vec<u32> {
-        fn walk(list: &[Node], selection: &[u32], out: &mut Vec<u32>) {
+        fn walk(list: &[Node], selection: &HashSet<u32>, out: &mut Vec<u32>) {
             for n in list {
                 if selection.contains(&n.id) {
                     out.push(n.id);
@@ -3463,22 +3464,18 @@ impl Engine {
             }
         }
         let mut out = Vec::new();
-        walk(&self.nodes, &self.selection, &mut out);
+        walk(&self.nodes, &self.selection.iter().copied().collect(), &mut out);
         out
     }
 
     fn selection_bbox(&self, ids: &[u32]) -> Option<(f64, f64, f64, f64)> {
         let mut bbox: Option<(f64, f64, f64, f64)> = None;
-        for &id in ids {
-            if let Some(n) = find_node(&self.nodes, id) {
-                let (nx, ny, nx2, ny2) = n.world_aabb();
-                bbox = Some(match bbox {
-                    None => (nx, ny, nx2, ny2),
-                    Some((bx, by, bx2, by2)) => {
-                        (bx.min(nx), by.min(ny), bx2.max(nx2), by2.max(ny2))
-                    }
-                });
-            }
+        for n in find_nodes(&self.nodes, ids) {
+            let (nx, ny, nx2, ny2) = n.world_aabb();
+            bbox = Some(match bbox {
+                None => (nx, ny, nx2, ny2),
+                Some((bx, by, bx2, by2)) => (bx.min(nx), by.min(ny), bx2.max(nx2), by2.max(ny2)),
+            });
         }
         bbox
     }
@@ -3526,15 +3523,24 @@ impl Engine {
         let parent = moved.first().and_then(|&id| parent_of(&self.nodes, id));
         let frame = parent.filter(|p| matches!(p.kind, NodeKind::Frame | NodeKind::Component));
         let siblings = parent.map_or(&[][..], |p| &p.children);
+        let moving_ids: HashSet<u32> = moved.iter().copied().collect();
+        // A guide to something out of sight only gets in the way.
+        let in_sight = |n: &Node| {
+            self.shown.get().is_none_or(|(w, h)| {
+                let ((x, y), (x2, y2)) = (self.to_world(0.0, 0.0), self.to_world(w, h));
+                n.intersects(x, y, x2 - x, y2 - y)
+            })
+        };
         let moves_along = |n: &Node| {
             !matches!(n.kind, NodeKind::Frame | NodeKind::Component)
+                && !n.children.is_empty()
                 && moved.iter().any(|&id| find_node(&n.children, id).is_some())
         };
         self.nodes
             .iter()
             .chain(frame)
             .chain(siblings)
-            .filter(|n| n.visible && !moved.contains(&n.id) && !moves_along(n))
+            .filter(|n| n.visible && !moving_ids.contains(&n.id) && in_sight(n) && !moves_along(n))
             .collect()
     }
 
@@ -3579,10 +3585,11 @@ impl Engine {
         // Equal spacing counts only layers that sit side by side: the
         // neighbours in the same frame or group, or else the top level.
         let parent = moved_ids.first().and_then(|&id| parent_of(&self.nodes, id));
+        let moving_ids: HashSet<u32> = moved_ids.iter().copied().collect();
         let neighbours: Vec<spacing::Rect> = parent
             .map_or(&self.nodes, |p| &p.children)
             .iter()
-            .filter(|n| n.visible && !moved_ids.contains(&n.id))
+            .filter(|n| n.visible && !moving_ids.contains(&n.id))
             .map(Node::world_aabb)
             .collect();
         let flipped: Vec<spacing::Rect> = neighbours.iter().copied().map(spacing::flip).collect();
@@ -3675,7 +3682,8 @@ impl Engine {
 
     fn retain_valid_selection(&mut self) {
         let nodes = &self.nodes;
-        self.selection.retain(|&id| find_node(nodes, id).is_some());
+        let there: HashSet<u32> = find_nodes(nodes, &self.selection).iter().map(|n| n.id).collect();
+        self.selection.retain(|id| there.contains(id));
         self.hovered = None;
     }
 

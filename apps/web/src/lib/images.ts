@@ -1,8 +1,9 @@
 import type { Scene } from "../types";
+import { drawAgain } from "./redraw";
 
 /** Decoded image elements, keyed by asset hash. The WASM renderer reads
- * this map (window.__ligmaImages) every frame, so an image pops in on
- * the first frame after it decodes — no engine round-trip needed. */
+ * this map (window.__ligmaImages) when it draws, and arriving images ask
+ * for that — no engine round-trip needed. */
 const cache: Record<string, HTMLImageElement> = ((window as unknown as Record<string, any>)
   .__ligmaImages ??= {});
 const loading = new Set<string>();
@@ -14,6 +15,7 @@ export function ensureImage(hash: string) {
   img.onload = () => {
     cache[hash] = img;
     loading.delete(hash);
+    drawAgain();
   };
   img.onerror = () => loading.delete(hash);
   img.src = `/api/assets/${hash}`;
@@ -47,6 +49,7 @@ export async function uploadImage(
     const img = new Image();
     img.onload = () => {
       cache[hash] = img;
+      drawAgain();
       resolve({ hash, width: img.naturalWidth, height: img.naturalHeight });
     };
     img.onerror = () => resolve(null);

@@ -3,6 +3,7 @@ import type { Engine } from "../engine/pkg/ligma_core";
 import { fontMetrics } from "../lib/fontMetrics";
 import { TextEditorOverlay } from "./TextEditorOverlay";
 import { placementSize, uploadImage } from "../lib/images";
+import { drawings } from "../lib/redraw";
 import { importSvg, isSvg } from "../lib/svg";
 import type { Peer } from "../lib/usePresence";
 import type { CommentRow } from "../lib/useComments";
@@ -46,11 +47,14 @@ const isViewKey = (e: KeyboardEvent, mod: boolean) =>
     ? ["=", "+", "-"].includes(e.key) || digitOf(e) === "0"
     : e.key === "Escape" || (e.shiftKey && digitOf(e) === "1") || e.key.toLowerCase() === "c";
 
-/** The selected layer, if it is the only one. Reads the engine, because the
- * React snapshot can be a frame behind. */
-const onlySelected = (engine: Engine): SceneNode | null => {
-  const live: Scene = JSON.parse(engine.scene());
-  return live.selection.length === 1 ? findNode(live.nodes, live.selection[0]) : null;
+/** The scene without its layers, straight from the engine: the React snapshot
+ * can be a frame behind. */
+const viewOf = (engine: Engine) => JSON.parse(engine.view()) as Omit<Scene, "nodes">;
+
+/** The selected layer, if it is the only one. */
+const onlySelected = (engine: Engine) => {
+  const { selection } = viewOf(engine);
+  return selection.length === 1 ? { id: selection[0], kind: engine.kind(selection[0]) } : null;
 };
 
 /** The digit on a key. Some keyboards, such as French ones, need Shift for
@@ -116,10 +120,12 @@ export function CanvasView({
     const wrap = wrapRef.current!;
     const ctx = canvas.getContext("2d")!;
 
+    let drawn = "";
     const resize = () => {
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(wrap.clientWidth * dpr);
       canvas.height = Math.round(wrap.clientHeight * dpr);
+      drawn = ""; // sizing a canvas empties it
     };
     const observer = new ResizeObserver(resize);
     observer.observe(wrap);
@@ -128,11 +134,21 @@ export function CanvasView({
 
     let raf = 0;
     const tick = () => {
-      engine.render(ctx, wrap.clientWidth, wrap.clientHeight, window.devicePixelRatio || 1);
+      const { clientWidth: w, clientHeight: h } = wrap;
+      const dpr = window.devicePixelRatio || 1;
+      // Drawing is most of the work, so it waits for something to change.
+      const state = [engine.generation(), drawings(), w, h, canvas.width, canvas.height, dpr].join();
+      if (state !== drawn) {
+        drawn = state;
+        engine.render(ctx, w, h, dpr);
+      }
       raf = requestAnimationFrame(tick);
     };
     tick();
+    const onFonts = () => engine.fonts_changed();
+    document.fonts.addEventListener("loadingdone", onFonts);
     return () => {
+      document.fonts.removeEventListener("loadingdone", onFonts);
       observer.disconnect();
       cancelAnimationFrame(raf);
     };
@@ -194,7 +210,7 @@ export function CanvasView({
       const second = last !== null && now - last.at < 700;
       lastDigit.current = second ? null : { digit, at: now };
       const percent = second ? last.digit * 10 + digit : digit === 0 ? 100 : digit * 10;
-      const { selection } = JSON.parse(engine.scene()) as Scene;
+      const { selection } = viewOf(engine);
       each(engine, selection, (id) => engine.set_field(id, "opacity", percent / 100));
     };
 
@@ -326,7 +342,7 @@ export function CanvasView({
         e.preventDefault();
         // Read the engine, not the React snapshot: a tool change in the
         // same frame (e.g. "r" then space) hasn't reached sceneRef yet.
-        prevTool.current = (JSON.parse(engine.scene()) as Scene).tool;
+        prevTool.current = viewOf(engine).tool;
         engine.set_tool("hand");
       } else if (!mod && toolKeys[e.key.toLowerCase()]) {
         engine.set_tool(toolKeys[e.key.toLowerCase()]);
@@ -359,7 +375,7 @@ export function CanvasView({
     // Read fresh engine state, not the React snapshot: the dblclick's own
     // pointer events bump the engine generation and this handler runs
     // before the next rAF sync catches React up.
-    const live: Scene = JSON.parse(engine.scene());
+    const live = viewOf(engine);
     if (live.tool !== "select") return;
     const { x, y } = pos(e);
     // Vector-edit mode: double-click toggles an anchor corner <-> smooth;
@@ -380,12 +396,12 @@ export function CanvasView({
     // node_at stops at group boundaries; after deep-selecting down to a
     // leaf, the selection IS the node under the cursor, so prefer it.
     const hitId = engine.node_at(x, y);
-    const sel = live.selection.length === 1 ? findNode(live.nodes, live.selection[0]) : null;
-    const hit = hitId === undefined ? null : (sel ?? findNode(live.nodes, hitId));
-    if (hit?.kind === "text") {
+    if (hitId === undefined) return;
+    const hit = onlySelected(engine) ?? { id: hitId, kind: engine.kind(hitId) };
+    if (hit.kind === "text") {
       engine.set_editing_node(hit.id);
       setOverlay({ id: hit.id, kind: "text" });
-    } else if (hit?.kind === "path" || hit?.kind === "rect" || hit?.kind === "ellipse") {
+    } else if (hit.kind === "path" || hit.kind === "rect" || hit.kind === "ellipse") {
       // Rects and ellipses convert to paths on edit (engine-side), like
       // Figma's shape-to-vector conversion.
       engine.enter_path_edit(hit.id);
@@ -397,7 +413,7 @@ export function CanvasView({
     if (readOnly) return;
     const { x, y } = pos(e);
     const hit = engine.node_at(x, y);
-    const live: Scene = JSON.parse(engine.scene());
+    const live = viewOf(engine);
     if (hit !== undefined && !live.selection.includes(hit)) {
       engine.select(hit, false);
     } else if (hit === undefined) {
@@ -607,7 +623,7 @@ export function CanvasView({
             mmbPan.current = null;
             return;
           }
-          const drawing = (JSON.parse(engine.scene()) as Scene).tool === "text";
+          const drawing = viewOf(engine).tool === "text";
           engine.pointer_up();
           // A new text is there to be written in.
           if (drawing) editText();
