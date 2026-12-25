@@ -34,6 +34,7 @@ mod resize;
 mod spacing;
 mod sync;
 
+use fit::rewrite;
 use resize::{Grip, settle_box};
 
 pub use artboards::{FRAME_SIZES, FrameSize};
@@ -2209,7 +2210,7 @@ impl Engine {
             styles.splice(head..old.len() - tail, std::iter::repeat(typed).take(inserted));
             n.spans = run_length_spans(&styles);
         }
-        n.text = text.to_string();
+        rewrite(n, text);
         self.refit(id);
     }
 
@@ -2222,7 +2223,7 @@ impl Engine {
         };
         self.snapshot_now();
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            n.text = text.to_string();
+            rewrite(n, text);
             let len = n.text.chars().count();
             spans.retain(|s| {
                 s.len > 0
@@ -2900,7 +2901,7 @@ impl Engine {
         self.snapshot_now();
         let id = self.add_node(NodeKind::Text, x, y, w.max(1.0), h.max(1.0));
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
-            n.text = text.to_string();
+            rewrite(n, text);
             round_subtree(n);
             if let Some(m) = &mut self.measure {
                 n.text_valign = "top".to_string();
@@ -3251,6 +3252,19 @@ impl Engine {
         self.snapshot_now();
         let ids = self.tops();
         change_nodes(&mut self.nodes, &ids, |n| shift_subtree(n, dx, dy));
+        recompute_group_bounds(&mut self.nodes);
+        self.touch();
+    }
+
+    /// Mirrors the selection in its own box: left to right, or top to bottom.
+    pub fn flip_selection(&mut self, sideways: bool) {
+        let ids = self.tops();
+        let Some((x, y, x2, y2)) = self.selection_bbox(&ids) else { return };
+        let (cx, cy) = ((x + x2) / 2.0, (y + y2) / 2.0);
+        self.snapshot_now();
+        change_nodes(&mut self.nodes, &ids, |n| {
+            mirror_subtree(n, sideways.then_some(cx), (!sideways).then_some(cy));
+        });
         recompute_group_bounds(&mut self.nodes);
         self.touch();
     }

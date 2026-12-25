@@ -489,6 +489,8 @@ commands! {
     Front "Object" "Bring to Front" "mod+alt+]" Some,
     Backward "Object" "Send Backward" "mod+[" Some,
     Back "Object" "Send to Back" "mod+alt+[" Some,
+    FlipH "Object" "Flip Horizontal" "" Some,
+    FlipV "Object" "Flip Vertical" "" Some,
     Group "Object" "Group Selection" "mod+g" Two,
     Ungroup "Object" "Ungroup" "mod+shift+g" Some,
     Frame "Object" "Frame Selection" "mod+alt+g" Some,
@@ -513,7 +515,7 @@ commands! {
 
 /// Commands that a separator goes before in the menus.
 pub const GROUP_STARTS: &[Cmd] = &[
-    Cmd::Save, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::Group, Cmd::Union, Cmd::Component,
+    Cmd::Save, Cmd::PlaceImage, Cmd::Cut, Cmd::CopyStyle, Cmd::Duplicate, Cmd::SelectAll, Cmd::FlipH, Cmd::Group, Cmd::Union, Cmd::Component,
     Cmd::Hide, Cmd::ZoomActual, Cmd::AlignTop, Cmd::SpreadH,
 ];
 
@@ -624,6 +626,8 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::ZoomActual => e.set_zoom(1.0, vw / 2.0, vh / 2.0),
         Cmd::ZoomFit => e.zoom_to_fit(vw, vh),
         Cmd::ZoomSelection => e.zoom_to_selection(vw, vh),
+        Cmd::FlipH => e.flip_selection(true),
+        Cmd::FlipV => e.flip_selection(false),
         Cmd::Forward => e.bring_forward(),
         Cmd::Front => e.bring_to_front(),
         Cmd::Backward => e.send_backward(),

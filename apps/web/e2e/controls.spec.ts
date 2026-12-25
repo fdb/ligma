@@ -161,6 +161,12 @@ test("keyboard: stacking, opacity, siblings, parents, and leaving a drag", async
   await rect(page, 200, 200);
   await rect(page, 300, 200);
   await rect(page, 400, 200);
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Shift+H");
+  expect((await layer(page)).x).toBeGreaterThan((await layer(page, 2)).x);
+  await page.keyboard.press("Shift+H");
+  await page.keyboard.press("Escape");
+  await page.mouse.click(...(await at(page, 440, 240)));
   const names = async () => (await scene(page)).nodes.map((n: any) => n.name.slice(-1)).join("");
   await page.keyboard.press("ControlOrMeta+[");
   expect(await names()).toBe("132");

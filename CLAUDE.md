@@ -16,7 +16,10 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   through `run` in `src/app.rs`. Rune is pre-release: it is pinned to a rev.
 - The engine owns all document state, tools, camera, hit-testing, undo, and
   rendering. React forwards input events and reads scene snapshots (generation
-  counter); it never mutates document data itself.
+  counter); it never mutates document data itself. React's copy is updated from
+  `Engine::changes`, which sends only layers that changed. The web canvas is
+  drawn when the generation changes, so `touch()` after anything visible;
+  pictures and fonts that arrive call `drawAgain` (`apps/web/src/lib/redraw.ts`).
 - The server treats documents as opaque, versioned JSON blobs: immutable R2
   objects (`docs/{id}/v{n}.json`) + a `current_version` pointer in D1. All
   content reads/writes go through one Durable Object per document (the

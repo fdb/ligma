@@ -157,6 +157,35 @@ pub fn shift_subtree(n: &mut Node, dx: f64, dy: f64) {
     }
 }
 
+/// Mirrors a subtree across a vertical line at x, or a horizontal one at y.
+/// Writing and pictures move along but still read the right way around.
+pub fn mirror_subtree(n: &mut Node, x: Option<f64>, y: Option<f64>) {
+    let over = |line: Option<f64>, v: &mut f64, size: f64| {
+        if let Some(line) = line {
+            *v = 2.0 * line - *v - size;
+        }
+    };
+    over(x, &mut n.x, n.w);
+    over(y, &mut n.y, n.h);
+    for a in n.points.iter_mut().chain(n.inner.iter_mut().flatten()) {
+        [&mut a.x, &mut a.hx_in, &mut a.hx_out].into_iter().for_each(|v| over(x, v, 0.0));
+        [&mut a.y, &mut a.hy_in, &mut a.hy_out].into_iter().for_each(|v| over(y, v, 0.0));
+    }
+    for sideways in [x.map(|_| true), y.map(|_| false)].into_iter().flatten() {
+        n.rotation = -n.rotation;
+        n.corner_radii = n.corner_radii.map(|[a, b, c, d]| if sideways { [b, a, d, c] } else { [d, c, b, a] });
+        for p in n.fills.iter_mut().chain(&mut n.strokes) {
+            p.angle = if sideways { 180.0 - p.angle } else { -p.angle }.rem_euclid(360.0);
+            p.transform = p.transform.map(|[a, b, c, d, e, f]| {
+                if sideways { [-a, b, -c, d, 1.0 - e, f] } else { [a, -b, c, -d, e, 1.0 - f] }
+            });
+        }
+    }
+    for c in &mut n.children {
+        mirror_subtree(c, x, y);
+    }
+}
+
 /// Maps a subtree from the old selection bbox (bx,by × fx,fy scale) into a
 /// new one anchored at (nx,ny). Frame children don't scale (Figma
 /// constraints): they keep their offset from the frame's top-left, only

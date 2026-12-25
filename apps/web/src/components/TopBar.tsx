@@ -244,6 +244,19 @@ export function TopBar({
         },
         "---",
         {
+          label: "Flip horizontal",
+          shortcut: "⇧H",
+          disabled: scene.selection.length === 0,
+          action: () => engine.flip_selection(true),
+        },
+        {
+          label: "Flip vertical",
+          shortcut: "⇧V",
+          disabled: scene.selection.length === 0,
+          action: () => engine.flip_selection(false),
+        },
+        "---",
+        {
           label: "Group selection",
           shortcut: "⌘G",
           disabled: !multi,

@@ -648,6 +648,10 @@ impl Engine {
         self.inner.paste_style()
     }
 
+    pub fn flip_selection(&mut self, sideways: bool) {
+        self.inner.flip_selection(sideways);
+    }
+
     pub fn bring_forward(&mut self) {
         self.inner.bring_forward()
     }

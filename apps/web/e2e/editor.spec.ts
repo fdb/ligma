@@ -1446,7 +1446,7 @@ test("rich text: ⌘B styles the selection; panel buttons style all", async ({ p
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved ✓")).toBeVisible();
   await page.reload();
-  await expect(layers(page).getByText("Text 1")).toBeVisible();
+  await expect(layers(page).getByText("Text", { exact: true })).toBeVisible();
   await expect
     .poll(async () => (await sceneOf(page)).nodes[0].spans)
     .toEqual([{ start: 0, len: 4, bold: false, italic: true, color: "", size: 0, family: "" }]);

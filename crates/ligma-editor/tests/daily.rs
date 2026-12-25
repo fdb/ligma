@@ -282,3 +282,40 @@ fn alt_shows_how_far_apart_layers_are() {
     e.pointer_move_with(250.0, 250.0, Mods { alt: true, ..Mods::default() });
     assert_eq!(e.measured(), [20.0, 200.0, 30.0, 200.0], "left, right, top and bottom of its frame");
 }
+
+#[test]
+fn flipping_mirrors_shapes_and_twice_changes_nothing() {
+    let (mut e, [a, b, c]) = three();
+    e.set_field(a, "radiusTopLeft", 10.0);
+    e.set_field(b, "rotation", 30.0);
+    e.select_all();
+    let before = e.nodes().to_vec();
+    e.flip_selection(true);
+    let n = |e: &Engine, id| e.node(id).unwrap().clone();
+    assert_eq!((n(&e, a).x, n(&e, c).x), (200.0, 0.0));
+    assert_eq!(n(&e, a).corner_radii, Some([0.0, 10.0, 0.0, 0.0]));
+    assert_eq!(n(&e, b).rotation, -30.0);
+    e.flip_selection(true);
+    let close = |x: &Node, y: &Node| (x.x - y.x).abs() < 1e-9 && x.rotation == y.rotation;
+    assert!(e.nodes().iter().zip(&before).all(|(x, y)| close(x, y) && x.corner_radii == y.corner_radii));
+    e.flip_selection(false);
+    assert_eq!(n(&e, a).corner_radii, Some([0.0, 0.0, 0.0, 10.0]));
+    e.undo();
+    assert_eq!(n(&e, a).corner_radii, Some([10.0, 0.0, 0.0, 0.0]));
+}
+
+#[test]
+fn texts_are_called_after_what_they_say_until_renamed() {
+    let mut e = Engine::new();
+    let id = draw(&mut e, "text", (0.0, 0.0), (90.0, 30.0));
+    let name = |e: &Engine| e.node(id).unwrap().name.clone();
+    assert_eq!(name(&e), "Text 1");
+    e.set_text(id, "\n Hello there \nand more");
+    assert_eq!(name(&e), "Hello there");
+    e.set_text_styled(id, "Goodbye", "[]");
+    assert_eq!(name(&e), "Goodbye");
+    e.set_text(id, "");
+    e.set_name(id, "Heading");
+    e.set_text(id, "Welcome");
+    assert_eq!(name(&e), "Heading");
+}

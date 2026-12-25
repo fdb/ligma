@@ -80,6 +80,24 @@ impl Engine {
     }
 }
 
+/// Changes what a text says. Until someone names the layer, it is called
+/// after its text.
+pub(super) fn rewrite(n: &mut Node, text: &str) {
+    let numbered = n.name.strip_prefix("Text ").is_some_and(|i| i.parse::<u32>().is_ok());
+    if numbered || title(&n.text).as_ref() == Some(&n.name) {
+        if let Some(name) = title(text) {
+            n.name = name;
+        }
+    }
+    n.text = text.to_string();
+}
+
+/// The first line of a text, cut to what fits a list of layers.
+fn title(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(line.chars().take(40).collect::<String>().trim_end().to_string())
+}
+
 fn refit_subtree(n: &mut Node, m: &mut dyn TextMeasure) -> bool {
     let mut changed = n.kind == NodeKind::Text && refit_text(n, m);
     for c in &mut n.children {

@@ -361,6 +361,8 @@ fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Key::Text(t) if ev.mods.shift && (t == "1" || t == "!") => run(s, Cmd::ZoomFit, tx),
         Key::Text(t) if ev.mods.shift && (t == "2" || t == "@") => run(s, Cmd::ZoomSelection, tx),
+        Key::Text(t) if ev.mods.shift && t.eq_ignore_ascii_case("h") => run(s, Cmd::FlipH, tx),
+        Key::Text(t) if ev.mods.shift && t.eq_ignore_ascii_case("v") => run(s, Cmd::FlipV, tx),
         Key::Text(t) if t == "]" => run(s, Cmd::Front, tx),
         Key::Text(t) if t == "[" => run(s, Cmd::Back, tx),
         Key::Text(t) if !ev.mods.alt && !ev.mods.shift && t.len() == 1 && t.as_bytes()[0].is_ascii_digit() => {

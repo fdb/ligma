@@ -275,6 +275,8 @@ export function CanvasView({
       } else if (mod && e.key === "[") {
         e.preventDefault();
         engine.send_backward();
+      } else if (!mod && e.shiftKey && (letter === "h" || letter === "v")) {
+        engine.flip_selection(letter === "h");
       } else if (!mod && e.key === "]") {
         engine.bring_to_front();
       } else if (!mod && e.key === "[") {
@@ -481,6 +483,19 @@ export function CanvasView({
         shortcut: "[",
         disabled: !some,
         action: () => engine.send_to_back(),
+      },
+      "---",
+      {
+        label: "Flip horizontal",
+        shortcut: "⇧H",
+        disabled: !some,
+        action: () => engine.flip_selection(true),
+      },
+      {
+        label: "Flip vertical",
+        shortcut: "⇧V",
+        disabled: !some,
+        action: () => engine.flip_selection(false),
       },
       "---",
       {
