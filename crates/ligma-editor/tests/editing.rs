@@ -221,6 +221,27 @@ fn layers_snap_to_their_neighbours_inside_a_frame() {
 }
 
 #[test]
+fn layers_snap_to_equal_spacing() {
+    let mut e = Engine::new();
+    shape(&mut e, "frame", 0.0, 0.0, 1000.0, 1000.0);
+    rect(&mut e, 57.0, 32.0, 164.0, 203.0);
+    rect(&mut e, 248.0, 32.0, 115.0, 203.0);
+    let c = rect(&mut e, 700.0, 500.0, 118.0, 203.0);
+    // A gap of 30 next to one of 27.
+    drag(&mut e, (710.0, 510.0), (403.0, 44.0), false);
+    assert_eq!((e.node(c).unwrap().x, e.node(c).unwrap().y), (390.0, 32.0));
+    drag(&mut e, (400.0, 44.0), (403.0, 44.0), true);
+    assert_eq!(e.node(c).unwrap().x, 393.0);
+
+    // The same down a column, halfway between two layers.
+    rect(&mut e, 600.0, 100.0, 100.0, 100.0);
+    rect(&mut e, 600.0, 500.0, 100.0, 100.0);
+    let mid = rect(&mut e, 800.0, 800.0, 80.0, 80.0);
+    drag(&mut e, (810.0, 810.0), (613.0, 323.0), false);
+    assert_eq!(e.node(mid).unwrap().y, 310.0);
+}
+
+#[test]
 fn a_single_layer_aligns_to_its_frame() {
     let mut e = Engine::new();
     shape(&mut e, "frame", 100.0, 100.0, 400.0, 400.0);

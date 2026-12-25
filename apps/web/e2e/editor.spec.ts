@@ -1795,6 +1795,38 @@ test("shift constraints, edge-band resize, and snap-to-frame", async ({ page }) 
     .toBe(true);
 });
 
+test("dragging a layer snaps to equal spacing and marks the gaps", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("f");
+  await drag(page, 250, 100, 750, 500);
+  for (const [x1, x2] of [[280, 380], [410, 480], [600, 680]]) {
+    await page.keyboard.press("r");
+    await drag(page, x1, 150, x2, 300);
+  }
+
+  // Let go 4px short of a third 30px gap, checking the marks on the way.
+  const box = await canvasBox(page);
+  await page.mouse.move(box.x + 640, box.y + 220);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 546, box.y + 222, { steps: 12 });
+  const isRose = (x: number, y: number) =>
+    page.locator("canvas").evaluate(
+      (el: HTMLCanvasElement, [x, y]) => {
+        const k = el.width / el.clientWidth;
+        const px = el.getContext("2d")!.getImageData(x * k, (y - 2) * k, 1, 4 * k).data;
+        return [0, 1, 2, 3].some((i) => px[i * 4] > 200 && px[i * 4 + 1] < 170);
+      },
+      [x, y],
+    );
+  await expect.poll(() => isRose(395, 225)).toBe(true);
+  await expect.poll(() => isRose(495, 225)).toBe(true);
+  await page.mouse.up();
+  await expect.poll(() => isRose(395, 225)).toBe(false);
+  const frame = (await sceneOf(page)).nodes[0];
+  const xs = frame.children.map((n: any) => n.x - frame.x);
+  expect(xs).toEqual([30, 160, 260]);
+});
+
 test("double-click deep-selects into groups; next one edits text", async ({ page }) => {
   await openNewDocument(page);
   const box = await canvasBox(page);
