@@ -10,7 +10,7 @@ use rune::{
     Tx, WheelEvent, el, text_input,
 };
 
-use crate::app::{Cmd, GROUP_STARTS, Press, State, command, menu_item, place_files, run};
+use crate::app::{ARTWORK, Cmd, DOCUMENT, GROUP_STARTS, Press, State, command, is_document, menu_item, place_files, run};
 use crate::painter::RunePainter;
 use crate::typing;
 use crate::ui::{self, field_input};
@@ -52,11 +52,10 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         .on_secondary_press_local(|s: &mut State, e: PointerEvent, tx: &mut Tx| {
             context_menu(s, f64::from(e.x), f64::from(e.y), tx);
         })
-        .accepts_extensions(&["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "ai", "ligma"])
+        .accepts_extensions(&[&ARTWORK[..], &[DOCUMENT]].concat())
         .on_drop_move(|s: &mut State, e: PointerEvent, _: &mut Tx| s.pointer = (f64::from(e.x), f64::from(e.y)))
         .on_drop_files(|s: &mut State, paths: &[PathBuf], tx: &mut Tx| {
-            let (docs, pictures): (Vec<PathBuf>, Vec<PathBuf>) =
-                paths.iter().cloned().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ligma")));
+            let (docs, pictures): (Vec<PathBuf>, Vec<PathBuf>) = paths.iter().cloned().partition(|p| is_document(p));
             if let Some(doc) = docs.into_iter().next() {
                 crate::app::leave(s, crate::app::Next::Open(Some(doc)), tx);
             } else {
@@ -337,7 +336,7 @@ fn context_menu(s: &mut State, x: f64, y: f64, tx: &mut Tx) {
     }
     s.reveal_selection();
     let items = [
-        Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteHere, Cmd::CopySvg, Cmd::CopyStyle, Cmd::PasteStyle, Cmd::Duplicate,
+        Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteHere, Cmd::CopyPng, Cmd::CopySvg, Cmd::CopyStyle, Cmd::PasteStyle, Cmd::Duplicate,
         Cmd::Delete, Cmd::Forward, Cmd::Front, Cmd::Backward, Cmd::Back, Cmd::Group,
         Cmd::Ungroup, Cmd::Frame, Cmd::Flatten, Cmd::Union, Cmd::Subtract, Cmd::Intersect, Cmd::Outline,
         Cmd::Component, Cmd::Instance, Cmd::Hide, Cmd::Lock, Cmd::Export,

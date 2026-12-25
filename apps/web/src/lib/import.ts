@@ -1,5 +1,7 @@
 import type { Engine } from "../engine/pkg/ligma_core";
 import { FONT_FAMILIES, hasFont } from "./fonts";
+import { placementSize, uploadImage } from "./images";
+import type { Scene } from "../types";
 import type { PdfAnswer } from "./pdf.worker";
 import { importSvg, isSvg, listSkipped, storeImages, type Skipped } from "./svg";
 
@@ -10,7 +12,7 @@ export const IMPORTABLE = "image/svg+xml,.svg,application/pdf,.pdf,.ai";
 const TIME_LIMIT = 60_000;
 
 /** Whether a file becomes layers, rather than one picture. */
-export function isArtwork(file: File) {
+function isArtwork(file: File) {
   return isSvg(file) || isPdf(file);
 }
 
@@ -18,7 +20,7 @@ function isPdf(file: File) {
   return file.type === "application/pdf" || /\.(pdf|ai)$/i.test(file.name);
 }
 
-interface Place {
+export interface Place {
   /** The world point to center the artwork on. */
   x: number;
   y: number;
@@ -26,9 +28,40 @@ interface Place {
   viewport: { w: number; h: number };
 }
 
+/** Places files on the canvas, each a step further than the last: pictures as
+ * they are, artwork as layers. Resolves to a message for the user, or null
+ * when everything came through. */
+export async function placeFiles(engine: Engine, files: File[], place: Place) {
+  const problems: string[] = [];
+  const step = 24 / engine.zoom();
+  for (const [i, file] of files.entries()) {
+    const at = { ...place, x: place.x + i * step, y: place.y + i * step };
+    const problem = await (isArtwork(file) ? importArtwork : placePicture)(engine, file, at);
+    if (problem) problems.push(problem);
+  }
+  return problems.join(" ") || null;
+}
+
+async function placePicture(engine: Engine, file: File, { x, y }: Place) {
+  try {
+    const { hash, width, height } = await uploadImage(file);
+    const { w, h } = placementSize(width, height);
+    engine.add_image(hash, x - w / 2, y - h / 2, w, h);
+    return null;
+  } catch (e) {
+    return `${file.name} could not be placed. ${e instanceof Error ? e.message : ""}`.trim();
+  }
+}
+
+/** The middle of what the canvas shows. */
+export function middleOf(engine: Engine, viewport: Place["viewport"]): Place {
+  const { panX, panY, zoom } = JSON.parse(engine.view()) as Pick<Scene, "panX" | "panY" | "zoom">;
+  return { x: (viewport.w / 2 - panX) / zoom, y: (viewport.h / 2 - panY) / zoom, viewport };
+}
+
 /** Imports a file as layers. Resolves to a message for the user, or null
  * when everything came through. */
-export function importArtwork(engine: Engine, file: File, place: Place): Promise<string | null> {
+function importArtwork(engine: Engine, file: File, place: Place): Promise<string | null> {
   return isPdf(file) ? importPdf(engine, file, place) : importSvg(engine, file, place.x, place.y);
 }
 

@@ -8,6 +8,7 @@ description = "Other design file formats for Ligma documents. No editing state, 
 ligma-render = { path = "../ligma-render", features = ["typeset"] }
 krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+moxcms = "0.8"
 imagesize = { version = "0.14", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 tiny-skia = "0.12"
 hayro-interpret = "0.10"

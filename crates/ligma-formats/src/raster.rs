@@ -1,7 +1,8 @@
-//! Drawing layers into pixels on the CPU, with every blend mode exact: PNG
-//! export, and the pictures behind shadows and blur.
+//! Drawing layers into pixels on the CPU, with every blend mode exact: PNG and
+//! JPEG export, and the pictures behind shadows and blur.
 
-use image::RgbaImage;
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, RgbaImage};
 use ligma_render::effects::{Effect, Frame};
 use ligma_render::geometry::export_box;
 use ligma_render::render::{draw_node, Scene};
@@ -21,8 +22,35 @@ use tiny_skia::{
 /// memory than most computers can give one image.
 const MAX_SIDE: f64 = 16_384.0;
 
+/// How much of a picture JPEG keeps, out of 100. The web app uses the same.
+const JPEG_QUALITY: u8 = 92;
+
 /// Draws one layer and everything in it, encoded as PNG.
 pub fn export_png(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Vec<u8>, String> {
+    let page = export(root, id, scale, assets)?;
+    page.encode_png().map_err(|e| format!("The PNG can't be written: {e}."))
+}
+
+/// Draws one layer and everything in it, encoded as JPEG. That has no
+/// transparency, so what shows through is white.
+pub fn export_jpg(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Vec<u8>, String> {
+    let page = export(root, id, scale, assets)?;
+    let mut rgb = Vec::with_capacity(page.pixels().len() * 3);
+    for p in page.pixels() {
+        let white = 255 - p.alpha();
+        rgb.extend([p.red() + white, p.green() + white, p.blue() + white]);
+    }
+    encode_jpg(&rgb, page.width(), page.height()).map_err(|e| format!("The JPEG can't be written: {e}."))
+}
+
+/// Encodes red, green and blue bytes as JPEG.
+pub fn encode_jpg(rgb: &[u8], w: u32, h: u32) -> image::ImageResult<Vec<u8>> {
+    let mut out = Vec::new();
+    JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY).encode(rgb, w, h, ExtendedColorType::Rgb8)?;
+    Ok(out)
+}
+
+fn export(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Pixmap, String> {
     let n = find_node(root, id).ok_or("This layer no longer exists.")?;
     let (x0, y0, x1, y1) = export_box(n);
     let (w, h) = (x1 - x0, y1 - y0);
@@ -34,8 +62,7 @@ pub fn export_png(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<
     let m = Affine::scale(scale, scale).then_inner(Affine::translate(-x0, -y0));
     let mut p = RasterPainter { assets, s: Raster::on(page, m) };
     draw_node(&mut p, n, 1.0, &Scene { root, zoom: scale, skip_text: None, visible: None }, 0);
-    let page = p.s.pages.swap_remove(0);
-    page.encode_png().map_err(|e| format!("The PNG can't be written: {e}."))
+    Ok(p.s.pages.swap_remove(0))
 }
 
 enum Scope {

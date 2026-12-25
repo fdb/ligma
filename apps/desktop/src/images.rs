@@ -4,13 +4,27 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Cursor;
 use std::sync::Arc;
 
+use image::{DynamicImage, ImageFormat};
 use ligma_formats::pictures::decode;
+use ligma_formats::raster::encode_jpg;
 use rune::Pixels;
 use sha2::{Digest, Sha256};
 
 /// Larger pictures are scaled down on import; more pixels than this don't
 /// survive any export and only cost memory.
 const MAX_SIDE: u32 = 8192;
+
+/// A picture that fits the limit. Photos stay JPEG, or they would grow many
+/// times larger.
+fn smaller(img: &DynamicImage, photo: bool) -> image::ImageResult<Vec<u8>> {
+    let img = img.thumbnail(MAX_SIDE, MAX_SIDE);
+    if photo {
+        return encode_jpg(&img.to_rgb8(), img.width(), img.height());
+    }
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, ImageFormat::Png)?;
+    Ok(png.into_inner())
+}
 
 #[derive(Default)]
 pub struct Images {
@@ -35,11 +49,8 @@ impl Images {
         let img = decode(&bytes).map_err(|e| format!("This picture can't be read: {e}."))?;
         let (width, height) = (img.width(), img.height());
         let bytes = if width.max(height) > MAX_SIDE {
-            let mut png = Cursor::new(Vec::new());
-            img.thumbnail(MAX_SIDE, MAX_SIDE)
-                .write_to(&mut png, image::ImageFormat::Png)
-                .map_err(|e| format!("This picture can't be scaled down: {e}."))?;
-            png.into_inner()
+            let photo = image::guess_format(&bytes).is_ok_and(|f| f == ImageFormat::Jpeg);
+            smaller(&img, photo).map_err(|e| format!("This picture can't be scaled down: {e}."))?
         } else {
             bytes
         };
