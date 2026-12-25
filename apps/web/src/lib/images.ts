@@ -45,12 +45,19 @@ export async function uploadImage(
   });
   if (!res.ok) return null;
   const { hash } = (await res.json()) as { hash: string };
+  const img = await showImage(hash, file);
+  return img && { hash, width: img.naturalWidth, height: img.naturalHeight };
+}
+
+/** Primes the cache with a picture that is at hand. Resolves to null when it
+ * can't be decoded. */
+export function showImage(hash: string, file: Blob): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.onload = () => {
       cache[hash] = img;
       drawAgain();
-      resolve({ hash, width: img.naturalWidth, height: img.naturalHeight });
+      resolve(img);
     };
     img.onerror = () => resolve(null);
     img.src = URL.createObjectURL(file);

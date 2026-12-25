@@ -1,4 +1,5 @@
 import type { Engine } from "../engine/pkg/ligma_core";
+import { showImage } from "./images";
 
 /** Something a file format couldn't hold, and how often. */
 export interface Skipped {
@@ -13,7 +14,12 @@ export function listSkipped(skipped: Skipped[]) {
 interface Imported {
   id: number;
   skipped: Skipped[];
-  images: { hash: string; mime: string; bytes: Uint8Array<ArrayBuffer> }[];
+  images: Bitmap[];
+}
+
+interface Bitmap {
+  mime: string;
+  bytes: Uint8Array<ArrayBuffer>;
 }
 
 export function isSvg(file: File) {
@@ -40,15 +46,20 @@ export async function importSvg(
   if (result.skipped.length > 0) {
     problems.push(`Ligma left out or simplified: ${listSkipped(result.skipped)}.`);
   }
-  const stored = await Promise.all(result.images.map(storeImage));
-  const lost = stored.filter((ok) => !ok).length;
-  if (lost > 0) {
-    problems.push(`${lost} of its images could not be uploaded. Undo and import it again to retry.`);
-  }
+  const lost = await storeImages(result.images);
+  if (lost) problems.push(lost);
   return problems.length > 0 ? `Imported ${file.name}. ${problems.join(" ")}` : null;
 }
 
-async function storeImage({ mime, bytes }: Imported["images"][number]) {
+/** Stores the bitmaps of imported artwork. Resolves to a message for the
+ * user when some of them are lost. */
+export async function storeImages(images: Bitmap[]) {
+  const stored = await Promise.all(images.map(storeImage));
+  const lost = stored.filter((ok) => !ok).length;
+  return lost > 0 ? `${lost} of its images could not be uploaded. Undo and import it again to retry.` : null;
+}
+
+async function storeImage({ mime, bytes }: Bitmap) {
   try {
     // Assets are named by their content, so this lands under the hash
     // the imported layers already refer to.
@@ -57,7 +68,11 @@ async function storeImage({ mime, bytes }: Imported["images"][number]) {
       headers: { "Content-Type": mime },
       body: bytes,
     });
-    return res.ok;
+    if (!res.ok) return false;
+    // The layers asked for it before it was there.
+    const { hash } = (await res.json()) as { hash: string };
+    await showImage(hash, new Blob([bytes], { type: mime }));
+    return true;
   } catch {
     return false;
   }

@@ -4,5 +4,6 @@
 
 pub mod orientation;
 pub mod pdf_export;
+pub mod pdf_import;
 pub mod pictures;
 pub mod raster;

@@ -88,3 +88,57 @@ test("a layer exports to PDF from its export settings", async ({ page }) => {
   expect((await waiting).suggestedFilename()).toBe("Card.pdf");
   await expect(page.getByRole("status")).toHaveCount(0);
 });
+
+test("a PDF comes in as frames with editable text, and damaged ones say so", async ({ page }) => {
+  // Google Fonts has the first font, and nobody has the second.
+  const asked: string[] = [];
+  await page.route("https://fonts.googleapis.com/**", async (route) => {
+    asked.push(route.request().url());
+    const known = route.request().url().includes("Kalam");
+    await route.fulfill({ status: known ? 200 : 400, contentType: "text/css", body: "" });
+  });
+  await openDocument(page, []);
+  const pick = async (name: string, buffer: Buffer) => {
+    await page.getByRole("button", { name: "File" }).click();
+    await page.getByRole("button", { name: "Import SVG, PDF or Illustrator…" }).click();
+    await page.getByTestId("artwork-input").setInputFiles({ name, mimeType: "application/pdf", buffer });
+  };
+  const font = (name: string) => `<< /Type /Font /Subtype /Type1 /BaseFont /${name} >>`;
+  await pick(
+    "Poster.ai",
+    pdf(
+      "1 0 0 rg 20 20 40 40 re f 0 g BT /A 12 Tf 20 80 Td (Hello) Tj ET BT /B 12 Tf 100 20 Td (World) Tj ET q 40 0 0 40 150 50 cm BI /W 1 /H 1 /BPC 8 /CS /RGB ID abc EI Q",
+      `/Font << /A ${font("Kalam-Bold")} /B ${font("NoSuchFont")} >>`,
+    ),
+  );
+  const layers = page.getByTestId("layers");
+  await expect(layers.getByText("Poster")).toBeVisible();
+  await expect(page.getByRole("status")).toContainText("aren't available: No Such Font.");
+  expect(asked.some((url) => url.includes("Kalam"))).toBe(true);
+  await layers.getByTitle("Expand").click();
+  await expect(layers.getByText("Hello")).toBeVisible();
+
+  const pictures = () => page.evaluate(() => Object.keys((window as any).__ligmaImages).length);
+  await expect.poll(pictures).toBe(1);
+
+  await pick("Broken.pdf", Buffer.from("%PDF-1.7 nothing here"));
+  await expect(page.getByRole("status")).toContainText("Broken.pdf could not be imported. This PDF is damaged.");
+});
+
+/** A PDF of one page, 200 by 100, that draws `content`. */
+function pdf(content: string, resources: string) {
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << ${resources} >> >>`,
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  let out = "%PDF-1.7\n";
+  let xref = `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  objects.forEach((object, i) => {
+    xref += `${String(out.length).padStart(10, "0")} 00000 n \n`;
+    out += `${i + 1} 0 obj\n${object}\nendobj\n`;
+  });
+  const trailer = `trailer << /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${out.length}\n%%EOF`;
+  return Buffer.from(out + xref + trailer, "latin1");
+}

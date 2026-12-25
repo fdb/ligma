@@ -1,4 +1,4 @@
-//! Bringing SVG artwork into the document.
+//! Bringing artwork from other files into the document.
 
 use super::*;
 use ligma_render::svg_import::{import_svg, EmbeddedImage, Skipped};
@@ -29,10 +29,7 @@ impl Engine {
         let art = import_svg(svg, measure)?;
         let mut node =
             art.node.ok_or_else(|| "This SVG has nothing in it that Ligma can show.".to_string())?;
-        // Better to refuse artwork than to save a document that won't open.
-        if !serde_json::to_string(&node).is_ok_and(|j| serde_json::from_str::<Node>(&j).is_ok()) {
-            return Err("It has numbers in it that Ligma can't store.".to_string());
-        }
+        check_storable(&node)?;
         self.snapshot_now();
         self.path_edit = None;
         shift_subtree(&mut node, x - art.width / 2.0, y - art.height / 2.0);
@@ -48,6 +45,62 @@ impl Engine {
         self.tool = Tool::Select;
         self.touch();
         Ok(Imported { id, images: art.images, skipped: art.skipped })
+    }
+
+    /// Adds the pages of a file as frames, in the arrangement they have, as
+    /// a single undo step. They are centered on a world point, or stand
+    /// beside everything else if that spot is taken, and come into view.
+    /// Fails with a message for the user, leaving the document alone.
+    pub fn import_pages(
+        &mut self,
+        mut pages: Vec<Node>,
+        name: &str,
+        (x, y): (f64, f64),
+        (vw, vh): (f64, f64),
+    ) -> Result<Vec<u32>, String> {
+        let boxes = |list: &[Node]| {
+            list.iter().map(Node::world_aabb).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+        };
+        let around = boxes(&pages).ok_or_else(|| "There are no pages in it.".to_string())?;
+        for page in &pages {
+            check_storable(page)?;
+        }
+        let (w, h) = (around.2 - around.0, around.3 - around.1);
+        let (mut left, mut top) = ((x - w / 2.0).round(), (y - h / 2.0).round());
+        let taken = |b: (f64, f64, f64, f64)| b.0 < left + w && left < b.2 && b.1 < top + h && top < b.3;
+        if self.nodes.iter().map(Node::world_aabb).any(taken) {
+            if let Some(others) = boxes(&self.nodes) {
+                (left, top) = ((others.2 + artboards::FRAME_GAP).round(), others.1.round());
+            }
+        }
+        self.snapshot_now();
+        self.path_edit = None;
+        if let [page] = pages.as_mut_slice() {
+            if page.name.is_empty() {
+                page.name = name.to_string();
+            }
+        }
+        let mut names = Names::default();
+        for page in &mut pages {
+            shift_subtree(page, left - around.0, top - around.1);
+            names.fill_in(page, &self.nodes);
+            assign_fresh_ids(page, &mut self.next_id);
+        }
+        let ids: Vec<u32> = pages.iter().map(|p| p.id).collect();
+        self.nodes.append(&mut pages);
+        self.selection = ids.clone();
+        self.tool = Tool::Select;
+        self.zoom_to_selection(vw, vh);
+        self.touch();
+        Ok(ids)
+    }
+}
+
+/// Better to refuse artwork than to save a document that won't open.
+fn check_storable(node: &Node) -> Result<(), String> {
+    match serde_json::to_string(node).map(|json| serde_json::from_str::<Node>(&json)) {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err("It has numbers in it that Ligma can't store.".to_string()),
     }
 }
 

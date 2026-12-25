@@ -3,7 +3,8 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { placementSize, uploadImage } from "../lib/images";
 import { exportPdf } from "../lib/exporter";
-import { importSvg, isSvg, standaloneSvg } from "../lib/svg";
+import { importArtwork, IMPORTABLE, isArtwork } from "../lib/import";
+import { standaloneSvg } from "../lib/svg";
 import type { SaveState } from "../lib/useSync";
 import type { Scene, Tool } from "../types";
 import { createDocument } from "../lib/documents";
@@ -62,18 +63,18 @@ export function TopBar({
 }: Props) {
   const navigate = useNavigate();
   const fileInput = useRef<HTMLInputElement>(null);
-  const svgInput = useRef<HTMLInputElement>(null);
+  const artworkInput = useRef<HTMLInputElement>(null);
   const zoomAroundCenter = (zoom: number) => {
     const { w, h } = viewport();
     engine.set_zoom(zoom, w / 2, h / 2);
   };
 
   const placeImage = async (file: File) => {
-    if (isSvg(file)) {
+    if (isArtwork(file)) {
       const vp = viewport();
       const wx = (vp.w / 2 - scene.panX) / scene.zoom;
       const wy = (vp.h / 2 - scene.panY) / scene.zoom;
-      onNotice(await importSvg(engine, file, wx, wy));
+      onNotice(await importArtwork(engine, file, { x: wx, y: wy, viewport: vp }));
       return;
     }
     const up = await uploadImage(file);
@@ -104,7 +105,7 @@ export function TopBar({
             navigate({ to: "/d/$docId", params: { docId: await createDocument() } });
           },
         },
-        { label: "Import SVG…", action: () => svgInput.current?.click() },
+        { label: "Import SVG, PDF or Illustrator…", action: () => artworkInput.current?.click() },
         { label: "Place image…", action: () => fileInput.current?.click() },
         {
           label: "Export frames to PDF…",
@@ -350,11 +351,11 @@ export function TopBar({
         }}
       />
       <input
-        ref={svgInput}
+        ref={artworkInput}
         type="file"
-        accept="image/svg+xml,.svg"
+        accept={IMPORTABLE}
         className="hidden"
-        data-testid="svg-input"
+        data-testid="artwork-input"
         onChange={(e) => {
           const file = e.currentTarget.files?.[0];
           if (file) placeImage(file);

@@ -2340,8 +2340,8 @@ test("import SVG: editable layers, embedded bitmap, one undo, persists", async (
     <path id="Ring" d="M10 10H60V60H10Z M20 20H50V50H20Z" fill="#fff"/>
   </svg>`;
   await page.getByRole("button", { name: "File" }).click();
-  await page.getByRole("button", { name: "Import SVG…" }).click();
-  await page.getByTestId("svg-input").setInputFiles({
+  await page.getByRole("button", { name: "Import SVG, PDF or Illustrator…" }).click();
+  await page.getByTestId("artwork-input").setInputFiles({
     name: "Poster.svg",
     mimeType: "image/svg+xml",
     buffer: Buffer.from(svg),

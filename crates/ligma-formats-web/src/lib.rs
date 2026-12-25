@@ -7,7 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use ligma_formats::pdf_export::{export_pdf, Resources};
-use ligma_render::svg_import::Skipped;
+use ligma_formats::pdf_import;
+use ligma_render::artwork::{EmbeddedImage, Skipped};
 use ligma_render::typeset::{covers, FontData, FontSource, Typesetter, DEFAULT_FAMILY};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -139,5 +140,59 @@ impl PdfResult {
     /// characters: [char] }, skipped: [{ what, count }] }` as JSON.
     pub fn report(&self) -> String {
         self.report.clone()
+    }
+}
+
+/// What a PDF or an Illustrator file turned into.
+#[wasm_bindgen]
+pub struct PdfPages {
+    pages: String,
+    report: String,
+    images: std::vec::IntoIter<EmbeddedImage>,
+}
+
+/// Reads a PDF or an Illustrator file. `families` are the fonts the app has.
+/// Throws a message for the user when there is nothing to import.
+#[wasm_bindgen]
+pub fn import_pdf(bytes: Vec<u8>, families: Vec<String>) -> Result<PdfPages, JsError> {
+    console_error_panic_hook::set_once();
+    let pdf = pdf_import::import_pdf(bytes, &families).map_err(|e| JsError::new(&e))?;
+    let report = serde_json::json!({ "skipped": pdf.skipped, "missingFonts": pdf.missing_fonts });
+    Ok(PdfPages {
+        pages: serde_json::to_string(&pdf.pages)?,
+        report: report.to_string(),
+        images: pdf.images.into_iter(),
+    })
+}
+
+#[wasm_bindgen]
+impl PdfPages {
+    /// The pages as JSON layers, for the engine's `import_pages`.
+    pub fn pages(&self) -> String {
+        self.pages.clone()
+    }
+
+    /// `{ skipped: [{ what, count }], missingFonts: [family] }` as JSON.
+    pub fn report(&self) -> String {
+        self.report.clone()
+    }
+
+    /// The next picture the pages use, to store under its hash.
+    pub fn next_image(&mut self) -> Option<PdfImage> {
+        self.images.next().map(PdfImage)
+    }
+}
+
+#[wasm_bindgen]
+pub struct PdfImage(EmbeddedImage);
+
+#[wasm_bindgen]
+impl PdfImage {
+    pub fn mime(&self) -> String {
+        self.0.mime.to_string()
+    }
+
+    pub fn bytes(&self) -> Vec<u8> {
+        self.0.bytes.clone()
     }
 }

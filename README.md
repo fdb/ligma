@@ -13,7 +13,7 @@ keyed by a generation counter.
 ```
 crates/ligma-render    Document model, geometry, text layout, drawing, SVG import and export
 crates/ligma-editor    Tools, selection, undo, camera, persistence (on ligma-render)
-crates/ligma-formats   PDF export
+crates/ligma-formats   PDF export and import
 crates/ligma-web       WASM bindings and the 2D canvas painter (wasm-bindgen)
 crates/ligma-formats-web  WASM bindings for ligma-formats, downloaded on first use
 apps/worker            Hono on Cloudflare Workers — document API + static assets

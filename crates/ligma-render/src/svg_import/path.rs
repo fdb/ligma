@@ -2,13 +2,9 @@
 
 use svgtypes::PathSegment as Seg;
 
+use crate::artwork::Contour;
 use crate::geometry::corner_anchor;
 use crate::model::Anchor;
-
-pub struct Contour {
-    pub points: Vec<Anchor>,
-    pub closed: bool,
-}
 
 type Point = (f64, f64);
 

@@ -3,8 +3,8 @@ import type { Engine } from "../engine/pkg/ligma_core";
 import { fontMetrics } from "../lib/fontMetrics";
 import { TextEditorOverlay } from "./TextEditorOverlay";
 import { placementSize, uploadImage } from "../lib/images";
+import { importArtwork, isArtwork } from "../lib/import";
 import { drawings } from "../lib/redraw";
-import { importSvg, isSvg } from "../lib/svg";
 import type { Peer } from "../lib/usePresence";
 import type { CommentRow } from "../lib/useComments";
 import { CommentsLayer } from "./Comments";
@@ -577,13 +577,14 @@ export function CanvasView({
     e.preventDefault();
     if (readOnly) return;
     const file = e.dataTransfer.files?.[0];
-    if (!file || !(isSvg(file) || file.type.startsWith("image/"))) return;
+    if (!file || !(isArtwork(file) || file.type.startsWith("image/"))) return;
     const r = canvasRef.current!.getBoundingClientRect();
     const sx = e.clientX - r.left;
     const sy = e.clientY - r.top;
-    if (isSvg(file)) {
+    if (isArtwork(file)) {
       const { panX, panY, zoom } = sceneRef.current;
-      onNotice(await importSvg(engine, file, (sx - panX) / zoom, (sy - panY) / zoom));
+      const [x, y] = [(sx - panX) / zoom, (sy - panY) / zoom];
+      onNotice(await importArtwork(engine, file, { x, y, viewport: { w: r.width, h: r.height } }));
       return;
     }
     const up = await uploadImage(file);

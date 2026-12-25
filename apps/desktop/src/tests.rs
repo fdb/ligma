@@ -436,6 +436,32 @@ fn svg_files_and_markup_become_layers() {
 }
 
 #[test]
+fn pdf_pages_become_frames() {
+    let d = temp("pdf");
+    let mut r = Rig::new();
+    let first = r.s().engine.add_frame("First", 200.0, 100.0, 800.0, 600.0);
+    let second = r.s().engine.add_frame("Second", 100.0, 100.0, 800.0, 600.0);
+    let pdf = r.s().pdf(&[first, second]).unwrap();
+    std::fs::write(d.join("Deck.PDF"), &pdf).unwrap();
+    // Illustrator files are PDFs by another name.
+    std::fs::write(d.join("Deck.ai"), &pdf).unwrap();
+    std::fs::write(d.join("broken.pdf"), &pdf[..40]).unwrap();
+    for (name, frames) in [("Deck.PDF", 4), ("Deck.ai", 6)] {
+        app::place_files(r.s(), &[d.join(name)], Some((300.0, 200.0)));
+        r.settle();
+        assert_eq!(r.s().notice.take(), None);
+        let nodes = r.s().engine.nodes();
+        assert_eq!(nodes.len(), frames);
+        let [.., a, b] = nodes else { panic!() };
+        assert_eq!(((a.w, a.h), (b.w, b.h)), ((200.0, 100.0), (100.0, 100.0)));
+    }
+    app::place_files(r.s(), &[d.join("broken.pdf")], None);
+    assert!(r.s().notice.take().unwrap().contains("“broken” can't be imported"));
+    assert_eq!(r.s().engine.nodes().len(), 6);
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
 fn exported_pictures_show_whole_styled_strokes() {
     let mut r = Rig::new();
     let line = r##"<svg viewBox="0 0 60 20"><path d="M10 10H50" stroke="#ff0000" stroke-width="10" stroke-dasharray="10 20" stroke-linecap="CAP"/></svg>"##;
