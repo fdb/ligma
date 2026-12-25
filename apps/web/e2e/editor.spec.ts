@@ -201,6 +201,67 @@ test("number fields: expressions, scrub with capture, shift steps, undo coalesci
   expect(await w()).toBe(225);
 });
 
+test("number fields: typing survives a change from elsewhere, and Escape gives it up", async ({
+  page,
+}) => {
+  await openNewDocument(page);
+  await page.keyboard.press("r");
+  await drag(page, 250, 200, 350, 280); // 100x80 rectangle
+  const width = async () => (await sceneOf(page)).nodes[0].w;
+  const setWidth = (w: number) =>
+    page.evaluate((w) => {
+      const { __engine: engine } = window as any;
+      engine.set_field(JSON.parse(engine.scene()).nodes[0].id, "w", w);
+    }, w);
+  const wField = page.locator("label", { hasText: "W" }).locator("input");
+  const hField = page.locator("label", { hasText: "H" }).locator("input");
+  await expect(wField).toHaveValue("100");
+
+  await wField.fill("12*2+1");
+  // The height arrives in the same frame, so the panel is up to date then.
+  await page.evaluate(() => {
+    const { __engine: engine } = window as any;
+    engine.set_field(JSON.parse(engine.scene()).nodes[0].id, "h", 40);
+  });
+  await setWidth(60);
+  await expect(hField).toHaveValue("40");
+  await expect(wField).toHaveValue("12*2+1");
+  await wField.press("Enter");
+  await expect(wField).toHaveValue("25");
+  expect(await width()).toBe(25);
+
+  await wField.fill("70");
+  await wField.press("Escape");
+  await expect(wField).toHaveValue("25");
+  expect(await width()).toBe(25);
+
+  // A field that is only looked at follows along, and leaves the value alone.
+  await wField.focus();
+  await setWidth(80);
+  await expect(wField).toHaveValue("80");
+  await wField.press("Enter");
+  expect(await width()).toBe(80);
+});
+
+test("a font that finishes loading is not an edit", async ({ page }) => {
+  let saves = 0;
+  page.on("request", (r) => {
+    if (r.method() === "PUT") saves++;
+  });
+  await openNewDocument(page);
+  await page.keyboard.press("r");
+  await drag(page, 250, 200, 350, 280);
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved ✓")).toBeVisible();
+  expect(saves).toBe(1);
+
+  await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
+  // Leaving saves whatever isn't saved yet.
+  await page.getByTitle("Back to your files").click();
+  await expect(page.getByText("v1").first()).toBeVisible();
+  expect(saves).toBe(1);
+});
+
 test("groups: ⌘G nesting, visibility toggle, ⇧⌘G ungroup", async ({ page }) => {
   await openNewDocument(page);
   await page.keyboard.press("r");
