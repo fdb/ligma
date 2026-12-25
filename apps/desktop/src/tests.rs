@@ -668,3 +668,40 @@ fn time_a_large_document() {
         println!("{name}: median {:.1} ms, slowest {:.1} ms", times[4], times[8]);
     }
 }
+
+#[test]
+fn frames_export_as_the_pages_of_a_pdf() {
+    let d = temp("pdf");
+    let mut r = Rig::new();
+    assert!(!app::available(r.s(), Cmd::ExportPages), "there are no frames yet");
+    for x in [100.0, 300.0] {
+        r.s().engine.set_tool("frame");
+        r.drag((x, 100.0), (x + 150.0, 200.0));
+    }
+    let pages = |r: &mut Rig, name: &str| {
+        r.key(Key::Command('e'), Mods { cmd: true, alt: true, ctrl: !cfg!(target_os = "macos"), ..Mods::NONE });
+        r.0.resolve_file_dialog(Some(d.join(name))).unwrap();
+        r.settle();
+        assert!(r.s().notice.is_none(), "{:?}", r.s().notice);
+        let pdf = std::fs::read(d.join(name)).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        String::from_utf8_lossy(&pdf).matches("/MediaBox").count()
+    };
+    r.s().engine.clear_selection();
+    assert_eq!(pages(&mut r, "all.pdf"), 2);
+    let first = r.s().engine.nodes()[0].id;
+    r.s().engine.select(first, false);
+    assert_eq!(pages(&mut r, "one.pdf"), 1, "a selection picks the frames");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_photo_shows_the_way_the_camera_was_held() {
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(40, 20).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let turned = ligma_formats::orientation::with_orientation(&jpeg.into_inner(), 6);
+    let mut images = crate::images::Images::default();
+    let picture = images.import(turned).unwrap();
+    assert_eq!((picture.width, picture.height), (20, 40));
+    assert_eq!(images.rgba(&picture.key).unwrap().dimensions(), (20, 40));
+}

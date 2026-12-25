@@ -51,6 +51,11 @@ impl Engine {
         p.pop();
     }
 
+    /// The document's frames in reading order, for exporting them as pages.
+    pub fn artboards(&self) -> Vec<u32> {
+        ligma_render::tree::artboards(self.inner.nodes())
+    }
+
     /// Serializes one node's subtree as a standalone SVG document.
     pub fn export_svg(&self, id: u32) -> String {
         match &*self.ctx.borrow() {

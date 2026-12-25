@@ -3300,7 +3300,7 @@ impl Engine {
         if let Some(n) = find_node_mut(&mut self.nodes, id) {
             if let Some(p) = n.export_presets.get_mut(index) {
                 p.scale = scale.clamp(0.25, 8.0);
-                p.format = if format == "svg" { ExportFormat::Svg } else { ExportFormat::Png };
+                p.format = ExportFormat::from_name(format).unwrap_or(p.format);
             }
         }
         self.touch_doc();

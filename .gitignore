@@ -2,6 +2,7 @@ target/
 node_modules/
 dist/
 apps/web/src/engine/pkg/
+apps/web/src/engine/formats/
 .wrangler/
 .DS_Store
 test-results/

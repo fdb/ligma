@@ -282,7 +282,23 @@ function StyleSelect({
   );
 }
 
-function ExportSection({ engine, node }: { engine: Engine; node: SceneNode }) {
+function ExportSection({
+  engine,
+  node,
+  onNotice,
+}: {
+  engine: Engine;
+  node: SceneNode;
+  onNotice: (message: string | null) => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    setBusy(true);
+    const problems = [];
+    for (const p of node.exportPresets) problems.push(await exportNode(engine, node, p));
+    onNotice(problems.filter(Boolean).join(" ") || null);
+    setBusy(false);
+  };
   return (
     <Section title="Export" onAdd={() => engine.add_export_preset(node.id)}>
       {node.exportPresets.map((p, i) => (
@@ -311,6 +327,7 @@ function ExportSection({ engine, node }: { engine: Engine; node: SceneNode }) {
             >
               <option value="png">PNG</option>
               <option value="svg">SVG</option>
+              <option value="pdf">PDF</option>
             </select>
             <SelectCaret />
           </div>
@@ -325,11 +342,12 @@ function ExportSection({ engine, node }: { engine: Engine; node: SceneNode }) {
       ))}
       {node.exportPresets.length > 0 && (
         <button
-          onClick={() => node.exportPresets.forEach((p) => exportNode(engine, node, p))}
-          className="mt-1 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 text-[12px] font-medium text-zinc-700 transition-colors hover:border-sky-300 hover:text-sky-700"
+          onClick={run}
+          disabled={busy}
+          className="mt-1 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 text-[12px] font-medium text-zinc-700 transition-colors hover:border-sky-300 hover:text-sky-700 disabled:opacity-60"
         >
           <Icon name="download" size={12} />
-          Export {node.name}
+          {busy ? "Exporting…" : `Export ${node.name}`}
         </button>
       )}
     </Section>
@@ -362,7 +380,15 @@ function AlignRow({ engine }: { engine: Engine }) {
   );
 }
 
-export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scene }) {
+export function PropertiesPanel({
+  engine,
+  scene,
+  onNotice,
+}: {
+  engine: Engine;
+  scene: Scene;
+  onNotice: (message: string | null) => void;
+}) {
   const selected = scene.selection
     .map((id) => findNode(scene.nodes, id))
     .filter((n): n is SceneNode => n !== null);
@@ -672,7 +698,7 @@ export function PropertiesPanel({ engine, scene }: { engine: Engine; scene: Scen
         </Section>
       )}
 
-      <ExportSection engine={engine} node={n} />
+      <ExportSection engine={engine} node={n} onNotice={onNotice} />
     </aside>
   );
 }

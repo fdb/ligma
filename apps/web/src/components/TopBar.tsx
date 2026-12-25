@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { placementSize, uploadImage } from "../lib/images";
+import { exportPdf } from "../lib/exporter";
 import { importSvg, isSvg, standaloneSvg } from "../lib/svg";
 import type { SaveState } from "../lib/useSync";
 import type { Scene, Tool } from "../types";
@@ -84,6 +85,7 @@ export function TopBar({
     engine.add_image(up.hash, wx, wy, w, h);
   };
 
+  const frames = [...engine.artboards()];
   const single = scene.selection.length === 1;
   const multi = scene.selection.length >= 2;
   const align = (mode: string) => ({
@@ -104,6 +106,15 @@ export function TopBar({
         },
         { label: "Import SVG…", action: () => svgInput.current?.click() },
         { label: "Place image…", action: () => fileInput.current?.click() },
+        {
+          label: "Export frames to PDF…",
+          disabled: frames.length === 0,
+          action: async () => {
+            const chosen = frames.filter((id) => scene.selection.includes(id));
+            const pages = chosen.length > 0 ? chosen : frames;
+            onNotice(await exportPdf(engine, pages, docName || "Untitled"));
+          },
+        },
         { label: "Save", shortcut: "⌘S", action: onSave },
         { label: "Version history…", action: onHistory },
       ],

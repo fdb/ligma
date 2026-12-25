@@ -1,0 +1,14 @@
+[package]
+name = "ligma-formats"
+version = "0.1.0"
+edition = "2021"
+description = "Other design file formats for Ligma documents. No editing state, no platform code."
+
+[dependencies]
+ligma-render = { path = "../ligma-render", features = ["typeset"] }
+krilla = { version = "0.8", default-features = false, features = ["raster-images"] }
+imagesize = { version = "0.14", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+
+[dev-dependencies]
+# Reads exported files back, to check what a PDF viewer would find in them.
+hayro-interpret = "0.10"

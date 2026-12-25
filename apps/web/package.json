@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test:e2e": "playwright test",
-    "wasm": "wasm-pack build ../../crates/ligma-web --target web --out-dir ../../apps/web/src/engine/pkg --out-name ligma_core --no-pack"
+    "wasm": "wasm-pack build ../../crates/ligma-web --target web --out-dir ../../apps/web/src/engine/pkg --out-name ligma_core --no-pack && wasm-pack build ../../crates/ligma-formats-web --target web --out-dir ../../apps/web/src/engine/formats --out-name ligma_formats --no-pack"
   },
   "dependencies": {
     "@tanstack/react-router": "^1.170.15",

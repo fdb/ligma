@@ -195,6 +195,22 @@ pub enum StrokeJoin {
 pub enum ExportFormat {
     Png,
     Svg,
+    Pdf,
+}
+
+impl ExportFormat {
+    /// The name in documents, which is also the file extension.
+    pub fn name(self) -> &'static str {
+        match self {
+            ExportFormat::Png => "png",
+            ExportFormat::Svg => "svg",
+            ExportFormat::Pdf => "pdf",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<ExportFormat> {
+        [ExportFormat::Png, ExportFormat::Svg, ExportFormat::Pdf].into_iter().find(|f| f.name() == name)
+    }
 }
 
 /// An export setting saved with the node, Figma-style (2x PNG, 1x SVG, …).

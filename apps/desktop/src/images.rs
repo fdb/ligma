@@ -1,10 +1,24 @@
 //! Image assets: the bytes a document carries, and their decoded pixels.
 
 use std::collections::{BTreeSet, HashMap};
+use std::io::Cursor;
 use std::sync::Arc;
 
+use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use rune::Pixels;
 use sha2::{Digest, Sha256};
+
+/// Decodes a picture the right way up: cameras store photos as the sensor
+/// saw them, with a note on how to turn them.
+fn decode(bytes: &[u8]) -> image::ImageResult<DynamicImage> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    // A tiny file can claim to be an enormous picture.
+    Limits::default().reserve(decoder.total_bytes())?;
+    let orientation = decoder.orientation()?;
+    let mut img = DynamicImage::from_decoder(decoder)?;
+    img.apply_orientation(orientation);
+    Ok(img)
+}
 
 /// Larger pictures are scaled down on import; more pixels than this don't
 /// survive any export and only cost memory.
@@ -30,10 +44,10 @@ impl Images {
 
     /// Adds a picture under its content hash, the name the server uses too.
     pub fn import(&mut self, bytes: Vec<u8>) -> Result<Picture, String> {
-        let img = image::load_from_memory(&bytes).map_err(|e| format!("This picture can't be read: {e}."))?;
+        let img = decode(&bytes).map_err(|e| format!("This picture can't be read: {e}."))?;
         let (width, height) = (img.width(), img.height());
         let bytes = if width.max(height) > MAX_SIDE {
-            let mut png = std::io::Cursor::new(Vec::new());
+            let mut png = Cursor::new(Vec::new());
             img.thumbnail(MAX_SIDE, MAX_SIDE)
                 .write_to(&mut png, image::ImageFormat::Png)
                 .map_err(|e| format!("This picture can't be scaled down: {e}."))?;
@@ -52,7 +66,7 @@ impl Images {
     }
 
     pub fn rgba(&self, key: &str) -> Option<image::RgbaImage> {
-        image::load_from_memory(self.bytes.get(key)?).ok().map(|i| i.to_rgba8())
+        decode(self.bytes.get(key)?).ok().map(|i| i.to_rgba8())
     }
 
     /// Decoded pixels, kept so an image is uploaded to the GPU once.
