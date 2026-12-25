@@ -83,7 +83,9 @@ test("shadows, blur and separate corners change the picture and persist", async 
   await page.keyboard.press("Escape");
   const pixel = async (x: number, y: number) =>
     page.evaluate(
-      ([px, py]) => {
+      async ([px, py]) => {
+        // The canvas is drawn in the next frame, and has handles until then.
+        for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
         const canvas = document.querySelector("canvas")!;
         const dpr = canvas.width / canvas.getBoundingClientRect().width;
         return canvas.getContext("2d")!.getImageData(px * dpr, py * dpr, 1, 1).data[0];

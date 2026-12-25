@@ -1136,6 +1136,39 @@ test("outliner: dragging one row of a multi-selection moves the whole stack", as
   expect(s3.selection.length).toBe(1);
 });
 
+test("outliner: a click counts right away, before the panel is drawn again", async ({ page }) => {
+  await openNewDocument(page);
+  for (const y of [100, 200, 300]) {
+    await page.keyboard.press("r");
+    await drag(page, 600, y, 660, y + 60);
+  }
+  await expect(layers(page).locator("[data-layer]")).toHaveCount(3);
+
+  // All in one task, so no frame comes in between.
+  const [range, moved] = await page.evaluate(() => {
+    const { __engine: engine } = window as any;
+    const [top, middle, bottom] = document.querySelectorAll<HTMLElement>("[data-layer]");
+    const press = (row: HTMLElement, shiftKey = false) =>
+      row.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey }));
+    press(bottom);
+    press(middle, true);
+    const range = engine.selection().length;
+
+    const dataTransfer = new DataTransfer();
+    const box = top.getBoundingClientRect();
+    const send = (row: HTMLElement, type: string) =>
+      row.dispatchEvent(
+        new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer, clientY: box.y + 2 }),
+      );
+    send(middle, "dragstart");
+    send(top, "dragover");
+    send(top, "drop");
+    return [range, JSON.parse(engine.scene()).nodes.map((n: any) => n.name)];
+  });
+  expect(range).toBe(2);
+  expect(moved).toEqual(["Rectangle 3", "Rectangle 1", "Rectangle 2"]);
+});
+
 test("text: choosing a Google Font loads it and re-renders", async ({ page }) => {
   await openNewDocument(page);
   await page.keyboard.press("t");

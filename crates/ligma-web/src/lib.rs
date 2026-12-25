@@ -290,6 +290,11 @@ impl Engine {
         self.inner.select_all()
     }
 
+    /// What is selected right now. A scene snapshot can be a frame behind.
+    pub fn selection(&self) -> Vec<u32> {
+        self.inner.selection().to_vec()
+    }
+
     /// Selects these layers, in the order they are stacked.
     pub fn set_selection(&mut self, ids: &[u32]) {
         self.inner.set_selection(ids)
