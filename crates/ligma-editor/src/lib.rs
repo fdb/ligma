@@ -22,6 +22,7 @@ mod access;
 mod import;
 mod merge;
 mod overlay;
+mod spacing;
 mod sync;
 
 pub use import::Imported;
@@ -376,6 +377,20 @@ struct Guide {
     to: f64,
 }
 
+/// Picks the shorter of an alignment and an equal-spacing move. Drops the
+/// alignment, and with it its guide, when the spacing move wins.
+fn nearest_snap(align: &mut Option<(f64, f64, f64, f64)>, space: Option<f64>) -> f64 {
+    let aligned = align.map(|a| a.0);
+    match (aligned, space) {
+        (Some(a), Some(s)) if a.abs() <= s.abs() + 1e-6 => a,
+        (_, Some(s)) => {
+            *align = None;
+            s
+        }
+        (a, None) => a.unwrap_or(0.0),
+    }
+}
+
 /// Undo steps kept however large the document is.
 const MIN_UNDO_STEPS: usize = 20;
 /// Approximate bytes of undo history kept beyond that.
@@ -442,6 +457,8 @@ pub struct Engine {
     pen: Option<PenState>,
     path_edit: Option<PathEdit>,
     guides: Vec<Guide>,
+    /// Equal gaps around the dragged layers, each a line across the gap.
+    gaps: Vec<Guide>,
     editing: Option<u32>,
     pending_undo: Option<Vec<Node>>,
     undo: Vec<Step>,
@@ -477,6 +494,7 @@ impl Engine {
             pen: None,
             path_edit: None,
             guides: Vec::new(),
+            gaps: Vec::new(),
             editing: None,
             pending_undo: None,
             undo: Vec::new(),
@@ -1489,6 +1507,7 @@ impl Engine {
                 recompute_group_bounds(&mut self.nodes);
                 if ctrl {
                     self.guides.clear();
+                    self.gaps.clear();
                 } else {
                     self.apply_snapping(&ids);
                 }
@@ -1762,6 +1781,7 @@ impl Engine {
             }
         }
         self.guides.clear();
+        self.gaps.clear();
         self.touch();
     }
 
@@ -3560,9 +3580,11 @@ impl Engine {
     }
 
     /// Snaps the moving selection's bounding box edges/centers to other
-    /// top-level nodes within a screen-space threshold, recording guides.
+    /// top-level nodes, or its gaps to equal ones beside it, within a
+    /// screen-space threshold, recording guides.
     fn apply_snapping(&mut self, moved_ids: &[u32]) {
         self.guides.clear();
+        self.gaps.clear();
         let Some((bx, by, bx2, by2)) = self.selection_bbox(moved_ids) else {
             return;
         };
@@ -3607,8 +3629,21 @@ impl Engine {
             }
         }
 
-        let dx = best_x.map_or(0.0, |b| b.0);
-        let dy = best_y.map_or(0.0, |b| b.0);
+        // Equal spacing counts only layers that sit side by side: the
+        // neighbours in the same frame or group, or else the top level.
+        let neighbours: Vec<spacing::Rect> = parent
+            .map_or(&self.nodes, |p| &p.children)
+            .iter()
+            .filter(|n| n.visible && !moved_ids.contains(&n.id) && !moves_along(n))
+            .map(Node::world_aabb)
+            .collect();
+        let flipped: Vec<spacing::Rect> = neighbours.iter().copied().map(spacing::flip).collect();
+        let moving = (bx, by, bx2, by2);
+        let dx = nearest_snap(&mut best_x, spacing::snap(moving, &neighbours, threshold));
+        let dy = nearest_snap(
+            &mut best_y,
+            spacing::snap(spacing::flip(moving), &flipped, threshold),
+        );
         if dx != 0.0 || dy != 0.0 {
             for &id in moved_ids {
                 if let Some(n) = find_node_mut(&mut self.nodes, id) {
@@ -3633,6 +3668,21 @@ impl Engine {
                 to: to.max(bx2 + dx),
             });
         }
+        let moved = (bx + dx, by + dy, bx2 + dx, by2 + dy);
+        self.mark_gaps(false, &spacing::equal_gaps(moved, &neighbours));
+        self.mark_gaps(true, &spacing::equal_gaps(spacing::flip(moved), &flipped));
+    }
+
+    /// Records a line across each gap, all on one level where the boxes allow.
+    fn mark_gaps(&mut self, vertical: bool, gaps: &[spacing::Gap]) {
+        let lo = gaps.iter().map(|g| g.lo).fold(f64::NEG_INFINITY, f64::max);
+        let hi = gaps.iter().map(|g| g.hi).fold(f64::INFINITY, f64::min);
+        self.gaps.extend(gaps.iter().map(|g| Guide {
+            vertical,
+            pos: if lo < hi { (lo + hi) / 2.0 } else { (g.lo + g.hi) / 2.0 },
+            from: g.from,
+            to: g.to,
+        }));
     }
 
     /// Screen-space hit test for frame name labels (drawn above frames).

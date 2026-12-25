@@ -53,6 +53,18 @@ impl Chrome<'_> {
         self.path(&path, 1.0, SKY);
     }
 
+    /// A line across a gap, with a tick at each end.
+    fn gap(&mut self, g: &Guide) {
+        let at = |along: f64, across: f64| {
+            if g.vertical { (across, along) } else { (along, across) }
+        };
+        let tick = 4.0 / self.zoom;
+        self.line(at(g.from, g.pos), at(g.to, g.pos), 1.0, GUIDE);
+        for end in [g.from, g.to] {
+            self.line(at(end, g.pos - tick), at(end, g.pos + tick), 1.0, GUIDE);
+        }
+    }
+
     fn marquee(&mut self, ox: f64, oy: f64, cx: f64, cy: f64) {
         let (x, y, w, h) = (ox.min(cx), oy.min(cy), (cx - ox).abs(), (cy - oy).abs());
         self.fill_box(x, y, w, h, SKY, 0.08);
@@ -113,11 +125,15 @@ impl Engine {
             };
             c.line(a, b, 1.0, GUIDE);
         }
+        for g in &self.gaps {
+            c.gap(g);
+        }
         if let Some(pen) = &self.pen {
             draw_pen(&mut c, pen);
         }
         p.pop();
         self.draw_frame_labels(p);
+        self.draw_gap_sizes(p);
     }
 
     /// Outlines, then resize handles on the joint bounding box.
@@ -171,6 +187,26 @@ impl Engine {
             for (x, y) in [(bx, by), (bx2, by), (bx2, by2), (bx, by2)] {
                 c.square(x, y, 7.0, "#ffffff");
             }
+        }
+    }
+
+    /// The size of each equal gap, in screen space beside its line.
+    fn draw_gap_sizes(&self, p: &mut dyn Painter) {
+        let font = Font { family: "Hanken Grotesk", size: 11.0, bold: false, italic: false };
+        for g in &self.gaps {
+            let size = ((g.to - g.from) * 10.0).round() / 10.0;
+            let text = size.to_string();
+            let (w, h) = (p.text_width(&text, &font) + 8.0, 16.0);
+            let mid = (g.from + g.to) / 2.0;
+            let (x, y) = if g.vertical {
+                (g.pos * self.zoom + self.pan_x + 8.0, mid * self.zoom + self.pan_y - h / 2.0)
+            } else {
+                (mid * self.zoom + self.pan_x - w / 2.0, g.pos * self.zoom + self.pan_y + 8.0)
+            };
+            let pill = Outline::Rect(RoundedRect::new(x, y, w, h, 3.0));
+            p.fill(pill, &Paint::solid(GUIDE, 1.0), Bounds { x, y, w, h }, 1.0);
+            let baseline = Baseline::Alphabetic;
+            p.fill_text(&TextRun { text: &text, font, x: x + 4.0, y: y + 12.0, baseline }, "#ffffff", 1.0);
         }
     }
 
