@@ -1135,7 +1135,8 @@ fn a_file_that_moves_is_followed() {
     // Also when there was no time to notice.
     std::fs::rename(&to, d.join("Card.ligma")).unwrap();
     r.rect((300.0, 100.0), (400.0, 200.0));
-    r.s().save_to(to.clone()).unwrap();
+    // The same place, reached in another way.
+    r.s().save_to(d.join(".").join("..").join(d.file_name().unwrap()).join("Flyer.ligma")).unwrap();
     assert_eq!(layers_in(&d.join("Card.ligma")).len(), 2);
     assert!(!to.exists() && !file.exists(), "saving made no second file");
     std::fs::remove_dir_all(&d).unwrap();

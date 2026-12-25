@@ -264,7 +264,7 @@ fn take_in(s: &mut State, now: Stamp, theirs: Loaded) -> Update {
 /// Makes sure that saving to `path` loses nothing, and answers where to save:
 /// a file that was moved is saved where it is now.
 pub fn before_saving(s: &mut State, path: PathBuf) -> Result<PathBuf, String> {
-    if s.path.as_ref() != Some(&path) {
+    if !s.path.as_ref().is_some_and(|p| same_place(p, &path)) {
         return Ok(path);
     }
     // A second look is for the file that was moved and changed.
@@ -285,6 +285,13 @@ pub fn before_saving(s: &mut State, path: PathBuf) -> Result<PathBuf, String> {
         }
     }
     Ok(s.path.clone().unwrap_or(path))
+}
+
+/// Whether two paths name the same place, even if nothing is there: a folder
+/// can be reached in several ways.
+fn same_place(a: &Path, b: &Path) -> bool {
+    let folder = |p: &Path| p.parent().and_then(|p| p.canonicalize().ok());
+    a == b || (a.file_name() == b.file_name() && folder(a).is_some_and(|f| Some(f) == folder(b)))
 }
 
 /// Copies a file next to itself, under a name that is free.
