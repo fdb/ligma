@@ -10,6 +10,7 @@ use std::time::Instant;
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
 use ligma_formats::pdf_export::{Resources, export_pdf};
+use ligma_formats::pdf_import::{PdfImport, import_pdf};
 use ligma_formats::raster::{Assets, export_png};
 use ligma_render::tree::artboards;
 use ligma_render::svg_import::Skipped;
@@ -343,6 +344,29 @@ impl State {
         Ok(())
     }
 
+    /// Imports the pages of a PDF or Illustrator file as frames.
+    pub fn import_pdf(&mut self, bytes: Vec<u8>, name: &str, at: Option<(f64, f64)>) -> Result<(), String> {
+        let pdf = read_pdf(bytes, self.families.clone())?;
+        let (vw, vh) = self.view();
+        let (sx, sy) = at.unwrap_or((vw / 2.0, vh / 2.0));
+        let to = self.to_world(sx, sy);
+        self.engine.import_pages(pdf.pages, name, to, (vw, vh))?;
+        for image in pdf.images {
+            self.cache.borrow_mut().images.insert(image.hash, image.bytes.into());
+        }
+        let mut problems = Vec::new();
+        if !pdf.skipped.is_empty() {
+            problems.push(format!("Ligma left out or simplified: {}.", listed(&pdf.skipped)));
+        }
+        if !pdf.missing_fonts.is_empty() {
+            problems.push(format!("Fonts it uses that aren't installed: {}.", pdf.missing_fonts.join(", ")));
+        }
+        if !problems.is_empty() {
+            self.notice = Some(format!("“{name}” is imported. {}", problems.join(" ")));
+        }
+        Ok(())
+    }
+
     pub fn to_world(&self, sx: f64, sy: f64) -> (f64, f64) {
         let ((px, py), z) = (self.engine.pan(), self.engine.zoom());
         ((sx - px) / z, (sy - py) / z)
@@ -463,7 +487,7 @@ commands! {
     Open "File" "Open…" "mod+o" File,
     Save "File" "Save" "mod+s" File,
     SaveAs "File" "Save As…" "mod+shift+s" File,
-    PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
+    PlaceImage "File" "Place Image, SVG or PDF…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
     ExportAll "File" "Export All Frames…" "" Frames,
     ExportPages "File" "Export Frames to PDF…" "mod+alt+e" Frames,
@@ -572,7 +596,7 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::Save => save(s, None, tx),
         Cmd::SaveAs => save_as(s, None, tx),
         Cmd::PlaceImage => {
-            let types = ["png", "jpg", "jpeg", "gif", "webp", "svg"].map(String::from).to_vec();
+            let types = ["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "ai"].map(String::from).to_vec();
             let options =
                 FileDialogOptions { filters: vec![("Pictures".into(), types)], ..FileDialogOptions::default() };
             tx.open_file(options, |s: &mut State, answer, _| {
@@ -664,6 +688,18 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
     s.reveal_selection();
 }
 
+/// Reads a PDF on a thread of its own, with room for deeply nested files.
+/// Nothing in a file from elsewhere may end the app: a crash of the reader
+/// only ends that thread.
+fn read_pdf(bytes: Vec<u8>, families: Vec<String>) -> Result<PdfImport, String> {
+    std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(move || import_pdf(bytes, &families))
+        .map_err(|e| format!("The PDF reader can't start: {e}."))?
+        .join()
+        .unwrap_or_else(|_| Err("This PDF is damaged.".to_string()))
+}
+
 /// What an import or export couldn't keep, as a phrase.
 fn listed(skipped: &[Skipped]) -> String {
     let what = |s: &Skipped| match s.count {
@@ -694,13 +730,16 @@ pub fn place_files(s: &mut State, paths: &[PathBuf], at: Option<(f64, f64)>) {
         let at = at.map(|(x, y)| (x + 24.0 * i as f64, y + 24.0 * i as f64));
         let read = std::fs::read(path).map_err(|e| format!("“{}” can't be opened: {e}.", file::name(path)));
         let placed = read.and_then(|bytes| {
-            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let is = |kind| path.extension().is_some_and(|e| e.eq_ignore_ascii_case(kind));
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let imported = if is("svg") {
                 s.import_svg(&String::from_utf8_lossy(&bytes), &name, at)
-                    .map_err(|e| format!("“{}” can't be imported. {e}", file::name(path)))
+            } else if is("pdf") || is("ai") {
+                s.import_pdf(bytes, &name, at)
             } else {
-                s.place_image(bytes, at)
-            }
+                return s.place_image(bytes, at);
+            };
+            imported.map_err(|e| format!("“{}” can't be imported. {e}", file::name(path)))
         });
         report(s, placed);
     }

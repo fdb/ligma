@@ -123,6 +123,15 @@ impl Engine {
         object(&[("id", imported.id.into()), ("skipped", skipped.into()), ("images", images.into())])
     }
 
+    /// Adds pages that another module read from a file, as JSON layers, near
+    /// a world point and in view, as one undo step. Throws a message for the
+    /// user when that can't be done.
+    pub fn import_pages(&mut self, pages: &str, name: &str, x: f64, y: f64, vw: f64, vh: f64) -> Result<Vec<u32>, JsValue> {
+        let error = |message: &str| JsValue::from(js_sys::Error::new(message));
+        let pages = serde_json::from_str(pages).map_err(|_| error("It has something in it that Ligma can't store."))?;
+        self.inner.import_pages(pages, name, (x, y), (vw, vh)).map_err(|message| error(&message))
+    }
+
     pub fn generation(&self) -> u32 {
         self.inner.generation()
     }

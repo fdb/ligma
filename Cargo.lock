@@ -547,6 +547,9 @@ dependencies = [
  "imagesize",
  "krilla",
  "ligma-render",
+ "png",
+ "serde_json",
+ "siphasher",
  "tiny-skia",
 ]
 
