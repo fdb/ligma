@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Icon } from "./Icon";
 
 export interface MenuItem {
   label: string;
@@ -9,11 +10,14 @@ export interface MenuItem {
 
 export interface Menu {
   title: string;
+  /** What the pointer is told, for a title that isn't a name. */
+  hint?: string;
   items: (MenuItem | "---")[];
 }
 
-/** Classic Mac-style menu bar: click to open, hover to switch menus. */
-export function MenuBar({ menus }: { menus: Menu[] }) {
+/** Classic Mac-style menu bar: click to open, hover to switch menus. With
+ * `end` they open to the left, for menus at the right edge. */
+export function MenuBar({ menus, end = false }: { menus: Menu[]; end?: boolean }) {
   const [open, setOpen] = useState<number | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
@@ -36,21 +40,27 @@ export function MenuBar({ menus }: { menus: Menu[] }) {
   return (
     <div ref={ref} className="flex items-center">
       {menus.map((menu, i) => (
-        <div key={menu.title} className="relative">
+        <div key={i} className="relative">
           <button
+            title={menu.hint}
             onClick={() => setOpen(open === i ? null : i)}
             onPointerEnter={() => open !== null && setOpen(i)}
-            className={`h-7 rounded-md px-2.5 text-[12.5px] ${
-              open === i ? "bg-sky-500 text-white" : "text-zinc-600 hover:bg-zinc-100"
+            className={`flex h-7 items-center gap-1 rounded-[5px] px-2 ${
+              open === i ? "bg-tint text-on-tint" : "hover:bg-well"
             }`}
           >
             {menu.title}
+            {end && (
+              <span className="rotate-90 text-mid">
+                <Icon name="chevron" size={12} />
+              </span>
+            )}
           </button>
           {open === i && (
-            <div className="absolute top-8 left-0 z-50 min-w-52 rounded-lg border border-zinc-200 bg-white py-1.5 shadow-lg">
+            <div className={`absolute top-8 z-50 min-w-52 rounded-lg border border-line bg-panel py-1.5 shadow-lg ${end ? "right-0" : "left-0"}`}>
               {menu.items.map((item, j) =>
                 item === "---" ? (
-                  <div key={j} className="mx-3 my-1.5 border-t border-zinc-100" />
+                  <div key={j} className="mx-3 my-1.5 border-t border-line" />
                 ) : (
                   <button
                     key={j}
@@ -59,7 +69,7 @@ export function MenuBar({ menus }: { menus: Menu[] }) {
                       setOpen(null);
                       item.action();
                     }}
-                    className="flex h-7 w-full items-center justify-between gap-6 px-3 text-left text-[12.5px] text-zinc-700 hover:bg-sky-500 hover:text-white disabled:pointer-events-none disabled:text-zinc-300"
+                    className="flex h-7 w-full items-center justify-between gap-6 px-3 text-left text-[12px] text-ink hover:bg-accent hover:text-on-accent disabled:pointer-events-none disabled:text-mid"
                   >
                     <span>{item.label}</span>
                     {item.shortcut && (

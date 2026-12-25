@@ -28,7 +28,6 @@ use std::time::{Duration, Instant};
 
 use ligma_editor::Engine;
 use ligma_render::NodeKind;
-use ligma_render::typeset::DEFAULT_FAMILY;
 use rune::{
     App, AppSpec, Cx, El, Key, KeyEvent, PopupItem, PopupMenu, Titlebar, Tx, col, el, icon,
     row, text,
@@ -57,12 +56,15 @@ const TOOLS: [(&str, &rune::Icon, &str, &str); 7] = [
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     menus::sync(s);
+    let dark = cx.system_dark();
+    ui::set_dark(dark);
+    s.engine.set_dark(dark);
     let viewing = s.cloud.read_only();
-    let kit = Kit::from_palette(PaletteSeed { bg: ui::white(), fg: ui::zinc_800(), accent: ui::sky_500() });
+    let kit = Kit::from_palette(PaletteSeed { bg: ui::panel(), fg: ui::ink(), accent: ui::accent() });
     let mut root = col()
         .w_full()
         .h_full()
-        .fill(ui::white())
+        .fill(ui::panel())
         .child(top_bar(s, cx));
     let mut body = row().key("body").grow(1.0).min_h(0.0).w_full().items_stretch();
     if !viewing {
@@ -113,7 +115,7 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         let help = format!("{name} ({})", key.to_uppercase());
         let button = el()
             .key(format!("tool-{id}"))
-            .size(32.0, 32.0)
+            .size(32.0, 30.0)
             .center()
             .radius(6.0)
             .label(name)
@@ -121,8 +123,8 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
             .checked(on)
             .keyboard_focus_only()
             .on_press(move |s: &mut State| set_tool(s, id))
-            .child(icon(glyph, 16.0).color(if on { ui::white() } else { ui::zinc_700() }));
-        tools = tools.child(if on { button.fill(ui::sky_500()) } else { button.hover_fill(ui::zinc_100()) });
+            .child(icon(glyph, 16.0).color(if on { ui::on_tint() } else { ui::ink() }));
+        tools = tools.child(if on { button.fill(ui::tint()) } else { button.hover_fill(ui::ground()) });
     }
     let name = row()
         .key("title")
@@ -131,27 +133,32 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         .gap(6.0)
         .center_y()
         .radius(6.0)
-        .hover_fill(ui::zinc_100())
+        .hover_fill(ui::ground())
         .label("Document")
         .keyboard_focus_only()
         .on_press(document_menu)
-        .child(text(s.title()).font(BODY).color(ui::zinc_800()).max_w(180.0).truncate())
-        .child(icon(&icons::CHEVRON_DOWN, 10.0).color(ui::zinc_400()));
+        .child(text(s.title()).font(ui::NAME).color(ui::ink()).max_w(180.0).truncate())
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(ui::mid()));
     let name = if let Some(status) = cloud::status_label(s) {
         name.child(status)
-    } else if s.dirty() { name.child(text("Edited").font(ui::SMALL).color(ui::zinc_500())) } else { name };
-    let zoom = |key: &str, i, help: &str, cmd| {
-        ui::icon_button(key, i, help, false, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
-    };
-    let percent = text(format!("{:.0}%", s.engine.zoom() * 100.0))
+    } else if s.dirty() { name.child(text("Edited").font(ui::SMALL).color(ui::mid())) } else { name };
+    let zoom = row()
         .key("zoom")
-        .font(BODY)
-        .color(ui::zinc_700())
-        .w(44.0)
-        .align(rune::Align::Center)
-        .help("Zoom to 100%")
+        .h(28.0)
+        .px(8.0)
+        .gap(4.0)
+        .center_y()
+        .radius(5.0)
+        .hover_fill(ui::ground())
+        .label("Zoom")
+        .help("Zoom")
         .keyboard_focus_only()
-        .on_press(|s: &mut State, tx: &mut Tx| run(s, Cmd::ZoomActual, tx));
+        .on_press(|s: &mut State, tx: &mut Tx| {
+            s.settle();
+            command_menu(s, &[Cmd::ZoomIn, Cmd::ZoomOut, Cmd::ZoomActual, Cmd::ZoomFit, Cmd::ZoomSelection], "zoom", tx);
+        })
+        .child(text(format!("{:.0}%", s.engine.zoom() * 100.0)).font(BODY).color(ui::ink()))
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(ui::mid()));
     row()
         .key("top-bar")
         .w_full()
@@ -160,8 +167,8 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
         .pr(insets.trailing.max(12.0))
         .center_y()
         .justify_between()
-        .fill(ui::white())
-        .border_sides([0.0, 0.0, 1.0, 0.0], ui::zinc_200())
+        .fill(ui::panel())
+        .border_sides([0.0, 0.0, 1.0, 0.0], ui::line())
         .window_drag()
         .child(row().key("left").grow(1.0).min_w(0.0).child(name))
         .child(tools)
@@ -173,11 +180,18 @@ fn top_bar(s: &State, cx: &mut Cx<State>) -> El {
                 .gap(2.0)
                 .center_y()
                 .justify_end()
-                .child(zoom("zoom-out", &icons::MINUS, "Zoom out", Cmd::ZoomOut))
-                .child(percent)
-                .child(zoom("zoom-in", &icons::PLUS, "Zoom in", Cmd::ZoomIn))
-                .child(zoom("fit", &icons::FIT, "Zoom to fit", Cmd::ZoomFit)),
+                .child(zoom),
         )
+}
+
+/// A menu of commands under a control.
+fn command_menu(s: &State, cmds: &'static [Cmd], anchor: &'static str, tx: &mut Tx) {
+    let menu = cmds.iter().fold(PopupMenu::new(), |menu, &cmd| menu.item(app::menu_item(s, cmd)));
+    tx.popup_menu(menu, anchor, move |s: &mut State, picked, tx| {
+        if let Some(&cmd) = cmds.iter().find(|&&c| picked.is_some_and(|p| app::command(c).title == p)) {
+            run(s, cmd, tx);
+        }
+    });
 }
 
 /// The menu under the document's name: file commands and recent documents.
@@ -227,16 +241,16 @@ fn notice(message: &str, window: f32) -> El {
         .gap(12.0)
         .center_y()
         .radius(8.0)
-        .fill(ui::zinc_800())
+        .fill(ui::ink())
         .shadow(6.0, 18.0, rune::Color::BLACK.alpha(0.2))
         .hit()
         .role("alert")
-        .child(text(message.to_string()).font(BODY).color(ui::white()).wrap().grow(1.0).min_w(0.0))
+        .child(text(message.to_string()).font(BODY).color(ui::panel()).wrap().grow(1.0).min_w(0.0))
         .child(
             text("Dismiss")
                 .key("dismiss")
-                .font(BODY)
-                .color(ui::sky_400())
+                .font(ui::HEADING)
+                .color(ui::panel())
                 .keyboard_focus_only()
                 .on_press(|s: &mut State| s.notice = None),
         )
@@ -252,8 +266,8 @@ fn unsaved(s: &State, next: &Next) -> El {
             .center()
             .radius(6.0)
             .on_press(f)
-            .child(text(title.to_string()).font(BODY).color(if main { ui::white() } else { ui::zinc_800() }));
-        if main { b.fill(ui::sky_600()).default_button().autofocus() } else { b.border(1.0, ui::zinc_300()).hover_fill(ui::zinc_50()) }
+            .child(text(title.to_string()).font(BODY).color(if main { ui::on_accent() } else { ui::ink() }));
+        if main { b.fill(ui::accent()).default_button().autofocus() } else { b.border(1.0, ui::line()).hover_fill(ui::ground()) }
     };
     let (question, detail) = menus::question(s, next);
     let card = col()
@@ -262,16 +276,16 @@ fn unsaved(s: &State, next: &Next) -> El {
         .padding(20.0)
         .gap(8.0)
         .radius(12.0)
-        .fill(ui::white())
+        .fill(ui::panel())
         .shadow(12.0, 40.0, rune::Color::BLACK.alpha(0.25))
         .hit()
         .child(
             text(question)
                 .font(rune::tok::TextStyle::new(14.0, 600.0))
-                .color(ui::zinc_800())
+                .color(ui::ink())
                 .wrap(),
         )
-        .child(text(detail).font(BODY).color(ui::zinc_500()).wrap())
+        .child(text(detail).font(BODY).color(ui::mid()).wrap())
         .child(
             row()
                 .key("answers")
@@ -474,6 +488,11 @@ fn demo_looks(s: &mut State) {
     s.engine.zoom_to_fit(800.0, 776.0);
 }
 
+fn demo_file(s: &mut State) {
+    demo_looks(s);
+    s.engine.clear_selection();
+}
+
 fn demo_frames(s: &mut State) {
     demo(s);
     s.engine.clear_selection();
@@ -552,17 +571,17 @@ fn build() -> App<State> {
             ("demo", demo), ("looks", demo_looks), ("frames", demo_frames), ("many", demo_many),
             ("turned", demo_turned),
             ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking),
-            ("cloud", demo_cloud), ("signin", demo_signin), ("conflicts", demo_conflicts),
+            ("cloud", demo_cloud), ("file", demo_file), ("signin", demo_signin), ("conflicts", demo_conflicts),
             ("pages", demo_pages),
         ],
         fonts: FONTS,
-        families: (DEFAULT_FAMILY, "monospace"),
+        families: ("Inter", "monospace"),
         on_key: Some(on_key),
         ..AppSpec::new("Ligma", (1280.0, 820.0), State::new, view)
     };
     let app = App::new(spec)
         .srgb_blend(true)
-        .color_scheme(rune::ColorScheme::Light)
+        .color_scheme(rune::ColorScheme::System)
         .titlebar(Titlebar::new(BAR))
         .on_key_up_capture(on_key_up)
         .on_modifiers(|s, _, tx| stage::modifiers_changed(s, tx))

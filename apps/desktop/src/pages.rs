@@ -205,11 +205,11 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
     let input = text_input(&q.edit, BODY)
         .key("pages-typed")
         .label("Pages")
-        .placeholder("1-10, 12", ui::zinc_400())
+        .placeholder("1-10, 12", ui::mid())
         .single_line()
         .grow(1.0)
         .min_w(0.0)
-        .color(ui::zinc_800())
+        .color(ui::ink())
         .autofocus()
         .on_edit_opt(|s: &mut State| s.pages.front_mut().map(|q| &mut q.edit))
         .on_input_key(|s: &mut State, ev, _: &mut Tx| {
@@ -225,17 +225,17 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .w_full()
         .gap(8.0)
         .center_y()
-        .child(text("Pages").font(BODY).color(ui::zinc_700()))
+        .child(text("Pages").font(BODY).color(ui::ink()))
         .child(ui::well("pages-well").w(180.0).child(input))
-        .child(text(format!("of {count}")).font(BODY).color(ui::zinc_500()).grow(1.0))
+        .child(text(format!("of {count}")).font(BODY).color(ui::mid()).grow(1.0))
         .child(ui::button("pages-all", &every, false, |s, _| {
             if let Some(q) = s.pages.front_mut() {
                 q.edit = TextEdit::new(all(q.sizes.len()));
             }
         }));
     let (hint, color) = match &chosen {
-        Ok(_) => ("Every page becomes a frame. Click for one page, Shift-click for a range.", ui::zinc_500()),
-        Err(problem) => (problem.as_str(), ui::red_600()),
+        Ok(_) => ("Every page becomes a frame. Click for one page, Shift-click for a range.", ui::mid()),
+        Err(problem) => (problem.as_str(), ui::danger()),
     };
     let ready = chosen.as_ref().map_or(0, Vec::len);
     let verb = if ready == 1 { "Open 1 Page".to_string() } else { format!("Open {ready} Pages") };
@@ -266,10 +266,10 @@ pub fn dialog(s: &State, window: (f32, f32)) -> Option<El> {
         .padding(20.0)
         .gap(12.0)
         .radius(12.0)
-        .fill(ui::white())
+        .fill(ui::panel())
         .shadow(12.0, 40.0, Color::BLACK.alpha(0.25))
         .hit()
-        .child(text(title).font(TextStyle::new(14.0, 600.0)).color(ui::zinc_800()).truncate())
+        .child(text(title).font(TextStyle::new(14.0, 600.0)).color(ui::ink()).truncate())
         .child(typed)
         .child(list)
         .child(answers);
@@ -291,8 +291,8 @@ fn tile(s: &State, q: &Question, page: usize, chosen: bool) -> El {
     let k = SIDE / w.max(h).max(1.0);
     let sheet = el()
         .size((w * k).max(1.0), (h * k).max(1.0))
-        .fill(ui::white())
-        .border(1.0, ui::zinc_300());
+        .fill(rune::Color::WHITE)
+        .border(1.0, ui::line());
     let sheet = match q.previews.drawn[page].get() {
         Some(Some(picture)) => sheet.pixels(picture),
         Some(None) => sheet,
@@ -321,6 +321,6 @@ fn tile(s: &State, q: &Question, page: usize, chosen: bool) -> El {
         })
         .on_double_press(|s: &mut State, _: &mut Tx| open(s))
         .child(el().size(SIDE, SIDE).center().child(sheet))
-        .child(text(number).font(SMALL).color(if chosen { ui::sky_600() } else { ui::zinc_500() }));
-    if chosen { tile.fill(ui::sky_50()) } else { tile.hover_fill(ui::zinc_100()) }
+        .child(text(number).font(SMALL).color(if chosen { ui::accent() } else { ui::mid() }));
+    if chosen { tile.fill(ui::tint()) } else { tile.hover_fill(ui::ground()) }
 }

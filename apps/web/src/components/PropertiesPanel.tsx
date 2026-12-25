@@ -1,12 +1,24 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { findNode, type FrameSize, type NodeKind, type Scene, type SceneNode } from "../types";
-import { exportNodes } from "../lib/exporter";
+import { exportNodes, exportPdf } from "../lib/exporter";
+import { charStyles, weightIn } from "../lib/spans";
 import { EffectsSection } from "./EffectsSection";
 import { Icon } from "./Icon";
 import { NumberField } from "./NumberField";
 import { PaintRow } from "./PaintRow";
-import { each, Section, SelectCaret, shared, StyleSelect, ToggleButton } from "./panel";
+import {
+  Buttons,
+  each,
+  PanelHead,
+  RemoveButton,
+  Row,
+  Section,
+  shared,
+  StyleSelect,
+  ToggleButton,
+  WELL,
+} from "./panel";
 import { TextSection } from "./TextSection";
 
 const SCALES = [0.5, 0.75, 1, 1.5, 2, 3, 4];
@@ -52,54 +64,31 @@ function ExportSection({
   return (
     <Section title="Export" onAdd={add}>
       {node?.exportPresets.map((p, i) => (
-        <div key={i} className="mb-1.5 flex items-center gap-1.5">
-          <div className="relative flex-1">
-            <select
-              title="Scale"
-              value={p.scale}
-              onChange={(e) =>
-                engine.set_export_preset(node.id, i, parseFloat(e.target.value), p.format)
-              }
-              className="h-7 w-full appearance-none rounded-md bg-zinc-100 px-2 text-[11.5px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
-            >
-              {SCALES.map((s) => (
-                <option key={s} value={s}>
-                  {s}x
-                </option>
-              ))}
-            </select>
-            <SelectCaret />
-          </div>
-          <div className="relative flex-1">
-            <select
-              title="Format"
-              value={p.format}
-              onChange={(e) => engine.set_export_preset(node.id, i, p.scale, e.target.value)}
-              className="h-7 w-full appearance-none rounded-md bg-zinc-100 px-2 text-[11.5px] text-zinc-800 uppercase outline-none focus:ring-1 focus:ring-sky-400"
-            >
-              <option value="png">PNG</option>
-              <option value="jpg">JPG</option>
-              <option value="svg">SVG</option>
-              <option value="pdf">PDF</option>
-            </select>
-            <SelectCaret />
-          </div>
-          <button
+        <Row key={i}>
+          <StyleSelect
+            title="Scale"
+            value={String(p.scale)}
+            options={Object.fromEntries(SCALES.map((s) => [s, `${s}×`]))}
+            onChange={(s) => engine.set_export_preset(node.id, i, parseFloat(s), p.format)}
+          />
+          <StyleSelect
+            title="Format"
+            value={p.format}
+            options={{ png: "PNG", jpg: "JPG", svg: "SVG", pdf: "PDF" }}
+            onChange={(format) => engine.set_export_preset(node.id, i, p.scale, format)}
+          />
+          <RemoveButton
             title="Remove preset"
             onClick={() => engine.remove_export_preset(node.id, i)}
-            className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-          >
-            <Icon name="minus" size={12} />
-          </button>
-        </div>
+          />
+        </Row>
       ))}
       {(!node || node.exportPresets.length > 0) && (
         <button
           onClick={run}
           disabled={busy}
-          className="mt-1 flex h-7 w-full items-center justify-center gap-1.5 rounded-md border border-zinc-200 text-[12px] font-medium text-zinc-700 transition-colors hover:border-sky-300 hover:text-sky-700 disabled:opacity-60"
+          className="h-7 truncate rounded-[5px] border border-line px-2 font-medium hover:bg-well disabled:opacity-60"
         >
-          <Icon name="download" size={12} />
           {busy ? "Exporting…" : `Export ${what}`}
         </button>
       )}
@@ -117,32 +106,40 @@ const ALIGNS = [
 ] as const;
 
 function Arrange({ engine, count }: { engine: Engine; count: number }) {
+  const buttons = (from: number) => (
+    <Buttons>
+      {ALIGNS.slice(from, from + 3).map(([icon, mode, title]) => (
+        <ToggleButton key={mode} title={title} onClick={() => engine.align_selection(mode)}>
+          <Icon name={icon} size={14} />
+        </ToggleButton>
+      ))}
+    </Buttons>
+  );
   return (
-    <Section title="Arrange">
-      <div className="flex items-center justify-between">
-        {ALIGNS.map(([icon, mode, title]) => (
-          <ToggleButton key={mode} title={title} onClick={() => engine.align_selection(mode)}>
-            <Icon name={icon} size={14} />
-          </ToggleButton>
-        ))}
-      </div>
+    <>
+      <Row label="Align">
+        {buttons(0)}
+        {buttons(3)}
+      </Row>
       {count >= 3 && (
-        <div className="mt-1 flex items-center gap-1">
-          <ToggleButton
-            title="Distribute horizontally"
-            onClick={() => engine.distribute_selection("h")}
-          >
-            <Icon name="dist-h" size={14} />
-          </ToggleButton>
-          <ToggleButton
-            title="Distribute vertically"
-            onClick={() => engine.distribute_selection("v")}
-          >
-            <Icon name="dist-v" size={14} />
-          </ToggleButton>
-        </div>
+        <Row label="Distribute">
+          <Buttons>
+            <ToggleButton
+              title="Distribute horizontally"
+              onClick={() => engine.distribute_selection("h")}
+            >
+              <Icon name="dist-h" size={14} />
+            </ToggleButton>
+            <ToggleButton
+              title="Distribute vertically"
+              onClick={() => engine.distribute_selection("v")}
+            >
+              <Icon name="dist-v" size={14} />
+            </ToggleButton>
+          </Buttons>
+        </Row>
       )}
-    </Section>
+    </>
   );
 }
 
@@ -157,7 +154,7 @@ function FrameSizes({
   viewport: () => { w: number; h: number };
 }) {
   const sizes = frameSizes(engine);
-  return [...new Set(sizes.map((f) => f.group))].map((group) => (
+  const groups = [...new Set(sizes.map((f) => f.group))].map((group) => (
     <Section key={group} title={group}>
       {sizes
         .filter((f) => f.group === group)
@@ -168,16 +165,22 @@ function FrameSizes({
               const { w, h } = viewport();
               engine.add_frame(f.name, f.w, f.h, w, h);
             }}
-            className="-mx-1.5 flex h-7 w-[calc(100%+12px)] items-center justify-between rounded-md px-1.5 text-[12px] text-zinc-700 hover:bg-zinc-100"
+            className="-mx-2 flex h-6.5 items-center justify-between rounded-[5px] px-2 hover:bg-well"
           >
             {f.name}
-            <span className="text-[11px] text-zinc-400">
+            <span className="text-mid">
               {f.w} × {f.h}
             </span>
           </button>
         ))}
     </Section>
   ));
+  return (
+    <>
+      <PanelHead icon="frame" name="New frame" kind="Pick a size" />
+      {groups}
+    </>
+  );
 }
 
 /** The layer that directly holds another one. */
@@ -191,20 +194,34 @@ function parentOf(nodes: SceneNode[], id: number): SceneNode | null {
 }
 
 const CORNERS = [
-  ["⌜", "Top left radius", "radiusTopLeft", 0],
-  ["⌝", "Top right radius", "radiusTopRight", 1],
-  ["⌞", "Bottom left radius", "radiusBottomLeft", 3],
-  ["⌟", "Bottom right radius", "radiusBottomRight", 2],
+  ["Top left", "radiusTopLeft", 0],
+  ["Top right", "radiusTopRight", 1],
+  ["Bottom left", "radiusBottomLeft", 3],
+  ["Bottom right", "radiusBottomRight", 2],
 ] as const;
+
+const KINDS: Record<NodeKind, string> = {
+  frame: "Frame",
+  rect: "Rectangle",
+  ellipse: "Ellipse",
+  text: "Text",
+  image: "Image",
+  path: "Path",
+  group: "Group",
+  bool: "Shapes",
+  component: "Component",
+  instance: "Instance",
+};
 
 interface Props {
   engine: Engine;
   scene: Scene;
+  docName: string;
   viewport: () => { w: number; h: number };
   onNotice: (message: string | null) => void;
 }
 
-export function PropertiesPanel({ engine, scene, viewport, onNotice }: Props) {
+export function PropertiesPanel({ engine, scene, docName, viewport, onNotice }: Props) {
   const nodes = scene.selection
     .map((id) => findNode(scene.nodes, id))
     .filter((n): n is SceneNode => n !== null);
@@ -212,21 +229,105 @@ export function PropertiesPanel({ engine, scene, viewport, onNotice }: Props) {
   return (
     <aside
       data-testid="properties"
-      className="w-60 shrink-0 overflow-y-auto border-l border-zinc-200 bg-white pb-16"
+      className="w-65 shrink-0 overflow-y-auto border-l border-line bg-panel pb-6 [scrollbar-width:none]"
     >
       {scene.tool === "frame" ? (
         <FrameSizes engine={engine} viewport={viewport} />
       ) : nodes.length === 0 ? (
-        <Section title="Design">
-          <p className="text-[12px] leading-5 text-zinc-400">
-            Select a layer to see its properties.
-          </p>
-        </Section>
+        <FileProperties engine={engine} scene={scene} name={docName} onNotice={onNotice} />
       ) : (
         <Properties engine={engine} scene={scene} nodes={nodes} onNotice={onNotice} />
       )}
     </aside>
   );
+}
+
+/** What the whole file uses, while no layer is selected. */
+function FileProperties({
+  engine,
+  scene,
+  name,
+  onNotice,
+}: {
+  engine: Engine;
+  scene: Scene;
+  name: string;
+  onNotice: (message: string | null) => void;
+}) {
+  const { nodes } = scene;
+  const colors = useMemo(() => JSON.parse(engine.document_colors()) as string[], [engine, nodes]);
+  const fonts = useMemo(() => fontsIn(nodes), [nodes]);
+  const frames = [...engine.artboards()];
+  return (
+    <>
+      <PanelHead icon="folder" name={name || "Untitled"} kind="File" />
+      {nodes.length === 0 && (
+        <Section title="Start here">
+          <p className="leading-5 text-mid">
+            Pick a tool above, or drop a picture, PDF or SVG on the canvas.
+          </p>
+        </Section>
+      )}
+      {colors.length > 0 && (
+        <Section title="Colors in this file">
+          <div className="grid grid-cols-7 gap-2 py-0.5">
+            {colors.map((c) => (
+              <button
+                key={c}
+                title={`Copy ${c.toUpperCase()}`}
+                onClick={() =>
+                  navigator.clipboard.writeText(c.toUpperCase()).then(
+                    () => onNotice(`Copied ${c.toUpperCase()}`),
+                    () => onNotice("The browser didn't allow copying."),
+                  )
+                }
+                className="size-6.5 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(128_128_128/0.35)]"
+                style={{ background: c }}
+              />
+            ))}
+          </div>
+        </Section>
+      )}
+      {fonts.length > 0 && (
+        <Section title="Fonts in this file">
+          {fonts.map(([family, weights]) => (
+            <div key={family} className="flex h-6 items-center justify-between gap-2">
+              <span className="truncate">{family}</span>
+              <span className="shrink-0 text-mid">
+                {weights === 1 ? "1 weight" : `${weights} weights`}
+              </span>
+            </div>
+          ))}
+        </Section>
+      )}
+      {frames.length > 0 && (
+        <Section title="Export">
+          <button
+            onClick={async () => onNotice(await exportPdf(engine, frames, name || "Untitled"))}
+            className="h-7 rounded-[5px] border border-line px-2 font-medium hover:bg-well"
+          >
+            {frames.length === 1 ? "Export the frame to PDF" : `Export ${frames.length} frames to PDF`}
+          </button>
+        </Section>
+      )}
+    </>
+  );
+}
+
+/** Each font family with the number of weights it is used in. */
+function fontsIn(nodes: SceneNode[]): [string, number][] {
+  const used = new Map<string, Set<number>>();
+  const add = (family: string, weight: number) =>
+    used.set(family, (used.get(family) ?? new Set()).add(weight));
+  const walk = (list: SceneNode[]) => {
+    for (const n of list) {
+      if (n.kind === "text")
+        for (const c of charStyles(n)) add(c?.family || n.fontFamily, weightIn(c, n));
+      walk(n.children);
+    }
+  };
+  walk(nodes);
+  return [...used].map(([family, weights]): [string, number] => [family, weights.size]).sort();
 }
 
 function Properties({
@@ -251,12 +352,19 @@ function Properties({
   const hasCorners = all("rect", "frame", "component", "image");
   const ownCorners = nodes.some((n) => n.cornerRadii);
   const split = hasCorners && (ownCorners || splitCorners);
+  const kind = shared(nodes, (n) => n.kind);
 
   return (
     <>
-      {engine.can_align() && <Arrange engine={engine} count={nodes.length} />}
-      <Section title={nodes.length === 1 ? nodes[0].name : `${nodes.length} layers`}>
-        <div className="grid grid-cols-2 gap-2">
+      <PanelHead
+        icon={kind ?? "layers"}
+        name={nodes.length === 1 ? nodes[0].name : `${nodes.length} layers`}
+        kind={kind ? KINDS[kind] : "Mixed"}
+      />
+      <div className="flex flex-col gap-1.5 px-3.5 pb-3">
+        {engine.can_align() && <Arrange engine={engine} count={nodes.length} />}
+        {all("frame") && <FrameSizeSelect engine={engine} nodes={nodes} />}
+        <Row label="Position">
           <NumberField
             label="X"
             title="X position"
@@ -271,6 +379,8 @@ function Properties({
             field="y"
             {...common}
           />
+        </Row>
+        <Row label="Size">
           <NumberField
             label="W"
             title="Width"
@@ -287,24 +397,74 @@ function Properties({
             min={1}
             {...common}
           />
-          {none("group", "bool", "path") && (
+        </Row>
+        {none("group", "bool", "path") && (
+          <Row>
             <NumberField
-              label="∠"
+              word="Rotation"
               title="Rotation"
               suffix="°"
               values={nodes.map((n) => n.rotation)}
               field="rotation"
               {...common}
             />
-          )}
-        </div>
-        {all("frame") && <FrameSizeSelect engine={engine} nodes={nodes} />}
-      </Section>
+          </Row>
+        )}
+        {hasCorners && (
+          <Row label={split ? "Corners" : undefined}>
+            {split ? (
+              <span className="text-mid">Each</span>
+            ) : (
+              <NumberField
+                word="Corners"
+                title="Corner radius"
+                values={nodes.map((n) => n.cornerRadius)}
+                min={0}
+                field="cornerRadius"
+                {...common}
+              />
+            )}
+            <div className="flex h-6.5 w-7 items-center">
+              <ToggleButton
+                title="A radius for each corner"
+                on={split}
+                onClick={() => {
+                  setSplitCorners(!split);
+                  if (ownCorners) {
+                    // Back to one radius: the first corner's.
+                    const first = new Map(
+                      nodes.map((n) => [n.id, n.cornerRadii?.[0] ?? n.cornerRadius]),
+                    );
+                    each(engine, ids, (id) => engine.set_field(id, "cornerRadius", first.get(id)!));
+                  }
+                }}
+              >
+                <Icon name="corners" size={14} />
+              </ToggleButton>
+            </div>
+          </Row>
+        )}
+        {split &&
+          CORNERS.map(([word, field, i]) => (
+            <Row key={field}>
+              <NumberField
+                word={word}
+                title={`${word} radius`}
+                values={nodes.map((n) => n.cornerRadii?.[i] ?? n.cornerRadius)}
+                min={0}
+                field={field}
+                {...common}
+              />
+            </Row>
+          ))}
+      </div>
 
-      <Section title="Appearance">
-        <div className="flex items-center gap-2">
+      {all("text") && <TextSection engine={engine} nodes={nodes} />}
+      {none("group") && <Paints engine={engine} nodes={nodes} kind="fills" />}
+      <Section title="Layer">
+        <Row>
           <NumberField
-            label="O"
+            word="Opacity"
             title="Opacity"
             suffix="%"
             values={nodes.map((n) => n.opacity * 100)}
@@ -314,53 +474,10 @@ function Properties({
             field="opacity"
             {...common}
           />
-          {hasCorners && !split && (
-            <NumberField
-              label="R"
-              title="Corner radius"
-              values={nodes.map((n) => n.cornerRadius)}
-              min={0}
-              field="cornerRadius"
-              {...common}
-            />
-          )}
-          {(!hasCorners || split) && <span className="flex-1" />}
-          {hasCorners && (
-            <ToggleButton
-              title="A radius for each corner"
-              on={split}
-              onClick={() => {
-                setSplitCorners(!split);
-                if (ownCorners) {
-                  // Back to one radius: the first corner's.
-                  const first = new Map(
-                    nodes.map((n) => [n.id, n.cornerRadii?.[0] ?? n.cornerRadius]),
-                  );
-                  each(engine, ids, (id) => engine.set_field(id, "cornerRadius", first.get(id)!));
-                }
-              }}
-            >
-              <Icon name="fit" size={13} />
-            </ToggleButton>
-          )}
-        </div>
-        {split && (
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            {CORNERS.map(([label, title, field, i]) => (
-              <NumberField
-                key={field}
-                label={label}
-                title={title}
-                values={nodes.map((n) => n.cornerRadii?.[i] ?? n.cornerRadius)}
-                min={0}
-                field={field}
-                {...common}
-              />
-            ))}
-          </div>
-        )}
-        <div className="mt-2 flex">
+        </Row>
+        <Row label="Blending">
           <StyleSelect
+            wide
             testId="blend-mode"
             title="Blend mode"
             value={shared(nodes, (n) => n.blendMode)}
@@ -369,16 +486,19 @@ function Properties({
             )}
             onChange={(mode) => each(engine, ids, (id) => engine.set_blend_mode(id, mode))}
           />
-        </div>
+        </Row>
+        <Row>
+          <NumberField
+            word="Blur"
+            title="Blur the layer itself"
+            values={nodes.map((n) => n.blur ?? 0)}
+            min={0}
+            field="blur"
+            {...common}
+          />
+        </Row>
       </Section>
-
-      {none("group") && (
-        <>
-          <Paints engine={engine} nodes={nodes} kind="fills" />
-          <Paints engine={engine} nodes={nodes} kind="strokes" />
-        </>
-      )}
-      {all("text") && <TextSection engine={engine} nodes={nodes} />}
+      {none("group") && <Paints engine={engine} nodes={nodes} kind="strokes" />}
       <EffectsSection engine={engine} nodes={nodes} />
       <ExportSection engine={engine} nodes={nodes} onNotice={onNotice} />
     </>
@@ -391,8 +511,9 @@ function FrameSizeSelect({ engine, nodes }: { engine: Engine; nodes: SceneNode[]
   const now = shared(nodes, (n) => sizes.findIndex((f) => f.w === n.w && f.h === n.h));
   const options = Object.fromEntries(sizes.map((f, i) => [i, `${f.name} (${f.w} × ${f.h})`]));
   return (
-    <div className="mt-2 flex">
+    <Row label="Preset">
       <StyleSelect
+        wide
         title="Frame size"
         value={now === null ? null : String(now)}
         options={now === -1 ? { ...options, "-1": "Custom size" } : options}
@@ -406,7 +527,7 @@ function FrameSizeSelect({ engine, nodes }: { engine: Engine; nodes: SceneNode[]
             );
         }}
       />
-    </div>
+    </Row>
   );
 }
 
@@ -434,61 +555,68 @@ function Paints({
       }
     >
       {paints === null && (
-        <p className="text-[11px] text-zinc-400">
+        <p className="leading-5 text-mid">
           The layers differ. Click + to give them all the first one's.
         </p>
-      )}
-      {paints?.length === 0 && (
-        <p className="text-[11px] text-zinc-400">No {kind}. Click + to add one.</p>
       )}
       {paints?.map((p, i) => (
         <PaintRow key={i} engine={engine} ids={ids} kind={kind} index={i} paint={p} />
       ))}
       {kind === "strokes" && paints && paints.length > 0 && (
-        <div className="mt-1.5 grid grid-cols-2 gap-2">
-          <NumberField
-            label="W"
-            title="Stroke width"
-            values={nodes.map((n) => n.strokeWeight)}
-            min={0}
-            field="strokeWeight"
-            engine={engine}
-            ids={ids}
-          />
+        <>
+          <Row>
+            <NumberField
+              word="Thickness"
+              title="Stroke width"
+              values={nodes.map((n) => n.strokeWeight)}
+              min={0}
+              field="strokeWeight"
+              engine={engine}
+              ids={ids}
+            />
+          </Row>
           {nodes.every((n) => n.kind !== "text") && (
             <>
-              <input
-                key={`${n.id}:${n.dashes.join(" ")}`}
-                data-testid="stroke-dashes"
-                title="Dash and gap lengths, such as 4 2"
-                placeholder="Dashes"
-                defaultValue={n.dashes.map((d) => +d.toFixed(2)).join(" ")}
-                onFocus={(e) => e.currentTarget.select()}
-                onBlur={(e) => {
-                  if (e.currentTarget.value !== e.currentTarget.defaultValue)
-                    style("dashes", e.currentTarget.value);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") e.currentTarget.blur();
-                  e.stopPropagation();
-                }}
-                className="h-7 w-full min-w-0 rounded-md bg-zinc-100 px-2 font-mono text-[11.5px] text-zinc-800 outline-none placeholder:font-sans placeholder:text-zinc-400 focus:ring-1 focus:ring-sky-400"
-              />
-              <StyleSelect
-                title="Stroke ends"
-                value={shared(nodes, (n) => n.strokeCap)}
-                options={{ butt: "Flat ends", round: "Round ends", square: "Square ends" }}
-                onChange={(v) => style("cap", v)}
-              />
-              <StyleSelect
-                title="Stroke corners"
-                value={shared(nodes, (n) => n.strokeJoin)}
-                options={{ miter: "Sharp corners", round: "Round corners", bevel: "Cut corners" }}
-                onChange={(v) => style("join", v)}
-              />
+              <Row label="Dashes">
+                <input
+                  key={`${n.id}:${n.dashes.join(" ")}`}
+                  data-testid="stroke-dashes"
+                  title="Dash and gap lengths, such as 4 2"
+                  placeholder="None"
+                  defaultValue={n.dashes.map((d) => +d.toFixed(2)).join(" ")}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={(e) => {
+                    if (e.currentTarget.value !== e.currentTarget.defaultValue)
+                      style("dashes", e.currentTarget.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    e.stopPropagation();
+                  }}
+                  className={`${WELL} col-span-2 w-full px-2 placeholder:text-mid`}
+                />
+              </Row>
+              <Row label="Ends">
+                <StyleSelect
+                  wide
+                  title="Stroke ends"
+                  value={shared(nodes, (n) => n.strokeCap)}
+                  options={{ butt: "Flat", round: "Round", square: "Square" }}
+                  onChange={(v) => style("cap", v)}
+                />
+              </Row>
+              <Row label="Corners">
+                <StyleSelect
+                  wide
+                  title="Stroke corners"
+                  value={shared(nodes, (n) => n.strokeJoin)}
+                  options={{ miter: "Sharp", round: "Round", bevel: "Cut off" }}
+                  onChange={(v) => style("join", v)}
+                />
+              </Row>
             </>
           )}
-        </div>
+        </>
       )}
     </Section>
   );

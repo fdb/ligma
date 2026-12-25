@@ -2,6 +2,7 @@
 //! layers at once, and shows where they differ.
 
 use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use ligma_editor::{Engine, FRAME_SIZES};
@@ -12,11 +13,18 @@ use rune_kit::{ColorPicker, Hsv, Kit};
 
 use crate::app::{self, Cmd, Picker, State, command, run};
 use crate::icons;
+use crate::layers::kind_icon;
 use crate::painter::blend_is_exact;
 use crate::typing;
-use crate::ui::{self, BODY, SMALL, field_input, icon_button, number, parse_hex, parse_number, section, select, well};
+use crate::ui::{
+    self, BODY, CELL, GAP, NAME, buttons, field_input, icon_button, labeled, number, parse_hex, parse_number, part,
+    section, select, well,
+};
 
-const WIDTH: f32 = 240.0;
+const WIDTH: f32 = 260.0;
+/// A color with its text, and the opacity beside it.
+const WIDE: f32 = CELL * 2.0 + GAP;
+const NARROW: f32 = 48.0;
 const PICKER: f32 = 232.0;
 const MIXED: &str = "Mixed";
 
@@ -25,56 +33,142 @@ type Ids = Rc<[u32]>;
 
 pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let nodes: Vec<&Node> = s.engine.selection().iter().filter_map(|&id| s.engine.node(id)).collect();
-    let mut body = col().key("inspector-body").w_full();
-    if s.engine.tool() == "frame" {
-        body = body.children(frame_sizes());
+    let body = col().key("inspector-body").w_full().children(if s.engine.tool() == "frame" {
+        frame_sizes()
     } else if nodes.is_empty() {
-        let hint = text("Select a layer to see its properties.").font(BODY).color(ui::zinc_500()).wrap();
-        body = body.child(section("design", "Design", None).child(hint));
+        file(s)
     } else {
-        if s.engine.can_align() {
-            body = body.child(arrange(nodes.len()));
-        }
-        body = body.children(properties(s, &nodes));
-    }
+        properties(s, &nodes)
+    });
     col()
         .key("inspector")
         .w(WIDTH)
         .h_full()
-        .fill(ui::white())
-        .border_sides([0.0, 0.0, 0.0, 1.0], ui::zinc_200())
+        .fill(ui::panel())
+        .border_sides([0.0, 0.0, 0.0, 1.0], ui::line())
         .scroll(ScrollSpec::default())
         .child(body)
 }
 
+/// The top of the panel: what the rest of it is about.
+fn head(glyph: &'static rune::Icon, name: String, kind: &str) -> El {
+    row()
+        .key("inspector-head")
+        .h(44.0)
+        .px(14.0)
+        .gap(8.0)
+        .center_y()
+        .child(icon(glyph, 14.0).color(ui::mid()))
+        .child(text(name).font(NAME).color(ui::ink()).truncate().grow(1.0).min_w(0.0))
+        .child(text(kind.to_string()).font(BODY).color(ui::mid()))
+}
+
+fn kind_name(kind: NodeKind) -> &'static str {
+    match kind {
+        NodeKind::Frame => "Frame",
+        NodeKind::Group => "Group",
+        NodeKind::Rect => "Rectangle",
+        NodeKind::Ellipse => "Ellipse",
+        NodeKind::Text => "Text",
+        NodeKind::Image => "Image",
+        NodeKind::Path => "Path",
+        NodeKind::Component => "Component",
+        NodeKind::Instance => "Instance",
+        NodeKind::Bool => "Shapes",
+    }
+}
+
+/// What the whole document uses, while no layer is selected.
+fn file(s: &State) -> Vec<El> {
+    let mut out = vec![head(&icons::FOLDER, s.title(), "File")];
+    if s.engine.nodes().is_empty() {
+        let hint = "Pick a tool above, or drop a picture, PDF or SVG on the canvas.";
+        out.push(section("start", "Start here", None, vec![note(hint)]));
+        return out;
+    }
+    let colors: Vec<String> = serde_json::from_str(&s.engine.document_colors()).unwrap_or_default();
+    if !colors.is_empty() {
+        let lines = colors.chunks(7).enumerate().map(|(i, line)| {
+            row().key(format!("colors-{i}")).gap(GAP).children(line.iter().map(|c| {
+                let hex = c.to_uppercase();
+                let help = format!("Copy {hex}");
+                el().key(format!("color-{c}"))
+                    .size(26.0, 26.0)
+                    .radius(5.0)
+                    .fill(css(c))
+                    .border(1.0, ui::mid().alpha(0.35))
+                    .label(help.clone())
+                    .help(help)
+                    .keyboard_focus_only()
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        tx.copy(hex.clone());
+                        s.notice = Some(format!("Copied {hex}"));
+                    })
+            }))
+        });
+        out.push(section("colors", "Colors in this file", None, lines.collect()));
+    }
+    let mut fonts = BTreeMap::new();
+    fonts_in(s.engine.nodes(), &mut fonts);
+    if !fonts.is_empty() {
+        let lines = fonts.into_iter().map(|(family, weights)| {
+            let count = if weights.len() == 1 { "1 weight".to_string() } else { format!("{} weights", weights.len()) };
+            row()
+                .key(format!("font-{family}"))
+                .h(24.0)
+                .gap(GAP)
+                .center_y()
+                .child(text(family).font(BODY).color(ui::ink()).truncate().grow(1.0).min_w(0.0))
+                .child(text(count).font(BODY).color(ui::mid()))
+        });
+        out.push(section("fonts", "Fonts in this file", None, lines.collect()));
+    }
+    let frames = s.engine.nodes().iter().filter(|n| n.kind == NodeKind::Frame).count();
+    if frames > 0 {
+        let title = if frames == 1 { "Export the frame to PDF…".into() } else { format!("Export {frames} frames to PDF…") };
+        out.push(section("export", "Export", None, vec![export_button(title, Cmd::ExportPages)]));
+    }
+    out
+}
+
+/// Every font family with the weights it is used in.
+fn fonts_in(nodes: &[Node], out: &mut BTreeMap<String, BTreeSet<u16>>) {
+    for n in nodes {
+        if n.kind == NodeKind::Text {
+            for c in ligma_render::text::char_styles(n) {
+                out.entry(c.family_in(n).to_string()).or_default().insert(c.weight_in(n));
+            }
+        }
+        fonts_in(&n.children, out);
+    }
+}
+
 /// Artboards to start from, while the frame tool is chosen.
 fn frame_sizes() -> Vec<El> {
-    let mut out: Vec<El> = Vec::new();
+    let mut out = vec![head(&icons::FRAME, "New frame".into(), "Pick a size")];
     for sizes in FRAME_SIZES.chunk_by(|a, b| a.group == b.group) {
-        let mut group = section(sizes[0].group, sizes[0].group, None).gap(0.0);
-        for f in sizes {
-            group = group.child(
-                row()
-                    .key(format!("frame-{}", f.name))
-                    .h(26.0)
-                    .px(6.0)
-                    .center_y()
-                    .justify_between()
-                    .radius(5.0)
-                    .hover_fill(ui::zinc_100())
-                    .keyboard_focus_only()
-                    .label(format!("Add a {} frame", f.name))
-                    .on_press(move |s: &mut State| {
-                        s.settle();
-                        let (vw, vh) = s.view();
-                        s.engine.add_frame(f.name, f.w, f.h, vw, vh);
-                        s.reveal_selection();
-                    })
-                    .child(text(f.name).font(BODY).color(ui::zinc_700()))
-                    .child(text(format!("{} × {}", f.w, f.h)).font(SMALL).color(ui::zinc_400())),
-            );
-        }
-        out.push(group);
+        let lines = sizes.iter().map(|f| {
+            row()
+                .key(format!("frame-{}", f.name))
+                .h(26.0)
+                .px(8.0)
+                .mx(-8.0)
+                .center_y()
+                .justify_between()
+                .radius(5.0)
+                .hover_fill(ui::ground())
+                .keyboard_focus_only()
+                .label(format!("Add a {} frame", f.name))
+                .on_press(move |s: &mut State| {
+                    s.settle();
+                    let (vw, vh) = s.view();
+                    s.engine.add_frame(f.name, f.w, f.h, vw, vh);
+                    s.reveal_selection();
+                })
+                .child(text(f.name).font(BODY).color(ui::ink()))
+                .child(text(format!("{} × {}", f.w, f.h)).font(BODY).color(ui::mid()))
+        });
+        out.push(section(sizes[0].group, sizes[0].group, None, lines.collect()).gap(0.0));
     }
     out
 }
@@ -95,34 +189,31 @@ fn all(nodes: &[&Node], f: impl Fn(NodeKind) -> bool) -> bool {
     nodes.iter().all(|n| f(n.kind))
 }
 
-fn arrange(count: usize) -> El {
+fn arrange(count: usize) -> Vec<El> {
     let button = |i, cmd: Cmd| {
         let title = command(cmd).title;
-        icon_button(title, i, title, false, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
+        part(title, i, title, false, move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
     };
-    let align = row()
-        .key("align")
-        .justify_between()
-        .child(button(&icons::ALIGN_LEFT, Cmd::AlignLeft))
-        .child(button(&icons::ALIGN_HCENTER, Cmd::AlignCenter))
-        .child(button(&icons::ALIGN_RIGHT, Cmd::AlignRight))
-        .child(button(&icons::ALIGN_TOP, Cmd::AlignTop))
-        .child(button(&icons::ALIGN_VCENTER, Cmd::AlignMiddle))
-        .child(button(&icons::ALIGN_BOTTOM, Cmd::AlignBottom));
-    let mut out = section("arrange", "Arrange", None).child(align);
+    let across = buttons("align-h", [
+        button(&icons::ALIGN_LEFT, Cmd::AlignLeft),
+        button(&icons::ALIGN_HCENTER, Cmd::AlignCenter),
+        button(&icons::ALIGN_RIGHT, Cmd::AlignRight),
+    ]);
+    let down = buttons("align-v", [
+        button(&icons::ALIGN_TOP, Cmd::AlignTop),
+        button(&icons::ALIGN_VCENTER, Cmd::AlignMiddle),
+        button(&icons::ALIGN_BOTTOM, Cmd::AlignBottom),
+    ]);
+    let mut out = vec![labeled("align", "Align", [across, down])];
     if count >= 3 {
-        out = out.child(
-            row()
-                .key("spread")
-                .gap(8.0)
-                .child(button(&icons::DIST_H, Cmd::SpreadH))
-                .child(button(&icons::DIST_V, Cmd::SpreadV)),
-        );
+        let spread = [button(&icons::DIST_H, Cmd::SpreadH), button(&icons::DIST_V, Cmd::SpreadV)];
+        out.push(labeled("spread", "Distribute", [buttons("spread-buttons", spread)]));
     }
     out
 }
 
 struct Num {
+    /// A letter goes in the well. A word gets a place of its own before it.
     label: &'static str,
     title: &'static str,
     /// The engine's name for the property.
@@ -156,6 +247,7 @@ impl Num {
     fn build(self, s: &State, ids: &Ids) -> El {
         let Num { label, title, field, values, suffix, scale, min, max } = self;
         let key = format!("{field}-{}", ids[0]);
+        let word = label.len() > 1;
         let same = values.iter().all(|v| number(*v) == number(values[0]));
         let shown = if same { number(values[0]) } else { MIXED.to_string() };
         let set = {
@@ -193,8 +285,9 @@ impl Num {
         let ids = ids.clone();
         let handle = text(label)
             .key(format!("scrub-{field}"))
-            .font(SMALL)
-            .color(ui::zinc_400())
+            .font(BODY)
+            .color(ui::mid())
+            .w(if word { CELL } else { 12.0 })
             .cursor(Cursor::ResizeEw)
             .on_drag(move |s: &mut State, d: &mut Drag, tx: &mut Tx| {
                 // Layers that differ keep their differences.
@@ -230,60 +323,66 @@ impl Num {
                     }
                 }
             });
-        let mut out = well(&format!("well-{}", key)).grow(1.0).min_w(0.0).help(title).child(handle).child(input);
-        if !suffix.is_empty() {
-            out = out.child(text(suffix).font(SMALL).color(ui::zinc_400()));
+        let line = format!("line-{key}");
+        let mut out = well(&format!("well-{key}")).w(CELL).min_w(0.0).help(title);
+        if !word && !label.is_empty() {
+            out = out.gap(4.0).child(handle.clone());
         }
-        out
+        out = out.child(input);
+        if !suffix.is_empty() {
+            out = out.child(text(suffix).font(BODY).color(ui::mid()));
+        }
+        if word { row().key(line).h(ui::WELL).gap(GAP).center_y().child(handle).child(out) } else { out }
     }
-}
-
-fn pair(key: &str) -> El {
-    row().key(key.to_string()).gap(8.0)
-}
-
-/// Keeps a lone control at half the panel's width.
-fn blank() -> El {
-    el().grow(1.0).min_w(0.0)
 }
 
 fn properties(s: &State, nodes: &[&Node]) -> Vec<El> {
     let ids: Ids = nodes.iter().map(|n| n.id).collect();
     let values = |f: &dyn Fn(&Node) -> f64| nodes.iter().map(|n| f(n)).collect::<Vec<f64>>();
-    let mut out = Vec::new();
     let origin = |n: &Node| s.engine.parent(n.id).map_or((0.0, 0.0), |p| (p.x, p.y));
     let title = match nodes {
         [n] => n.name.clone(),
         many => format!("{} layers", many.len()),
     };
-    let mut place = section("place", &title, None)
-        .child(
-            pair("position")
-                .child(Num::new("X", "X position", "x", values(&|n| n.x - origin(n).0)).build(s, &ids))
-                .child(Num::new("Y", "Y position", "y", values(&|n| n.y - origin(n).1)).build(s, &ids)),
-        )
-        .child(
-            pair("size")
-                .child(Num::new("W", "Width", "w", values(&|n| n.w)).min(1.0).build(s, &ids))
-                .child(Num::new("H", "Height", "h", values(&|n| n.h)).min(1.0).build(s, &ids)),
-        );
+    let kind = shared(nodes, |n| n.kind);
+    let glyph = kind.map_or(&icons::LAYERS, kind_icon);
+
+    let mut place = if s.engine.can_align() { arrange(nodes.len()) } else { Vec::new() };
     if all(nodes, |k| k == NodeKind::Frame) {
-        place = place.child(row().key("frame-size-row").child(frame_size(nodes, &ids)));
+        place.push(labeled("frame-size-row", "Preset", [frame_size(nodes, &ids)]));
     }
+    place.push(labeled("position", "Position", [
+        Num::new("X", "X position", "x", values(&|n| n.x - origin(n).0)).build(s, &ids),
+        Num::new("Y", "Y position", "y", values(&|n| n.y - origin(n).1)).build(s, &ids),
+    ]));
+    place.push(labeled("size", "Size", [
+        Num::new("W", "Width", "w", values(&|n| n.w)).min(1.0).build(s, &ids),
+        Num::new("H", "Height", "h", values(&|n| n.h)).min(1.0).build(s, &ids),
+    ]));
     if all(nodes, |k| !matches!(k, NodeKind::Group | NodeKind::Bool | NodeKind::Path)) {
-        let turn = Num { suffix: "°", ..Num::new("∠", "Rotation", "rotation", values(&|n| n.rotation)) };
-        place = place.child(pair("turn").child(turn.build(s, &ids)).child(blank()));
+        let turn = Num { suffix: "°", ..Num::new("Rotation", "Rotation", "rotation", values(&|n| n.rotation)) };
+        place.push(turn.build(s, &ids));
     }
-    out.push(place);
-    out.push(appearance(s, nodes, &ids));
+    if all(nodes, |k| matches!(k, NodeKind::Rect | NodeKind::Frame | NodeKind::Component | NodeKind::Image)) {
+        place.extend(corners(s, nodes, &ids));
+    }
+
+    let mut out = vec![
+        head(glyph, title, kind.map_or(MIXED, kind_name)),
+        col().key("place").w_full().px(14.0).pb(12.0).gap(6.0).children(place),
+    ];
     if all(nodes, |k| k == NodeKind::Text) {
         out.extend(type_sections(s, nodes, &ids));
     }
-    if all(nodes, |k| k != NodeKind::Group) {
+    let painted = all(nodes, |k| k != NodeKind::Group);
+    if painted {
         out.push(paints(s, nodes, &ids, "fills"));
+    }
+    out.push(appearance(s, nodes, &ids));
+    if painted {
         out.push(paints(s, nodes, &ids, "strokes"));
     }
-    out.push(effects(s, nodes, &ids));
+    out.push(shadows(s, nodes, &ids));
     out.push(exports(nodes));
     out
 }
@@ -304,49 +403,43 @@ fn frame_size(nodes: &[&Node], ids: &Ids) -> El {
     })
 }
 
+fn corners(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
+    let differ = nodes.iter().any(|n| n.corner_radii.is_some());
+    let split = differ || s.corners;
+    let all_ids = ids.clone();
+    let toggle = icon_button("corners", &icons::CORNERS, "A radius for each corner", split, move |s, _| {
+        s.corners = !split;
+        if differ {
+            // Back to one radius: the first corner's.
+            each(s, &all_ids, |e, id| {
+                let first = e.node(id).and_then(|n| n.corner_radii).map(|r| r[0]);
+                first.into_iter().for_each(|r| e.set_field(id, "cornerRadius", r));
+            });
+        }
+    });
+    if !split {
+        let radii = nodes.iter().map(|n| n.corner_radius).collect();
+        let radius = Num::new("Corners", "Corner radius", "cornerRadius", radii).min(0.0);
+        return vec![radius.build(s, ids).child(toggle)];
+    }
+    let each_one = text("Each").font(BODY).color(ui::mid()).w(CELL);
+    let corner = |i: usize, name, field: &'static str| {
+        let radii = nodes.iter().map(|n| n.corner_radii.map_or(n.corner_radius, |r| r[i])).collect();
+        Num::new(name, name, field, radii).min(0.0).build(s, ids)
+    };
+    vec![
+        labeled("corners-row", "Corners", [each_one, toggle]),
+        corner(0, "Top left", "radiusTopLeft"),
+        corner(1, "Top right", "radiusTopRight"),
+        corner(3, "Bottom left", "radiusBottomLeft"),
+        corner(2, "Bottom right", "radiusBottomRight"),
+    ]
+}
+
 fn appearance(s: &State, nodes: &[&Node], ids: &Ids) -> El {
     let values = |f: &dyn Fn(&Node) -> f64| nodes.iter().map(|n| f(n)).collect::<Vec<f64>>();
-    let opacity = Num { max: 100.0, ..Num::new("O", "Opacity", "opacity", values(&|n| n.opacity)).min(0.0).percent() };
-    let has_corners =
-        all(nodes, |k| matches!(k, NodeKind::Rect | NodeKind::Frame | NodeKind::Component | NodeKind::Image));
-    let differ = nodes.iter().any(|n| n.corner_radii.is_some());
-    let split = has_corners && (differ || s.corners);
-    let mut top = pair("opacity-row").center_y().child(opacity.build(s, ids));
-    if has_corners {
-        let radius = Num::new("R", "Corner radius", "cornerRadius", values(&|n| n.corner_radius)).min(0.0);
-        top = top.child(if split { blank() } else { radius.build(s, ids) });
-        let all_ids = ids.clone();
-        top = top.child(icon_button("corners", &icons::CORNERS, "A radius for each corner", split, move |s, _| {
-            s.corners = !split;
-            if differ {
-                // Back to one radius: the first corner's.
-                each(s, &all_ids, |e, id| {
-                    let first = e.node(id).and_then(|n| n.corner_radii).map(|r| r[0]);
-                    first.into_iter().for_each(|r| e.set_field(id, "cornerRadius", r));
-                });
-            }
-        }));
-    } else {
-        top = top.child(blank());
-    }
-    let mut out = section("appearance", "Appearance", None).child(top);
-    if split {
-        let corner = |i: usize, label, title, field: &'static str| {
-            let radii = values(&|n| n.corner_radii.map_or(n.corner_radius, |r| r[i]));
-            Num::new(label, title, field, radii).min(0.0).build(s, ids)
-        };
-        out = out
-            .child(
-                pair("corners-top")
-                    .child(corner(0, "⌜", "Top left radius", "radiusTopLeft"))
-                    .child(corner(1, "⌝", "Top right radius", "radiusTopRight")),
-            )
-            .child(
-                pair("corners-bottom")
-                    .child(corner(3, "⌞", "Bottom left radius", "radiusBottomLeft"))
-                    .child(corner(2, "⌟", "Bottom right radius", "radiusBottomRight")),
-            );
-    }
+    let opacity =
+        Num { max: 100.0, ..Num::new("Opacity", "Opacity", "opacity", values(&|n| n.opacity)).min(0.0).percent() };
     let modes = BLEND_MODES
         .iter()
         .map(|m| {
@@ -356,39 +449,33 @@ fn appearance(s: &State, nodes: &[&Node], ids: &Ids) -> El {
         })
         .collect();
     let mode = shared(nodes, |n| n.blend_mode.clone()).unwrap_or(MIXED.into());
-    let ids = ids.clone();
-    out = out.child(row().key("blend-row").child(select("blend", "Blend mode", modes, &mode, move |s, mode, _| {
-        each(s, &ids, |e, id| e.set_blend_mode(id, mode));
-    })));
+    let all_ids = ids.clone();
+    let blend = select("blend", "Blend mode", modes, &mode, move |s, mode, _| {
+        each(s, &all_ids, |e, id| e.set_blend_mode(id, mode));
+    });
+    let mut lines = vec![opacity.build(s, ids), labeled("blend-row", "Blending", [blend])];
     if nodes.iter().any(|n| !blend_is_exact(&n.blend_mode)) {
-        let note = "Shown approximately here. Exported PNG files are exact.";
-        out = out.child(text(note).font(SMALL).color(ui::zinc_500()).wrap());
+        lines.push(note("Shown approximately here. Exported PNG files are exact."));
     }
-    out
+    lines.push(Num::new("Blur", "Blur the layer itself", "blur", values(&|n| n.blur)).min(0.0).build(s, ids));
+    section("appearance", "Layer", None, lines)
 }
 
-/// Shadows and blur.
-fn effects(s: &State, nodes: &[&Node], ids: &Ids) -> El {
-    let values = |f: &dyn Fn(&Node) -> f64| nodes.iter().map(|n| f(n)).collect::<Vec<f64>>();
+fn shadows(s: &State, nodes: &[&Node], ids: &Ids) -> El {
     let add = ids.clone();
     let add = Rc::new(move |s: &mut State| each(s, &add, |e, id| e.add_shadow(id, false)));
-    let mut out = section("shadow", "Shadow", Some(add));
-    if let Some(list) = shared(nodes, |n| n.shadows.clone()) {
-        for (i, shadow) in list.iter().enumerate() {
-            out = out.children(shadow_rows(s, ids, i, shadow));
-        }
-    } else {
-        out = out.child(note("The layers have different shadows. Press + to add one to each."));
-    }
-    let blur = Num::new("B", "Blur the layer itself", "blur", values(&|n| n.blur)).min(0.0);
-    out.child(pair("blur-row").center_y().child(text("Layer blur").font(BODY).color(ui::zinc_500()).w(100.0)).child(blur.build(s, ids)))
+    let lines = match shared(nodes, |n| n.shadows.clone()) {
+        Some(list) => list.iter().enumerate().flat_map(|(i, shadow)| shadow_rows(s, ids, i, shadow)).collect(),
+        None => vec![note("The layers have different shadows. Press + to add one to each.")],
+    };
+    section("shadow", "Shadow", Some(add), lines)
 }
 
 fn note(message: &'static str) -> El {
-    text(message).font(SMALL).color(ui::zinc_500()).wrap()
+    text(message).font(BODY).color(ui::mid()).wrap()
 }
 
-fn shadow_rows(s: &State, ids: &Ids, i: usize, shadow: &Shadow) -> [El; 3] {
+fn shadow_rows(s: &State, ids: &Ids, i: usize, shadow: &Shadow) -> [El; 4] {
     let num = |label, title, part: &str, v: f64| Num::new(label, title, format!("shadow.{i}.{part}"), vec![v; ids.len()]);
     let kinds = vec![("drop".to_string(), "Drop shadow".to_string()), ("inner".to_string(), "Inner shadow".to_string())];
     let (all, now) = (ids.clone(), shadow.clone());
@@ -396,27 +483,33 @@ fn shadow_rows(s: &State, ids: &Ids, i: usize, shadow: &Shadow) -> [El; 3] {
         each(s, &all, |e, id| e.set_shadow(id, i, Shadow { inner: k == "inner", ..now.clone() }));
     });
     let all = ids.clone();
-    let remove = icon_button("remove", &icons::MINUS, "Remove", false, move |s, _| {
+    let remove = remove_button(move |s| {
         s.end_picking();
         each(s, &all, |e, id| e.remove_shadow(id, i));
     });
     let opacity = Num { max: 100.0, ..num("", "Shadow opacity", "opacity", shadow.opacity).min(0.0).percent() };
+    let color = swatch(s, ids, "shadows", i, None, &shadow.color).absolute(5.0, 5.0);
+    let kind = el().key("kind").w(WIDE).h(ui::WELL).child(kind.w_full().pl(29.0)).child(color);
     [
         row()
             .key(format!("shadow-{i}"))
-            .gap(4.0)
+            .gap(GAP)
             .center_y()
-            .child(swatch(s, ids, "shadows", i, None, &shadow.color))
             .child(kind)
+            .child(opacity.build(s, ids).w(NARROW).px(6.0).gap(0.0))
             .child(remove),
-        pair(&format!("shadow-place-{i}"))
-            .child(num("X", "Shadow offset to the right", "x", shadow.x).build(s, ids))
-            .child(num("Y", "Shadow offset down", "y", shadow.y).build(s, ids))
-            .child(opacity.build(s, ids)),
-        pair(&format!("shadow-size-{i}"))
-            .child(num("B", "Shadow blur", "blur", shadow.blur).min(0.0).build(s, ids))
-            .child(num("S", "Shadow spread", "spread", shadow.spread).build(s, ids)),
+        labeled(&format!("shadow-place-{i}"), "Offset", [
+            num("X", "Shadow offset to the right", "x", shadow.x).build(s, ids),
+            num("Y", "Shadow offset down", "y", shadow.y).build(s, ids),
+        ]),
+        num("Blur", "Shadow blur", "blur", shadow.blur).min(0.0).build(s, ids),
+        num("Spread", "Shadow spread", "spread", shadow.spread).build(s, ids),
     ]
+}
+
+/// Takes something out of a list.
+fn remove_button(f: impl Fn(&mut State) + 'static) -> El {
+    icon_button("remove", &icons::MINUS, "Remove", false, move |s, _| f(s)).w(16.0)
 }
 
 fn paints(s: &State, nodes: &[&Node], ids: &Ids, kind: &'static str) -> El {
@@ -427,22 +520,21 @@ fn paints(s: &State, nodes: &[&Node], ids: &Ids, kind: &'static str) -> El {
         true => each(s, &all, |e, id| e.add_paint(id, kind)),
         false => s.engine.share_paints(&all, kind),
     });
-    let mut out = section(kind, title, Some(add));
     let Some(list) = list else {
-        return out.child(note("The layers differ. Press + to give them all the first one's."));
+        return section(kind, title, Some(add), vec![note("The layers differ. Press + to give them all the first one's.")]);
     };
+    let mut lines = Vec::new();
     for (i, p) in list.iter().enumerate() {
-        out = out.child(paint_row(s, ids, kind, i, p));
+        lines.push(paint_row(s, ids, kind, i, p));
         if p.stops.len() >= 2 {
-            out = out.child(stops_row(s, ids, i, p));
+            lines.push(stops_row(s, ids, i, p));
         }
     }
     if kind == "strokes" && !list.is_empty() {
         let widths = nodes.iter().map(|n| n.stroke_weight).collect();
-        let weight = Num::new("W", "Stroke width", "strokeWeight", widths).min(0.0);
-        out = out.child(pair("weight").child(weight.build(s, ids)).child(blank()));
+        lines.push(Num::new("Thickness", "Stroke width", "strokeWeight", widths).min(0.0).build(s, ids));
     }
-    out
+    section(kind, title, Some(add), lines)
 }
 
 fn css(hex: &str) -> rune::Color {
@@ -459,10 +551,10 @@ fn swatch(s: &State, ids: &Ids, kind: &'static str, index: usize, stop: Option<u
     let ids = ids.clone();
     let hsv = Hsv::from_hex(color).unwrap_or(Hsv { h: 0.0, s: 0.0, v: 0.0 });
     el().key(key)
-        .size(28.0, 28.0)
-        .padding(3.0)
-        .radius(6.0)
-        .border(1.0, if open { ui::sky_400() } else { ui::zinc_200() })
+        .size(16.0, 16.0)
+        .radius(3.0)
+        .fill(css(color))
+        .border(1.0, if open { ui::accent() } else { ui::mid().alpha(0.4) })
         .label("Edit color")
         .keyboard_focus_only()
         .on_press(move |s: &mut State, tx: &mut Tx| {
@@ -474,7 +566,6 @@ fn swatch(s: &State, ids: &Ids, kind: &'static str, index: usize, stop: Option<u
                 s.picker = Some(Picker { ids: ids.clone(), kind, index, stop, hsv, live: false });
             }
         })
-        .child(el().w_full().h_full().radius(3.0).fill(css(color)))
 }
 
 fn paint_row(s: &State, ids: &Ids, kind: &'static str, i: usize, p: &Paint) -> El {
@@ -482,10 +573,11 @@ fn paint_row(s: &State, ids: &Ids, kind: &'static str, i: usize, p: &Paint) -> E
     let (for_hex, for_alpha, for_gradient, for_remove) = (ids.clone(), ids.clone(), ids.clone(), ids.clone());
     let gradient = p.stops.len() >= 2;
     let (color, opacity) = (p.color.clone(), p.opacity);
-    let mut out = row().key(format!("{kind}-{i}")).gap(4.0).center_y();
+    let mut value = well("paint").w(WIDE).pl(5.0).pr(3.0);
+    let mut percent = None;
     if gradient {
         let name = if p.kind == "radial" { "Radial gradient" } else { "Linear gradient" };
-        out = out.child(well("gradient-name").grow(1.0).min_w(0.0).child(text(name).font(BODY).color(ui::zinc_700())));
+        value = value.pl(8.0).child(text(name).font(BODY).color(ui::ink()).grow(1.0).min_w(0.0));
     } else {
         let hex = field_input(
             s,
@@ -498,7 +590,7 @@ fn paint_row(s: &State, ids: &Ids, kind: &'static str, i: usize, p: &Paint) -> E
                 }
             },
         );
-        let percent = field_input(
+        let input = field_input(
             s,
             &format!("alpha-{kind}-{i}-{id}"),
             "Opacity",
@@ -510,19 +602,18 @@ fn paint_row(s: &State, ids: &Ids, kind: &'static str, i: usize, p: &Paint) -> E
                 }
             },
         );
-        out = out
-            .child(swatch(s, ids, kind, i, None, &p.color))
-            .child(well("hex").px(6.0).grow(1.0).min_w(0.0).child(hex))
-            .child(well("alpha").w(56.0).px(6.0).gap(2.0).child(percent).child(text("%").font(SMALL).color(ui::zinc_400())));
+        value = value.child(swatch(s, ids, kind, i, None, &p.color)).child(hex);
+        let sign = text("%").font(BODY).color(ui::mid());
+        percent = Some(well("alpha").w(NARROW).px(6.0).gap(0.0).child(input).child(sign));
     }
     if kind == "fills" {
         let p = p.clone();
         let (help, glyph) = match (gradient, p.kind.as_str()) {
-            (false, _) => ("Switch to a linear gradient", &icons::GRADIENT),
+            (false, _) => ("Switch to a linear gradient", &icons::SOLID),
             (true, "linear") => ("Switch to a radial gradient", &icons::GRADIENT),
             _ => ("Switch to a flat color", &icons::RADIAL),
         };
-        out = out.child(icon_button("gradient", glyph, help, gradient, move |s, _| {
+        value = value.child(icon_button("gradient", glyph, help, false, move |s, _| {
             s.end_picking();
             match (gradient, p.kind.as_str()) {
                 (false, _) => {
@@ -532,12 +623,14 @@ fn paint_row(s: &State, ids: &Ids, kind: &'static str, i: usize, p: &Paint) -> E
                 (true, "linear") => set_stops(s, &for_gradient, i, "radial", p.angle, &p.stops, false),
                 _ => each(s, &for_gradient, |e, id| e.update_paint(id, kind, i, &p.stops[0].color, p.opacity)),
             }
-        }));
+        }).size(20.0, 20.0));
     }
-    out.child(icon_button("remove", &icons::MINUS, "Remove", false, move |s, _| {
+    let remove = remove_button(move |s| {
         s.end_picking();
         each(s, &for_remove, |e, id| e.remove_paint(id, kind, i));
-    }))
+    });
+    let percent = percent.unwrap_or_else(|| el().w(NARROW));
+    row().key(format!("{kind}-{i}")).gap(GAP).center_y().child(value).child(percent).child(remove)
 }
 
 fn set_stops(s: &mut State, ids: &[u32], i: usize, kind: &str, angle: f64, stops: &[GradientStop], live: bool) {
@@ -551,7 +644,7 @@ fn set_stops(s: &mut State, ids: &[u32], i: usize, kind: &str, angle: f64, stops
 
 fn stops_row(s: &State, ids: &Ids, i: usize, p: &Paint) -> El {
     let id = ids[0];
-    let mut out = row().key(format!("stops-{i}")).gap(6.0).center_y();
+    let mut out = row().key(format!("stops-{i}")).gap(GAP).center_y();
     for si in [0, p.stops.len() - 1] {
         let stop = &p.stops[si];
         let (paint, all) = (p.clone(), ids.clone());
@@ -568,9 +661,8 @@ fn stops_row(s: &State, ids: &Ids, i: usize, p: &Paint) -> El {
                 }
             },
         );
-        out = out
-            .child(swatch(s, ids, "fills", i, Some(si), &stop.color))
-            .child(well(&format!("stop-well-{si}")).grow(1.0).min_w(0.0).child(hex));
+        let color = swatch(s, ids, "fills", i, Some(si), &stop.color);
+        out = out.child(well(&format!("stop-well-{si}")).pl(5.0).grow(1.0).min_w(0.0).child(color).child(hex));
     }
     out
 }
@@ -601,8 +693,8 @@ pub fn picker(s: &State, kit: &Kit, cx: &mut Cx<State>) -> Option<El> {
             .w(PICKER)
             .padding(12.0)
             .radius(10.0)
-            .fill(ui::white())
-            .border(1.0, ui::zinc_200())
+            .fill(ui::panel())
+            .border(1.0, ui::line())
             .shadow(8.0, 24.0, rune::Color::BLACK.alpha(0.12))
             .hit()
             .on_escape(|s: &mut State, tx: &mut Tx| {
@@ -669,7 +761,7 @@ fn char_looks(s: &State, n: &Node) -> Vec<CharStyle> {
 
 fn type_sections(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
     // Font, weight and size follow the characters selected while typing.
-    let part = s.selected_characters();
+    let part_of = s.selected_characters();
     let looks: Vec<(&Node, Vec<CharStyle>)> = nodes.iter().map(|n| (*n, char_looks(s, n))).collect();
     let each_look = |f: &dyn Fn(&Node, &CharStyle) -> String| {
         let mut all = looks.iter().flat_map(|(n, looks)| looks.iter().map(|c| f(n, c)));
@@ -685,7 +777,7 @@ fn type_sections(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
     }
     let families = families.into_iter().map(|f| (f.clone(), f)).collect();
     let all = ids.clone();
-    let family = select("family", "Font", families, &font, move |s, f, _| match part {
+    let family = select("family", "Font", families, &font, move |s, f, _| match part_of {
         Some(_) => s.restyle(all[0], |e, start, len| e.set_span_family(all[0], start, len, f)),
         None => each(s, &all, |e, id| e.set_font_family(id, f)),
     });
@@ -696,7 +788,7 @@ fn type_sections(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
     let all = ids.clone();
     let weight = select("weight", "Font weight", weights, &weight, move |s, w, _| {
         let Ok(w) = w.parse::<u16>() else { return };
-        match part {
+        match part_of {
             Some(_) => s.restyle(all[0], |e, start, len| e.set_span_weight(all[0], start, len, w)),
             None => each(s, &all, |e, id| {
                 e.set_field(id, "fontWeight", f64::from(w));
@@ -706,8 +798,8 @@ fn type_sections(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
             }),
         }
     });
-    let size = match part {
-        None => Num::new("S", "Font size", "fontSize", nodes.iter().map(|n| n.font_size).collect()).min(1.0).build(s, ids),
+    let size = match part_of {
+        None => Num::new("Font size", "Font size", "fontSize", nodes.iter().map(|n| n.font_size).collect()).min(1.0).build(s, ids),
         Some(_) => {
             let shown = each_look(&|n, c| number(c.size_in(n)));
             let id = ids[0];
@@ -716,41 +808,34 @@ fn type_sections(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
                     s.restyle(id, |e, start, len| e.set_span_size(id, start, len, v.clamp(1.0, 400.0)));
                 }
             });
-            well("span-size").grow(1.0).min_w(0.0).child(text("S").font(SMALL).color(ui::zinc_400())).child(input)
+            labeled("size-row", "Font size", [well("span-size").w(CELL).child(input)])
         }
     };
     let style = |i, style: &'static str, help| {
         let all = ids.clone();
         let on = ids.iter().all(|&id| s.is_styled(id, style));
-        icon_button(style, i, help, on, move |s, tx| {
+        part(style, i, help, on, move |s, tx| {
             s.toggle_style(&all, style);
             if s.typing.is_some() {
                 tx.focus(typing::KEY, false);
             }
         })
     };
-    let title = if part.is_some() { "Selected characters" } else { "Text" };
-    let mut letters = section("type", title, None).child(row().key("family-row").child(family));
+    let mut letters = vec![labeled("family-row", "Font", [family])];
     if font != MIXED && !s.families.contains(&font) && s.families.len() > 1 {
         let missing = format!("{font} isn't installed on this computer.");
-        letters = letters.child(text(missing).font(SMALL).color(ui::zinc_500()).wrap());
+        letters.push(text(missing).font(BODY).color(ui::mid()).wrap());
     }
-    letters = letters.child(
-        pair("weight-row")
-            .center_y()
-            .child(weight)
-            .child(style(&icons::BOLD, "bold", "Bold"))
-            .child(style(&icons::ITALIC, "italic", "Italic")),
-    );
+    let styles = [style(&icons::BOLD, "bold", "Bold"), style(&icons::ITALIC, "italic", "Italic")];
+    letters.extend([labeled("weight-row", "Weight", [weight]), labeled("style-row", "Style", [buttons("styles", styles)]), size]);
     let values = |f: &dyn Fn(&Node) -> f64| nodes.iter().map(|n| f(n)).collect::<Vec<f64>>();
-    let line = Num::new("LH", "Line height", "lineHeight", values(&|n| n.line_height)).min(0.1).percent();
-    let spacing = Num::new("LS", "Letter spacing", "letterSpacing", values(&|n| n.letter_spacing)).percent();
-    let Some(_) = part else {
-        letters = letters
-            .child(pair("size-row").child(size).child(line.build(s, ids)))
-            .child(pair("spacing-row").child(spacing.build(s, ids)).child(fit(nodes, ids)));
-        return vec![letters.child(alignment(nodes, ids))];
-    };
+    let line = Num::new("Line height", "Line height", "lineHeight", values(&|n| n.line_height)).min(0.1).percent();
+    let spacing = Num::new("Spacing", "Letter spacing", "letterSpacing", values(&|n| n.letter_spacing)).percent();
+    let whole = [line.build(s, ids), spacing.build(s, ids), alignment(nodes, ids), fit(nodes, ids)];
+    if part_of.is_none() {
+        letters.extend(whole);
+        return vec![section("type", "Text", None, letters)];
+    }
     let n = nodes[0];
     let color = each_look(&|n, c| match &c.color {
         c if c.is_empty() => n.fills.first().map_or("#000000".into(), |f| f.color.clone()),
@@ -763,19 +848,12 @@ fn type_sections(s: &State, nodes: &[&Node], ids: &Ids) -> Vec<El> {
             s.restyle(id, |e, start, len| e.set_span_color(id, start, len, &c));
         }
     });
-    letters = letters.child(pair("size-row").child(size).child(blank())).child(
-        row()
-            .key("span-color")
-            .gap(4.0)
-            .center_y()
-            .child(swatch(s, ids, "span", 0, None, &color))
-            .child(well("hex").px(6.0).grow(1.0).min_w(0.0).child(hex)),
-    );
-    let whole = section("paragraph", "Text", None)
-        .child(pair("spacing-row").child(line.build(s, ids)).child(spacing.build(s, ids)))
-        .child(row().key("fit-row").child(fit(nodes, ids)))
-        .child(alignment(nodes, ids));
-    vec![letters, whole]
+    let color = swatch(s, ids, "span", 0, None, &color);
+    letters.push(labeled("span-color", "Color", [well("hex").pl(5.0).w(WIDE).child(color).child(hex)]));
+    vec![
+        section("type", "Selected characters", None, letters),
+        section("paragraph", "Text", None, whole.into()),
+    ]
 }
 
 /// How the box follows the text.
@@ -783,101 +861,88 @@ fn fit(nodes: &[&Node], ids: &Ids) -> El {
     let now = shared(nodes, |n| n.text_fit);
     let button = |i, fit: TextFit, name: &'static str, help| {
         let ids = ids.clone();
-        icon_button(name, i, help, now == Some(fit), move |s, _| each(s, &ids, |e, id| e.set_text_fit(id, name)))
+        part(name, i, help, now == Some(fit), move |s, _| each(s, &ids, |e, id| e.set_text_fit(id, name)))
     };
-    row()
-        .key("fit")
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(2.0)
-        .center_y()
-        .child(button(&icons::FIT_WIDTH, TextFit::Width, "width", "As wide as the text"))
-        .child(button(&icons::FIT_HEIGHT, TextFit::Height, "height", "As high as the text"))
-        .child(button(&icons::RECT, TextFit::Fixed, "fixed", "A size of its own"))
+    labeled("fit-row", "Box", [buttons("fit", [
+        button(&icons::FIT_WIDTH, TextFit::Width, "width", "As wide as the text"),
+        button(&icons::FIT_HEIGHT, TextFit::Height, "height", "As high as the text"),
+        button(&icons::RECT, TextFit::Fixed, "fixed", "A size of its own"),
+    ])])
 }
 
 fn alignment(nodes: &[&Node], ids: &Ids) -> El {
     let (h, v) = (shared(nodes, |n| n.text_align.clone()), shared(nodes, |n| n.text_valign.clone()));
     let align = |i, to: &'static str, help| {
         let ids = ids.clone();
-        icon_button(to, i, help, h.as_deref() == Some(to), move |s, _| each(s, &ids, |e, id| e.set_text_align(id, to)))
+        part(to, i, help, h.as_deref() == Some(to), move |s, _| each(s, &ids, |e, id| e.set_text_align(id, to)))
     };
     let valign = |i, to: &'static str, help| {
         let ids = ids.clone();
-        icon_button(to, i, help, v.as_deref() == Some(to), move |s, _| each(s, &ids, |e, id| e.set_text_valign(id, to)))
+        part(to, i, help, v.as_deref() == Some(to), move |s, _| each(s, &ids, |e, id| e.set_text_valign(id, to)))
     };
-    row()
-        .key("text-align")
-        .justify_between()
-        .child(
-            row()
-                .key("h")
-                .gap(2.0)
-                .child(align(&icons::ALIGN_LEFT, "left", "Align text left"))
-                .child(align(&icons::ALIGN_HCENTER, "center", "Center text"))
-                .child(align(&icons::ALIGN_RIGHT, "right", "Align text right")),
-        )
-        .child(
-            row()
-                .key("v")
-                .gap(2.0)
-                .child(valign(&icons::ALIGN_TOP, "top", "Align text to the top"))
-                .child(valign(&icons::ALIGN_VCENTER, "middle", "Center text vertically"))
-                .child(valign(&icons::ALIGN_BOTTOM, "bottom", "Align text to the bottom")),
-        )
+    let across = buttons("h", [
+        align(&icons::TEXT_LEFT, "left", "Align text left"),
+        align(&icons::TEXT_CENTER, "center", "Center text"),
+        align(&icons::TEXT_RIGHT, "right", "Align text right"),
+    ]);
+    let down = buttons("v", [
+        valign(&icons::TEXT_TOP, "top", "Align text to the top"),
+        valign(&icons::TEXT_MIDDLE, "middle", "Center text vertically"),
+        valign(&icons::TEXT_BOTTOM, "bottom", "Align text to the bottom"),
+    ]);
+    labeled("text-align", "Paragraph", [across, down])
 }
 
 fn exports(nodes: &[&Node]) -> El {
     let ids: Ids = nodes.iter().map(|n| n.id).collect();
     let add = Rc::new(move |s: &mut State| each(s, &ids, |e, id| e.add_export_preset(id)));
-    let mut out = section("export", "Export", Some(add));
     let (n, id) = (nodes[0], nodes[0].id);
-    let title = if nodes.len() > 1 { format!("Export {} layers…", nodes.len()) } else { "Export…".to_string() };
+    let mut lines = Vec::new();
     if nodes.len() > 1 {
-        return out.child(export_button(title));
+        lines.push(export_button(format!("Export {} layers…", nodes.len()), Cmd::Export));
+    } else {
+        for (i, p) in n.export_presets.iter().enumerate() {
+            let (scale, format) = (p.scale, p.format);
+            let scales = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0].map(|k| (k.to_string(), format!("{k}×"))).to_vec();
+            let formats = ExportFormat::ALL.map(|f| (f.name().to_string(), f.name().to_uppercase())).to_vec();
+            let scale_menu = select(&format!("scale-{i}"), "Scale", scales, &scale.to_string(), move |s, k, _| {
+                s.engine.set_export_preset(id, i, k.parse().unwrap_or(1.0), format.name());
+            });
+            let format_menu = select(&format!("format-{i}"), "Format", formats, format.name(), move |s, f, _| {
+                s.engine.set_export_preset(id, i, scale, f);
+            });
+            let save = icon_button("save", &icons::DOWNLOAD, "Export this size", false, move |s, tx| {
+                s.settle();
+                app::export(s, id, scale, format, tx);
+            });
+            let remove = remove_button(move |s| s.engine.remove_export_preset(id, i));
+            lines.push(
+                row()
+                    .key(format!("preset-{i}"))
+                    .gap(GAP)
+                    .center_y()
+                    .child(scale_menu)
+                    .child(format_menu)
+                    .child(save)
+                    .child(remove),
+            );
+        }
+        lines.push(export_button(format!("Export {}…", n.name), Cmd::Export));
     }
-    for (i, p) in n.export_presets.iter().enumerate() {
-        let (scale, format) = (p.scale, p.format);
-        let scales = [0.5, 1.0, 1.5, 2.0, 3.0, 4.0].map(|k| (k.to_string(), format!("{k}x"))).to_vec();
-        let formats = ExportFormat::ALL
-            .map(|f| (f.name().to_string(), f.name().to_uppercase()))
-            .to_vec();
-        out = out.child(
-            row()
-                .key(format!("preset-{i}"))
-                .gap(6.0)
-                .center_y()
-                .child(select(&format!("scale-{i}"), "Scale", scales, &scale.to_string(), move |s, k, _| {
-                    s.engine.set_export_preset(id, i, k.parse().unwrap_or(1.0), format.name());
-                }))
-                .child(select(&format!("format-{i}"), "Format", formats, format.name(), move |s, f, _| {
-                    s.engine.set_export_preset(id, i, scale, f);
-                }))
-                .child(icon_button("save", &icons::DOWNLOAD, "Export this size", false, move |s, tx| {
-                    s.settle();
-                    app::export(s, id, scale, format, tx);
-                }))
-                .child(icon_button("remove", &icons::MINUS, "Remove", false, move |s, _| {
-                    s.engine.remove_export_preset(id, i);
-                })),
-        );
-    }
-    out.child(export_button(title))
+    section("export", "Export", Some(add), lines)
 }
 
-fn export_button(title: String) -> El {
+fn export_button(title: String, cmd: Cmd) -> El {
     row()
         .key("export-button")
         .h(28.0)
+        .px(8.0)
         .center()
-        .gap(6.0)
-        .radius(6.0)
-        .border(1.0, ui::zinc_200())
-        .color(ui::zinc_700())
-        .hover_fill(ui::zinc_50())
+        .radius(5.0)
+        .border(1.0, ui::line())
+        .hover_fill(ui::ground())
         .keyboard_focus_only()
-        .label("Export")
-        .on_press(|s: &mut State, tx: &mut Tx| run(s, Cmd::Export, tx))
-        .child(icon(&icons::DOWNLOAD, 12.0).color(ui::zinc_700()))
-        .child(text(title).font(BODY).color(ui::zinc_700()))
+        .label(title.clone())
+        .on_press(move |s: &mut State, tx: &mut Tx| run(s, cmd, tx))
+        .child(text(title).font(BODY).color(ui::ink()).truncate().shrink().min_w(0.0))
 }

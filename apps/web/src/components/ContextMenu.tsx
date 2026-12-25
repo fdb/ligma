@@ -41,13 +41,13 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     <div
       ref={ref}
       data-testid="context-menu"
-      className="fixed z-50 max-h-[calc(100vh-8px)] min-w-52 overflow-y-auto rounded-lg border border-zinc-200 bg-white py-1.5 shadow-lg"
+      className="fixed z-50 max-h-[calc(100vh-8px)] min-w-52 overflow-y-auto rounded-lg border border-line bg-panel py-1.5 shadow-lg"
       style={{ left: pos.x, top: pos.y }}
       onContextMenu={(e) => e.preventDefault()}
     >
       {items.map((item, i) =>
         item === "---" ? (
-          <div key={i} className="mx-3 my-1.5 border-t border-zinc-100" />
+          <div key={i} className="mx-3 my-1.5 border-t border-line" />
         ) : (
           <button
             key={i}
@@ -56,7 +56,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
               onClose();
               item.action();
             }}
-            className="flex h-7 w-full items-center justify-between gap-6 px-3 text-left text-[12.5px] text-zinc-700 hover:bg-sky-500 hover:text-white disabled:pointer-events-none disabled:text-zinc-300"
+            className="flex h-7 w-full items-center justify-between gap-6 px-3 text-left text-[12px] text-ink hover:bg-accent hover:text-on-accent disabled:pointer-events-none disabled:text-mid"
           >
             <span>{item.label}</span>
             {item.shortcut && (

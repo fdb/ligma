@@ -464,7 +464,7 @@ export function TextEditorOverlay({
     <>
       <div
         data-testid="text-toolbar"
-        className="absolute z-10 flex items-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 py-1 shadow-md"
+        className="absolute z-10 flex items-center gap-1 rounded-md border border-line bg-panel px-1.5 py-1 shadow-md"
         style={{ left, top: top - 38 }}
         onPointerDown={(e) => {
           // Buttons act on the editor's selection; never steal focus.
@@ -477,29 +477,29 @@ export function TextEditorOverlay({
             key={f}
             title={f === "bold" ? "Bold (⌘B)" : "Italic (⌘I)"}
             onClick={() => toggle(f)}
-            className="flex size-6 items-center justify-center rounded text-[12px] text-zinc-600 hover:bg-zinc-100"
+            className="flex size-6 items-center justify-center rounded text-[12px] text-ink hover:bg-well"
           >
             <span className={f === "bold" ? "font-bold" : "italic"}>
               {f === "bold" ? "B" : "I"}
             </span>
           </button>
         ))}
-        <span className="mx-0.5 h-4 w-px bg-zinc-200" />
+        <span className="mx-0.5 h-4 w-px bg-well" />
         {SPAN_COLORS.map((c) => (
           <button
             key={c || "clear"}
             data-testid={`span-color-${c.replace("#", "") || "clear"}`}
             title={c ? `Color ${c}` : "Clear color"}
             onClick={() => applyToSelection((st) => ({ ...st, color: c }))}
-            className="flex size-6 items-center justify-center rounded hover:bg-zinc-100"
+            className="flex size-6 items-center justify-center rounded hover:bg-well"
           >
             <span
-              className={`block size-3.5 rounded-full ${c ? "" : "border border-zinc-300 bg-white"}`}
+              className={`block size-3.5 rounded-full ${c ? "" : "border border-line bg-panel"}`}
               style={c ? { background: c } : undefined}
             />
           </button>
         ))}
-        <span className="mx-0.5 h-4 w-px bg-zinc-200" />
+        <span className="mx-0.5 h-4 w-px bg-well" />
         <input
           data-testid="span-size"
           type="number"
@@ -517,7 +517,7 @@ export function TextEditorOverlay({
             applyToSelection((st) => ({ ...st, size: Number.isFinite(v) && v > 0 ? v : 0 }));
             editorRef.current?.focus();
           }}
-          className="h-6 w-12 rounded bg-zinc-100 px-1.5 text-[11px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+          className="h-6 w-12 rounded bg-well px-1.5 text-[11px] text-ink outline-none focus:ring-1 focus:ring-accent"
         />
         <select
           data-testid="span-weight"
@@ -532,7 +532,7 @@ export function TextEditorOverlay({
             e.currentTarget.value = "";
             editorRef.current?.focus();
           }}
-          className="h-6 w-20 rounded bg-zinc-100 px-1 text-[11px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+          className="h-6 w-20 rounded bg-well px-1 text-[11px] text-ink outline-none focus:ring-1 focus:ring-accent"
         >
           <option value="">Weight…</option>
           {Object.entries(FONT_WEIGHTS).map(([w, name]) => (
@@ -555,7 +555,7 @@ export function TextEditorOverlay({
             e.currentTarget.value = "";
             editorRef.current?.focus();
           }}
-          className="h-6 w-24 rounded bg-zinc-100 px-1 text-[11px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+          className="h-6 w-24 rounded bg-well px-1 text-[11px] text-ink outline-none focus:ring-1 focus:ring-accent"
         >
           <option value="">Font…</option>
           {FONT_FAMILIES.map((f) => (

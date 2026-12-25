@@ -3,9 +3,9 @@ name: Desktop app
 on:
   push:
     branches: [main]
-    paths: [apps/desktop/**, apps/worker/**, crates/**, .github/workflows/desktop.yml]
+    paths: [apps/desktop/**, apps/worker/**, crates/**, design/**, .github/workflows/desktop.yml]
   pull_request:
-    paths: [apps/desktop/**, apps/worker/**, crates/**, .github/workflows/desktop.yml]
+    paths: [apps/desktop/**, apps/worker/**, crates/**, design/**, .github/workflows/desktop.yml]
 
 permissions:
   contents: read

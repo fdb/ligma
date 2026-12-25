@@ -10,9 +10,9 @@ use rune::{Color, Cx, Drag, El, GrowthSpec, Icon, Phase, ScrollSpec, Tx, col, el
 
 use crate::app::{LayerDrag, State, Zone};
 use crate::icons;
-use crate::ui::{self, BODY, HEADING, field_input};
+use crate::ui::{self, BODY, HEADING, NAME, field_input};
 
-const ROW: f32 = 28.0;
+const ROW: f32 = 26.0;
 
 #[derive(Clone, Copy)]
 struct Row {
@@ -40,9 +40,9 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     let body = if list.is_empty() {
         text("Nothing here yet. Draw a frame (F) or a rectangle (R) to get started.")
             .font(BODY)
-            .color(ui::zinc_500())
+            .color(ui::mid())
             .wrap()
-            .px(16.0)
+            .px(14.0)
     } else {
         let by_index = list.clone();
         col().key("layer-rows").w_full().growth(GrowthSpec::default()).virtual_rows(
@@ -54,15 +54,15 @@ pub fn view(s: &State, _: &mut Cx<State>) -> El {
     };
     col()
         .key("layers")
-        .w(240.0)
+        .w(232.0)
         .h_full()
-        .fill(ui::white())
-        .border_sides([0.0, 1.0, 0.0, 0.0], ui::zinc_200())
-        .child(text("Layers").font(HEADING).color(ui::zinc_500()).px(16.0).pt(14.0).pb(8.0))
-        .child(col().key("layer-scroll").grow(1.0).min_h(0.0).px(8.0).scroll(ScrollSpec::default()).child(body))
+        .fill(ui::panel())
+        .border_sides([0.0, 1.0, 0.0, 0.0], ui::line())
+        .child(row().key("layers-head").h(40.0).px(14.0).center_y().child(text("Layers").font(NAME).color(ui::ink())))
+        .child(col().key("layer-scroll").grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(body))
 }
 
-fn kind_icon(kind: NodeKind) -> &'static Icon {
+pub fn kind_icon(kind: NodeKind) -> &'static Icon {
     match kind {
         NodeKind::Frame => &icons::FRAME,
         NodeKind::Group => &icons::GROUP,
@@ -81,7 +81,8 @@ fn layer(s: &State, list: &Rc<[Row]>, i: usize) -> El {
     let Row { id, depth } = list[i];
     let Some(n) = s.engine.node(id) else { return el().h(ROW) };
     let selected = s.engine.selection().contains(&id);
-    let ink = if selected { ui::sky_800() } else { ui::zinc_700() };
+    let ink = if selected { ui::on_tint() } else { ui::ink() };
+    let font = if depth == 0 { HEADING } else { BODY };
     let key = format!("name-{id}");
 
     let toggle = if n.children.is_empty() {
@@ -98,7 +99,7 @@ fn layer(s: &State, list: &Rc<[Row]>, i: usize) -> El {
                     s.expanded.insert(id);
                 }
             })
-            .child(icon(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 10.0).color(ui::zinc_400()))
+            .child(icon(if open { &icons::CHEVRON_DOWN } else { &icons::CHEVRON_RIGHT }, 12.0).color(ui::mid()))
     };
     let name = if s.renaming == Some(id) {
         field_input(s, &key, "Layer name", n.name.clone(), move |s: &mut State, name| {
@@ -107,19 +108,19 @@ fn layer(s: &State, list: &Rc<[Row]>, i: usize) -> El {
             }
         })
     } else {
-        text(n.name.clone()).font(BODY).color(ink).truncate().grow(1.0).min_w(0.0)
+        text(n.name.clone()).font(font).color(ink).truncate().grow(1.0).min_w(0.0)
     };
     let button = |key: &str, i: &'static Icon, help: &str, show: bool, f: fn(&mut State, u32)| {
         let b = el()
             .key(key.to_string())
-            .size(20.0, 20.0)
+            .size(18.0, 20.0)
             .center()
             .radius(4.0)
             .label(help.to_string())
             .help(help.to_string())
             .keyboard_focus_only()
             .on_press(move |s: &mut State| f(s, id))
-            .child(icon(i, 11.0).color(ui::zinc_400()));
+            .child(icon(i, 13.0).color(ui::mid()));
         if show { b } else { b.group_opacity(0.0, 1.0) }
     };
     let (locked, visible) = (n.locked, n.visible);
@@ -129,13 +130,12 @@ fn layer(s: &State, list: &Rc<[Row]>, i: usize) -> El {
         .h(ROW)
         .gap(6.0)
         .center_y()
-        .pl(6.0 + f32::from(depth) * 14.0)
-        .pr(4.0)
-        .radius(5.0)
+        .pl(8.0 + f32::from(depth) * 16.0)
+        .pr(8.0)
         .label(n.name.clone())
         .hover_group()
         .child(toggle)
-        .child(icon(kind_icon(n.kind), 12.0).color(if selected { ui::sky_500() } else { ui::zinc_400() }))
+        .child(icon(kind_icon(n.kind), 13.0).color(if selected { ui::on_tint() } else { ui::mid() }))
         .child(name)
         .child(button(
             "lock",
@@ -160,12 +160,12 @@ fn layer(s: &State, list: &Rc<[Row]>, i: usize) -> El {
     if !visible {
         r = r.opacity(0.5);
     }
-    r = if selected { r.fill(ui::sky_50()) } else { r.hover_fill(ui::zinc_50()) };
+    r = if selected { r.fill(ui::tint()) } else { r.hover_fill(ui::ground()) };
     if let Some((_, zone)) = s.layer_drag.as_ref().and_then(|d| d.over).filter(|(over, _)| *over == id) {
         r = match zone {
-            Zone::Above => r.border_sides([2.0, 0.0, 0.0, 0.0], ui::sky_500()),
-            Zone::Below => r.border_sides([0.0, 0.0, 2.0, 0.0], ui::sky_500()),
-            Zone::Into => r.fill(ui::sky_50()).border(1.0, ui::sky_400()),
+            Zone::Above => r.border_sides([2.0, 0.0, 0.0, 0.0], ui::select_color()),
+            Zone::Below => r.border_sides([0.0, 0.0, 2.0, 0.0], ui::select_color()),
+            Zone::Into => r.fill(ui::tint()).border(1.0, ui::accent()),
         };
     }
     let list = list.clone();

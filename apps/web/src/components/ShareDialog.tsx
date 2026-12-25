@@ -16,7 +16,7 @@ const LINK_LABELS: Record<LinkRole, string> = {
 };
 
 const select =
-  "h-7 rounded-md border border-zinc-200 bg-white px-1.5 text-[12px] text-zinc-700 outline-none focus:ring-1 focus:ring-sky-400";
+  "h-7 rounded-md border border-line bg-panel px-1.5 text-[12px] text-ink outline-none focus:ring-1 focus:ring-accent";
 
 export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => void }) {
   const session = useSession();
@@ -83,7 +83,7 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-zinc-900/20 pt-24"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-24"
       onPointerDown={(e) => e.target === e.currentTarget && onClose()}
       // Canvas shortcuts listen on window; keep them out of the dialog.
       onKeyDown={(e) => e.key !== "Escape" && e.stopPropagation()}
@@ -94,13 +94,13 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
         role="dialog"
         aria-modal="true"
         aria-label="Share this file"
-        className="w-[26rem] rounded-xl border border-zinc-200 bg-white p-4 shadow-xl outline-none"
+        className="w-[26rem] rounded-xl border border-line bg-panel p-4 shadow-xl outline-none"
       >
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 className="truncate text-[14px] font-semibold text-zinc-900">Share “{doc.name}”</h2>
+          <h2 className="truncate text-[14px] font-semibold text-ink">Share “{doc.name}”</h2>
           <button
             onClick={copyLink}
-            className="h-7 shrink-0 rounded-md px-2 text-[12px] font-semibold text-sky-600 hover:bg-sky-50"
+            className="h-7 shrink-0 rounded-md px-2 text-[12px] font-semibold text-accent hover:bg-tint"
           >
             {copied ? "Link copied" : "Copy link"}
           </button>
@@ -123,7 +123,7 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
                 onChange={(e) => setEmail(e.currentTarget.value)}
                 placeholder="Email address"
                 aria-label="Email address"
-                className="h-7 min-w-0 flex-1 rounded-md bg-zinc-100 px-2 text-[12px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+                className="h-7 min-w-0 flex-1 rounded-md bg-well px-2 text-[12px] text-ink outline-none focus:ring-1 focus:ring-accent"
               />
               <select
                 value={role}
@@ -134,19 +134,19 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
                 <option value="edit">Can edit</option>
                 <option value="view">Can view</option>
               </select>
-              <button className="h-7 rounded-md bg-sky-500 px-3 text-[12px] font-semibold text-white hover:bg-sky-600">
+              <button className="h-7 rounded-md bg-accent px-3 text-[12px] font-semibold text-on-accent hover:brightness-110">
                 Invite
               </button>
             </form>
-            <p className="mt-1.5 text-[11px] text-zinc-400">
+            <p className="mt-1.5 text-[11px] text-mid">
               Ligma doesn't send an email. Send them the link yourself; they sign in with this
               address.
             </p>
 
-            <ul className="my-3 max-h-60 overflow-y-auto border-y border-zinc-100 py-1.5">
+            <ul className="my-3 max-h-60 overflow-y-auto border-y border-line py-1.5">
               <li className="flex h-8 items-center justify-between">
-                <span className="truncate text-zinc-800">{session?.user?.email} (you)</span>
-                <span className="px-1.5 text-[12px] text-zinc-400">Owner</span>
+                <span className="truncate text-ink">{session?.user?.email} (you)</span>
+                <span className="px-1.5 text-[12px] text-mid">Owner</span>
               </li>
               {sharing?.members.map((m) => (
                 <li
@@ -154,7 +154,7 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
                   data-testid="share-member"
                   className="flex h-8 items-center justify-between gap-2"
                 >
-                  <span className="truncate text-zinc-800">{m.email}</span>
+                  <span className="truncate text-ink">{m.email}</span>
                   <select
                     value={m.role}
                     aria-label={`Access for ${m.email}`}
@@ -191,7 +191,7 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
         )}
 
         {!isOwner && (
-          <div className="space-y-3 text-zinc-500">
+          <div className="space-y-3 text-mid">
             <p>
               {LINK_LABELS[doc.link_role]}.
               {doc.expires_at &&
@@ -207,7 +207,7 @@ export function ShareDialog({ doc, onClose }: { doc: DocMeta; onClose: () => voi
           </div>
         )}
         {error && (
-          <p role="alert" className="mt-2 text-[12px] text-rose-600">
+          <p role="alert" className="mt-2 text-[12px] text-danger">
             {error}
           </p>
         )}

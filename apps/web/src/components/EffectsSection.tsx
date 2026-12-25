@@ -2,36 +2,23 @@ import { useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import type { SceneNode, Shadow } from "../types";
 import { ColorPicker } from "./ColorPicker";
-import { Icon } from "./Icon";
 import { NumberField } from "./NumberField";
-import { each, Section, shared, StyleSelect } from "./panel";
+import { each, RemoveButton, Row, Section, shared, StyleSelect } from "./panel";
 
-/** Shadows and blur. */
+/** Shadows. */
 export function EffectsSection({ engine, nodes }: { engine: Engine; nodes: SceneNode[] }) {
   const ids = nodes.map((n) => n.id);
   const shadows = shared(nodes, (n) => n.shadows ?? []);
   return (
     <Section title="Shadow" onAdd={() => each(engine, ids, (id) => engine.add_shadow(id, false))}>
       {shadows === null && (
-        <p className="mb-2 text-[11px] text-zinc-400">
+        <p className="leading-5 text-mid">
           The layers have different shadows. Click + to add one to each.
         </p>
       )}
       {shadows?.map((s, i) => (
         <ShadowRow key={i} engine={engine} ids={ids} index={i} shadow={s} />
       ))}
-      <div className="flex items-center gap-2">
-        <span className="flex-1 text-[12px] text-zinc-500">Layer blur</span>
-        <NumberField
-          label="B"
-          title="Blur the layer itself"
-          values={nodes.map((n) => n.blur ?? 0)}
-          min={0}
-          field="blur"
-          engine={engine}
-          ids={ids}
-        />
-      </div>
     </Section>
   );
 }
@@ -53,9 +40,9 @@ function ShadowRow({
     each(engine, ids, (id) =>
       engine.set_shadow(id, index, JSON.stringify({ ...shadow, ...change })),
     );
-  const field = (label: string, title: string, part: keyof Shadow, more = {}) => (
+  const field = (name: { word?: string; label?: string }, title: string, part: keyof Shadow, more = {}) => (
     <NumberField
-      label={label}
+      {...name}
       title={title}
       values={ids.map(() => shadow[part] as number)}
       field={`shadow.${index}.${part}`}
@@ -65,16 +52,40 @@ function ShadowRow({
     />
   );
   return (
-    <div className="mb-3 flex flex-col gap-1.5" data-testid={`shadow-${index}`}>
-      <div className="flex items-center gap-1.5">
-        <button
-          ref={swatch}
-          title="Edit shadow color"
-          onClick={() => setOpen((o) => !o)}
-          className="size-7 shrink-0 rounded-md border border-zinc-200 bg-white p-0.5"
-        >
-          <span className="block size-full rounded-[4px]" style={{ background: shadow.color }} />
-        </button>
+    <div className="flex flex-col gap-1.5" data-testid={`shadow-${index}`}>
+      <div className="grid grid-cols-[152px_48px_16px] items-center gap-x-2">
+        <div className="relative">
+          <StyleSelect
+            className="pl-7.5"
+            title="Kind of shadow"
+            value={shadow.inner ? "inner" : "drop"}
+            options={{ drop: "Drop shadow", inner: "Inner shadow" }}
+            onChange={(kind) => set({ inner: kind === "inner" })}
+          />
+          <button
+            ref={swatch}
+            title="Edit shadow color"
+            onClick={() => setOpen((o) => !o)}
+            className="absolute top-1.25 left-1.25 size-4 rounded-[3px] shadow-[inset_0_0_0_1px_rgb(128_128_128/0.4)]"
+            style={{ background: shadow.color }}
+          />
+        </div>
+        <NumberField
+          title="Shadow opacity"
+          suffix="%"
+          tight
+          values={ids.map(() => shadow.opacity * 100)}
+          scale={0.01}
+          min={0}
+          max={100}
+          field={`shadow.${index}.opacity`}
+          engine={engine}
+          ids={ids}
+        />
+        <RemoveButton
+          title="Remove shadow"
+          onClick={() => each(engine, ids, (id) => engine.remove_shadow(id, index))}
+        />
         {open && (
           <ColorPicker
             color={shadow.color}
@@ -92,43 +103,13 @@ function ShadowRow({
             onClose={() => setOpen(false)}
           />
         )}
-        <StyleSelect
-          title="Kind of shadow"
-          value={shadow.inner ? "inner" : "drop"}
-          options={{ drop: "Drop shadow", inner: "Inner shadow" }}
-          onChange={(kind) => set({ inner: kind === "inner" })}
-        />
-        <button
-          title="Remove shadow"
-          onClick={() => each(engine, ids, (id) => engine.remove_shadow(id, index))}
-          className="flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700"
-        >
-          <Icon name="minus" size={12} />
-        </button>
       </div>
-      <div className="flex gap-1.5">
-        {field("X", "Shadow offset to the right", "x")}
-        {field("Y", "Shadow offset down", "y")}
-      </div>
-      <div className="flex gap-1.5">
-        {field("B", "Shadow blur", "blur", { min: 0 })}
-        {field("S", "Shadow spread", "spread")}
-      </div>
-      <div className="flex gap-1.5">
-        <NumberField
-          label="O"
-          title="Shadow opacity"
-          suffix="%"
-          values={ids.map(() => shadow.opacity * 100)}
-          scale={0.01}
-          min={0}
-          max={100}
-          field={`shadow.${index}.opacity`}
-          engine={engine}
-          ids={ids}
-        />
-        <span className="flex-1" />
-      </div>
+      <Row label="Offset">
+        {field({ label: "X" }, "Shadow offset to the right", "x")}
+        {field({ label: "Y" }, "Shadow offset down", "y")}
+      </Row>
+      <Row>{field({ word: "Blur" }, "Shadow blur", "blur", { min: 0 })}</Row>
+      <Row>{field({ word: "Spread" }, "Shadow spread", "spread")}</Row>
     </div>
   );
 }

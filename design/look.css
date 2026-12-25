@@ -1,0 +1,39 @@
+/* The colors of Ligma, for the web and the desktop app. The web app loads this
+ * file as it is. Rust reads it in crates/ligma-editor/src/theme.rs, which takes
+ * one `--name: #rrggbb;` per line. A name must be in both blocks. */
+
+:root {
+  --panel: #ffffff; /* what panels, menus and dialogs are made of */
+  --canvas: #ebecee; /* the space around the artwork */
+  --well: #f2f3f5; /* what a value sits in */
+  --raised: #ffffff; /* the chosen one of a few buttons in a well */
+  --line: #e2e3e6; /* between sections */
+  --ink: #1a1c20;
+  --mid: #5d6169; /* labels and what matters less */
+  --accent: #0b63c5; /* the main button, and links */
+  --on-accent: #ffffff;
+  --tint: #e3effc; /* behind what is selected */
+  --on-tint: #0a4f9e;
+  --danger: #c22f2f;
+  --select: #2b8cf0; /* outlines on the canvas */
+  --select-soft: #7dbbf8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --panel: #232428;
+    --canvas: #17181a;
+    --well: #2f3136;
+    --raised: #484b52;
+    --line: #36383d;
+    --ink: #ecedf0;
+    --mid: #a2a6ae;
+    --accent: #5cb0ff;
+    --on-accent: #0c1a29;
+    --tint: #1f3a57;
+    --on-tint: #b9dcff;
+    --danger: #ff8a80;
+    --select: #2b8cf0;
+    --select-soft: #7dbbf8;
+  }
+}

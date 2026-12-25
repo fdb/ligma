@@ -14,15 +14,15 @@ export function ConflictList({ engine, scene }: { engine: Engine; scene: Scene }
     <section
       aria-label="Conflicts"
       data-testid="conflicts"
-      className="absolute top-14 left-1/2 z-40 w-96 -translate-x-1/2 rounded-lg border border-zinc-200 bg-white text-[12px] shadow-lg"
+      className="absolute top-14 left-1/2 z-40 w-96 -translate-x-1/2 rounded-lg border border-line bg-panel text-[12px] shadow-lg"
     >
-      <div className="flex items-center justify-between gap-3 border-b border-zinc-100 px-3 py-2">
-        <h2 className="font-semibold text-zinc-900">
+      <div className="flex items-center justify-between gap-3 border-b border-line px-3 py-2">
+        <h2 className="font-semibold text-ink">
           Merged, {count} {count === 1 ? "conflict" : "conflicts"}
         </h2>
         <button
           onClick={() => engine.dismiss_conflicts()}
-          className="font-medium text-sky-600 hover:text-sky-700"
+          className="font-medium text-accent hover:text-on-tint"
         >
           Keep all as they are
         </button>
@@ -34,9 +34,9 @@ export function ConflictList({ engine, scene }: { engine: Engine; scene: Scene }
               disabled={!c.id}
               title={c.id ? "Select this layer" : undefined}
               onClick={() => engine.select(c.id, false)}
-              className="mb-1 max-w-full truncate text-zinc-500 enabled:hover:text-sky-600"
+              className="mb-1 max-w-full truncate text-mid enabled:hover:text-accent"
             >
-              <span className="font-medium text-zinc-800">{c.name}</span> {c.what}
+              <span className="font-medium text-ink">{c.name}</span> {c.what}
             </button>
             <div className="grid grid-cols-2 gap-1.5">
               <Side
@@ -72,12 +72,12 @@ function Side({ label, value, current, onPick }: SideProps) {
     <button
       onClick={onPick}
       title={value}
-      className={`min-w-0 rounded-md border px-2 py-1 text-left hover:border-sky-400 ${
-        current ? "border-sky-300 bg-sky-50" : "border-zinc-200"
+      className={`min-w-0 rounded-md border px-2 py-1 text-left hover:border-accent ${
+        current ? "border-accent bg-tint" : "border-line"
       }`}
     >
-      <span className="block font-medium text-zinc-700">{label}</span>
-      <span className="block truncate text-[11px] text-zinc-500">{value}</span>
+      <span className="block font-medium text-ink">{label}</span>
+      <span className="block truncate text-[11px] text-mid">{value}</span>
     </button>
   );
 }

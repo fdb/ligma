@@ -60,24 +60,24 @@ export function CommentsLayer({ scene, comments, mode, onExitMode, onAdd, onReso
       {open && (
         <div
           data-testid="comment-popover"
-          className="absolute z-30 w-56 rounded-lg border border-zinc-200 bg-white p-3 shadow-xl"
+          className="absolute z-30 w-56 rounded-lg border border-line bg-panel p-3 shadow-xl"
           style={toScreen(open.x + 8 / scene.zoom, open.y)}
         >
           <div className="mb-1 flex items-center gap-1.5">
             <span className="size-2 rounded-full" style={{ background: open.color }} />
-            <span className="text-[11px] font-semibold text-zinc-700">{open.author}</span>
-            <span className="text-[10px] text-zinc-400">
+            <span className="text-[11px] font-semibold text-ink">{open.author}</span>
+            <span className="text-[10px] text-mid">
               {open.created_at.replace(/:\d+$/, "")}
             </span>
           </div>
-          <p className="text-[12px] leading-5 whitespace-pre-wrap text-zinc-800">{open.body}</p>
+          <p className="text-[12px] leading-5 whitespace-pre-wrap text-ink">{open.body}</p>
           {onResolve && (
             <button
               onClick={() => {
                 onResolve(open.id);
                 setOpenId(null);
               }}
-              className="mt-2 h-6 rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:border-sky-300 hover:text-sky-700"
+              className="mt-2 h-6 rounded-md border border-line px-2 text-[11px] font-medium text-ink hover:border-accent hover:text-on-tint"
             >
               Resolve
             </button>
@@ -87,7 +87,7 @@ export function CommentsLayer({ scene, comments, mode, onExitMode, onAdd, onReso
 
       {draft && (
         <div
-          className="absolute z-30 w-60 rounded-lg border border-zinc-200 bg-white p-2 shadow-xl"
+          className="absolute z-30 w-60 rounded-lg border border-line bg-panel p-2 shadow-xl"
           style={toScreen(draft.x, draft.y)}
         >
           <textarea
@@ -105,7 +105,7 @@ export function CommentsLayer({ scene, comments, mode, onExitMode, onAdd, onReso
               }
               e.stopPropagation();
             }}
-            className="w-full resize-none rounded-md bg-zinc-100 px-2 py-1.5 text-[12px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+            className="w-full resize-none rounded-md bg-well px-2 py-1.5 text-[12px] text-ink outline-none focus:ring-1 focus:ring-accent"
           />
           <div className="mt-1.5 flex justify-end gap-1.5">
             <button
@@ -113,7 +113,7 @@ export function CommentsLayer({ scene, comments, mode, onExitMode, onAdd, onReso
                 setDraft(null);
                 onExitMode();
               }}
-              className="h-6 rounded-md px-2 text-[11px] text-zinc-500 hover:bg-zinc-100"
+              className="h-6 rounded-md px-2 text-[11px] text-mid hover:bg-well"
             >
               Cancel
             </button>
@@ -129,7 +129,7 @@ export function CommentsLayer({ scene, comments, mode, onExitMode, onAdd, onReso
                 setDraft(null);
                 onExitMode();
               }}
-              className="h-6 rounded-md bg-sky-500 px-2.5 text-[11px] font-semibold text-white hover:bg-sky-600"
+              className="h-6 rounded-md bg-accent px-2.5 text-[11px] font-semibold text-on-accent hover:brightness-110"
             >
               Post
             </button>

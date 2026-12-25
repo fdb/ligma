@@ -33,6 +33,7 @@ mod overlay;
 mod resize;
 mod spacing;
 mod sync;
+pub mod theme;
 
 use fit::rewrite;
 use resize::{Grip, settle_box};
@@ -459,6 +460,8 @@ pub struct Engine {
     pan_x: f64,
     pan_y: f64,
     zoom: f64,
+    /// Whether the app is dark, for what is drawn around the artwork.
+    dark: Cell<bool>,
     drag: Drag,
     pen: Option<PenState>,
     path_edit: Option<PathEdit>,
@@ -524,6 +527,7 @@ impl Engine {
             conflicts: Vec::new(),
             merges: Vec::new(),
             forgotten_merges: 0,
+            dark: Cell::new(false),
             generation: 0,
             doc_generation: 0,
         }
@@ -1802,31 +1806,36 @@ impl Engine {
         self.touch();
     }
 
+    /// Fits the canvas to a light or a dark app from the next time it is drawn.
+    pub fn set_dark(&self, dark: bool) {
+        self.dark.set(dark);
+    }
+
     pub fn zoom(&self) -> f64 {
         self.zoom
     }
 
     pub fn zoom_to_fit(&mut self, vw: f64, vh: f64) {
-        if self.nodes.is_empty() {
-            self.pan_x = vw / 2.0;
-            self.pan_y = vh / 2.0;
-            self.zoom = 1.0;
-        } else {
-            let boxes: Vec<(f64, f64, f64, f64)> =
-                self.nodes.iter().map(|n| n.world_aabb()).collect();
-            let min_x = boxes.iter().map(|b| b.0).fold(f64::MAX, f64::min);
-            let min_y = boxes.iter().map(|b| b.1).fold(f64::MAX, f64::min);
-            let max_x = boxes.iter().map(|b| b.2).fold(f64::MIN, f64::max);
-            let max_y = boxes.iter().map(|b| b.3).fold(f64::MIN, f64::max);
-            let (bw, bh) = ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
-            let margin = 64.0;
-            self.zoom = ((vw - margin * 2.0) / bw)
-                .min((vh - margin * 2.0) / bh)
-                .clamp(0.05, 4.0);
-            self.pan_x = (vw - bw * self.zoom) / 2.0 - min_x * self.zoom;
-            self.pan_y = (vh - bh * self.zoom) / 2.0 - min_y * self.zoom;
-        }
+        (self.zoom, self.pan_x, self.pan_y) =
+            self.fit(vw, vh, 64.0, 0.05).unwrap_or((1.0, vw / 2.0, vh / 2.0));
         self.touch();
+    }
+
+    /// The zoom, `least` or more, and the pan that show all layers in the
+    /// middle of a view.
+    fn fit(&self, vw: f64, vh: f64, margin: f64, least: f64) -> Option<(f64, f64, f64)> {
+        let boxes: Vec<_> = self.nodes.iter().map(|n| n.world_aabb()).collect();
+        if boxes.is_empty() {
+            return None;
+        }
+        let min_x = boxes.iter().map(|b| b.0).fold(f64::MAX, f64::min);
+        let min_y = boxes.iter().map(|b| b.1).fold(f64::MAX, f64::min);
+        let max_x = boxes.iter().map(|b| b.2).fold(f64::MIN, f64::max);
+        let max_y = boxes.iter().map(|b| b.3).fold(f64::MIN, f64::max);
+        let (bw, bh) = ((max_x - min_x).max(1.0), (max_y - min_y).max(1.0));
+        let zoom =
+            ((vw - margin * 2.0) / bw).min((vh - margin * 2.0) / bh).clamp(least, 4.0);
+        Some((zoom, (vw - bw * zoom) / 2.0 - min_x * zoom, (vh - bh * zoom) / 2.0 - min_y * zoom))
     }
 
     // ----- selection -----

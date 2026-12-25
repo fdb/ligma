@@ -1,8 +1,9 @@
-//! Colors and small controls shared by the panels: zinc grays with a sky
-//! accent, as in the web app.
+//! Colors and small controls shared by the panels, the same as in the web app.
 
+use std::cell::Cell;
 use std::rc::Rc;
 
+use ligma_editor::theme::theme;
 use rune::tok::TextStyle;
 use rune::{Color, El, Icon, InputPress, Key, PopupMenu, TextEdit, Tx, col, el, icon, row, text, text_input};
 
@@ -11,44 +12,74 @@ use crate::icons;
 
 pub const BODY: TextStyle = TextStyle::new(12.0, 400.0);
 pub const SMALL: TextStyle = TextStyle::new(11.0, 400.0);
-pub const HEADING: TextStyle = TextStyle::new(11.0, 600.0);
+pub const HEADING: TextStyle = TextStyle::new(12.0, 600.0);
+pub const NAME: TextStyle = TextStyle::new(13.0, 600.0);
+
+/// How high a well is, and how round.
+pub const WELL: f32 = 26.0;
+const RADIUS: f32 = 5.0;
+
+thread_local! {
+    static DARK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Picks the light or the dark colors for all that is built from now on.
+pub fn set_dark(dark: bool) {
+    DARK.set(dark);
+}
 
 macro_rules! palette {
-    ($($name:ident $hex:literal)*) => {
-        $(pub fn $name() -> Color { rune::hex($hex).unwrap_or(Color::BLACK) })*
+    ($($name:ident $from:ident)*) => {
+        $(pub fn $name() -> Color { rune::hex(theme(DARK.get()).$from).unwrap_or(Color::BLACK) })*
     };
 }
 
+// What each is for is in `design/look.css`.
 palette! {
-    white "#ffffff"
-    zinc_50 "#fafafa"
-    zinc_100 "#f4f4f5"
-    zinc_200 "#e4e4e7"
-    zinc_300 "#d4d4d8"
-    zinc_400 "#a1a1aa"
-    zinc_500 "#71717a"
-    zinc_700 "#3f3f46"
-    zinc_800 "#27272a"
-    red_600 "#dc2626"
-    sky_50 "#f0f9ff"
-    sky_400 "#38bdf8"
-    sky_500 "#0ea5e9"
-    sky_600 "#0284c7"
-    sky_800 "#075985"
+    panel panel
+    ground well
+    raised raised
+    line line
+    ink ink
+    mid mid
+    accent accent
+    on_accent on_accent
+    tint tint
+    on_tint on_tint
+    danger danger
+    select_color select
 }
 
-/// A titled block of a panel, with an optional + button.
-pub fn section(key: &str, title: &str, add: Option<Rc<dyn Fn(&mut State)>>) -> El {
-    let mut head = row()
-        .key("head")
-        .h(20.0)
-        .center_y()
-        .justify_between()
-        .child(text(title.to_string()).font(HEADING).color(zinc_500()).truncate().shrink().min_w(0.0));
+/// How wide one of the three places in a line of a panel is: what it is in
+/// words, and two controls.
+pub const CELL: f32 = 72.0;
+pub const GAP: f32 = 8.0;
+
+/// A titled block of a panel, with an optional + button. Without lines it is
+/// only as high as its title.
+pub fn section(key: &str, title: &str, add: Option<Rc<dyn Fn(&mut State)>>, lines: Vec<El>) -> El {
+    let mut head =
+        row().key("head").h(28.0).center_y().justify_between().child(text(title.to_string()).font(HEADING).color(ink()));
     if let Some(add) = add {
-        head = head.child(icon_button(&format!("add-{key}"), &icons::PLUS, &format!("Add {}", title.to_lowercase()), false, move |s, _| add(s)));
+        let help = format!("Add {}", title.to_lowercase());
+        head = head.child(icon_button(&format!("add-{key}"), &icons::PLUS, &help, false, move |s, _| add(s)).mr(-5.0));
     }
-    col().key(key.to_string()).w_full().px(16.0).py(12.0).gap(8.0).border_sides([0.0, 0.0, 1.0, 0.0], zinc_100()).child(head)
+    col()
+        .key(key.to_string())
+        .w_full()
+        .px(14.0)
+        .pt(6.0)
+        .pb(if lines.is_empty() { 6.0 } else { 12.0 })
+        .gap(6.0)
+        .border_sides([1.0, 0.0, 0.0, 0.0], line())
+        .child(head)
+        .children(lines)
+}
+
+/// What it is in words, then its controls.
+pub fn labeled(key: &str, label: &str, controls: impl IntoIterator<Item = El>) -> El {
+    let label = text(label.to_string()).font(BODY).color(mid()).w(CELL).truncate();
+    row().key(key.to_string()).h(WELL).gap(GAP).center_y().child(label).children(controls)
 }
 
 pub fn icon_button(
@@ -58,21 +89,30 @@ pub fn icon_button(
     on: bool,
     f: impl Fn(&mut State, &mut Tx) + 'static,
 ) -> El {
-    let ink = if on { sky_600() } else { zinc_500() };
-    let e = el()
-        .key(key.to_string())
-        .size(24.0, 24.0)
-        .center()
-        .radius(5.0)
-        .label(help.to_string())
-        .help(help.to_string())
-        .keyboard_focus_only()
-        .on_press(move |s: &mut State, tx: &mut Tx| {
+    let e = pressable(key, help, f).size(24.0, 24.0).radius(5.0);
+    let e = e.child(icon(i, 14.0).color(if on { on_tint() } else { mid() }));
+    if on { e.fill(tint()) } else { e.hover_fill(ground()) }
+}
+
+fn pressable(key: &str, help: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().key(key.to_string()).center().label(help.to_string()).help(help.to_string()).keyboard_focus_only().on_press(
+        move |s: &mut State, tx: &mut Tx| {
             s.commit_field();
             f(s, tx);
-        })
-        .child(icon(i, 14.0).color(ink));
-    if on { e.fill(sky_50()) } else { e.hover_fill(zinc_100()) }
+        },
+    )
+}
+
+/// A few buttons in one well.
+pub fn buttons(key: &str, list: impl IntoIterator<Item = El>) -> El {
+    row().key(key.to_string()).w(CELL).h(WELL).padding(2.0).center_y().radius(RADIUS).fill(ground()).children(list)
+}
+
+/// One of `buttons`.
+pub fn part(key: &str, i: &'static Icon, help: &str, on: bool, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let e = pressable(key, help, f).grow(1.0).min_w(0.0).h(WELL - 4.0).radius(4.0);
+    let e = e.child(icon(i, 14.0).color(if on { ink() } else { mid() }));
+    if on { e.fill(raised()).border(1.0, Color::BLACK.alpha(0.08)) } else { e.hover_fill(raised().alpha(0.6)) }
 }
 
 /// A button of a dialog. The main one also answers Return.
@@ -84,21 +124,21 @@ pub fn button(key: &str, title: &str, main: bool, f: impl Fn(&mut State, &mut Tx
         .center()
         .radius(6.0)
         .on_press(f)
-        .child(text(title.to_string()).font(BODY).color(if main { white() } else { zinc_800() }));
-    if main { b.fill(sky_600()).default_button() } else { b.border(1.0, zinc_300()).hover_fill(zinc_50()) }
+        .child(text(title.to_string()).font(BODY).color(if main { on_accent() } else { ink() }));
+    if main { b.fill(accent()).default_button() } else { b.border(1.0, line()).hover_fill(ground()) }
 }
 
-/// The rounded gray box inputs sit in.
+/// The rounded box that a value sits in.
 pub fn well(key: &str) -> El {
     row()
         .key(key.to_string())
-        .h(28.0)
+        .h(WELL)
         .px(8.0)
         .gap(6.0)
         .center_y()
-        .radius(6.0)
-        .fill(zinc_100())
-        .focus_within_ring(1.0, 0.0, sky_400())
+        .radius(RADIUS)
+        .fill(ground())
+        .focus_within_ring(1.0, 0.0, accent())
 }
 
 /// A one-line input showing `value` until it is edited. `commit` gets what
@@ -133,7 +173,7 @@ pub fn field_input(
         .single_line()
         .grow(1.0)
         .min_w(0.0)
-        .color(zinc_800())
+        .color(ink())
         .select_all_on_focus(true)
         .on_edit(move |s: &mut State| {
             open(s);
@@ -194,7 +234,7 @@ pub fn select(
         .grow(1.0)
         .min_w(0.0)
         .justify_between()
-        .hover(Color::BLACK.alpha(0.04))
+        .hover(ink().alpha(0.05))
         .keyboard_focus_only()
         .on_press(move |s: &mut State, tx: &mut Tx| {
             s.commit_field();
@@ -205,8 +245,8 @@ pub fn select(
                 }
             });
         })
-        .child(text(shown).font(BODY).color(zinc_800()).truncate().shrink().min_w(0.0))
-        .child(icon(&icons::CHEVRON_DOWN, 10.0).color(zinc_400()))
+        .child(text(shown).font(BODY).color(ink()).truncate().shrink().min_w(0.0))
+        .child(icon(&icons::CHEVRON_DOWN, 12.0).color(mid()))
 }
 
 /// A number as short as it can be shown without hiding a real difference.

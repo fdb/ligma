@@ -74,6 +74,9 @@ const findKind = (nodes: any[], id: number): string | null => {
   return null;
 };
 
+/** The color around the artwork, `--canvas` in design/look.css. */
+const CANVAS = [0xeb, 0xec, 0xee];
+
 const sceneOf = (page: Page) =>
   page.evaluate(() => JSON.parse((window as any).__engine.scene()));
 
@@ -91,10 +94,10 @@ test("homepage creates a document and lists it afterwards", async ({ page }) => 
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved ✓")).toBeVisible();
 
-  // Back home via the logo: the file is listed with a version.
+  // Back home via the logo: the file is listed with a picture of it.
   await page.getByTitle("Back to your files").click();
   await expect(page.getByText("Untitled").first()).toBeVisible();
-  await expect(page.getByText("v1").first()).toBeVisible();
+  await expect(page.getByTestId("thumbnail").first()).toBeVisible();
 });
 
 test("unknown document id shows not-found, not an editor", async ({ page }) => {
@@ -135,7 +138,7 @@ test("draw shapes, edit properties, undo and delete", async ({ page }) => {
   await expect(layers(page).getByText("Ellipse 1")).toBeVisible();
 
   // Edit width through the properties panel.
-  const wField = page.locator("label", { hasText: "W" }).locator("input");
+  const wField = page.getByLabel("Width", { exact: true });
   await wField.fill("240");
   await wField.press("Enter");
   await expect(wField).toHaveValue("240");
@@ -163,7 +166,7 @@ test("number fields: expressions, scrub with capture, shift steps, undo coalesci
     page.evaluate(() => JSON.parse((window as any).__engine.scene()).nodes[0].w as number);
 
   // Expressions evaluate on commit; invalid input reverts.
-  const wField = page.locator("label", { hasText: "W" }).locator("input");
+  const wField = page.getByLabel("Width", { exact: true });
   await wField.fill("12*2+1");
   await wField.press("Enter");
   expect(await w()).toBe(25);
@@ -213,8 +216,8 @@ test("number fields: typing survives a change from elsewhere, and Escape gives i
       const { __engine: engine } = window as any;
       engine.set_field(JSON.parse(engine.scene()).nodes[0].id, "w", w);
     }, w);
-  const wField = page.locator("label", { hasText: "W" }).locator("input");
-  const hField = page.locator("label", { hasText: "H" }).locator("input");
+  const wField = page.getByLabel("Width", { exact: true });
+  const hField = page.getByLabel("Height", { exact: true });
   await expect(wField).toHaveValue("100");
 
   await wField.fill("12*2+1");
@@ -258,7 +261,7 @@ test("a font that finishes loading is not an edit", async ({ page }) => {
   await page.evaluate(() => document.fonts.dispatchEvent(new Event("loadingdone")));
   // Leaving saves whatever isn't saved yet.
   await page.getByTitle("Back to your files").click();
-  await expect(page.getByText("v1").first()).toBeVisible();
+  await expect(page.getByTestId("thumbnail").first()).toBeVisible();
   expect(saves).toBe(1);
 });
 
@@ -1429,7 +1432,7 @@ test("flatten merges shapes with even-odd holes; frame selection wraps", async (
       const d = canvas.getContext("2d")!.getImageData(px * dpr, py * dpr, 1, 1).data;
       return [d[0], d[1], d[2]];
     }, [x, y]);
-  await expect.poll(() => pixelAt(350, 350)).toEqual([233, 233, 236]);
+  await expect.poll(() => pixelAt(350, 350)).toEqual(CANVAS);
   await expect.poll(() => pixelAt(250, 250)).toEqual([212, 212, 216]);
 
   // ⌥⌘G wraps the flattened path in a frame sized to it.
@@ -1474,8 +1477,8 @@ test("pathfinder: union and subtract from the context menu", async ({ page }) =>
   expect(s.nodes[0].boolOp).toBe("subtract");
   expect(s.nodes[0].children.length).toBe(2);
   await expect.poll(() => pixelAt(250, 250)).toEqual([212, 212, 216]);
-  await expect.poll(() => pixelAt(350, 350)).toEqual([233, 233, 236]);
-  await expect.poll(() => pixelAt(450, 450)).toEqual([233, 233, 236]);
+  await expect.poll(() => pixelAt(350, 350)).toEqual(CANVAS);
+  await expect.poll(() => pixelAt(450, 450)).toEqual(CANVAS);
 
   // Undo restores both rects; union merges them into one solid.
   await page.keyboard.press("Meta+z");
@@ -1495,7 +1498,7 @@ test("pathfinder: union and subtract from the context menu", async ({ page }) =>
   const target = box; // reuse canvas box
   await page.mouse.dblclick(target.x + 450, target.y + 450); // deep select top rect
   await drag(page, 450, 450, 650, 450); // move it right by 200
-  await expect.poll(() => pixelAt(310, 450)).toEqual([233, 233, 236]);
+  await expect.poll(() => pixelAt(310, 450)).toEqual(CANVAS);
   await expect.poll(() => pixelAt(610, 450)).toEqual([212, 212, 216]);
 
   // Flatten (⌘E) bakes the boolean into a real path.
@@ -1574,7 +1577,7 @@ test("frames clip their children's rendering", async ({ page }) => {
   await drag(page, 300, 250, 380, 330); // child inside the frame
 
   // Stretch the child far past the frame's right edge.
-  const wField = page.locator("label", { hasText: "W" }).locator("input");
+  const wField = page.getByLabel("Width", { exact: true });
   await wField.fill("400");
   await wField.press("Enter");
 
@@ -1590,7 +1593,7 @@ test("frames clip their children's rendering", async ({ page }) => {
   // Inside the frame the child shows; past the frame edge it's clipped
   // to the canvas background.
   await expect.poll(() => pixelAt(390, 290)).toEqual([212, 212, 216]);
-  await expect.poll(() => pixelAt(450, 290)).toEqual([233, 233, 236]);
+  await expect.poll(() => pixelAt(450, 290)).toEqual(CANVAS);
 });
 
 test("linear gradient fills: toggle, render across the axis, persist", async ({ page }) => {
@@ -1831,7 +1834,7 @@ test("panel W field resizes groups proportionally but leaves frame children alon
   // grows, the child keeps its size and offset (Figma constraints).
   await page.keyboard.press("Escape");
   await layers(page).getByText("Frame 1").click();
-  const wField = page.locator("label", { hasText: "W" }).locator("input");
+  const wField = page.getByLabel("Width", { exact: true });
   await wField.fill("400");
   await wField.press("Enter");
   await expect
@@ -2111,8 +2114,8 @@ test("pathfinder handles 3 shapes and preserves holes", async ({ page }) => {
   await page.getByTestId("context-menu").getByText("Subtract").click();
   // Only the part of rect 1 not covered by rects 2/3 remains.
   await expect.poll(() => pixelAt(220, 250)).toEqual([212, 212, 216]);
-  await expect.poll(() => pixelAt(330, 250)).toEqual([233, 233, 236]);
-  await expect.poll(() => pixelAt(440, 250)).toEqual([233, 233, 236]);
+  await expect.poll(() => pixelAt(330, 250)).toEqual(CANVAS);
+  await expect.poll(() => pixelAt(440, 250)).toEqual(CANVAS);
 });
 
 test("outline stroke on an open path renders round caps and joins", async ({ page }) => {
@@ -2136,7 +2139,7 @@ test("outline stroke on an open path renders round caps and joins", async ({ pag
 
   // Bump the stroke weight (the second "W" field — the first is the
   // node's width), then outline via the Object menu.
-  const wField = page.locator("label", { hasText: "W" }).locator("input").nth(1);
+  const wField = page.getByLabel("Stroke width", { exact: true });
   await wField.fill("24");
   await wField.press("Enter");
   await page.getByRole("button", { name: "Object" }).click();
@@ -2248,8 +2251,8 @@ test("frame children use parent-relative X/Y in the panel and SVG", async ({ pag
   await drag(page, 300, 250, 360, 310);
 
   // The panel shows coordinates relative to the frame (drawn at +100,+100).
-  const xField = page.locator("label", { hasText: "X" }).locator("input");
-  const yField = page.locator("label", { hasText: "Y" }).locator("input");
+  const xField = page.getByLabel("X position", { exact: true });
+  const yField = page.getByLabel("Y position", { exact: true });
   await expect(xField).toHaveValue("100");
   await expect(yField).toHaveValue("100");
 
@@ -2380,7 +2383,7 @@ test("rotation: corner ring rotates, renders, hit-tests, persists", async ({ pag
   // The fill now renders in the rotated footprint (spans 250..350 x 100..300)
   // and is gone from the original corner.
   await expect.poll(() => pixelAt(300, 110)).toEqual([212, 212, 216]);
-  await expect.poll(() => pixelAt(210, 160)).toEqual([233, 233, 236]);
+  await expect.poll(() => pixelAt(210, 160)).toEqual(CANVAS);
 
   // Hit-testing follows: a click in the rotated footprint selects, the
   // old corner doesn't.
@@ -2392,7 +2395,7 @@ test("rotation: corner ring rotates, renders, hit-tests, persists", async ({ pag
 
   // The panel field drives rotation too, and it persists through reload.
   await clickCanvas(page, 300, 200);
-  const rotField = page.locator("label", { hasText: "∠" }).locator("input");
+  const rotField = page.getByLabel("Rotation", { exact: true });
   await rotField.fill("45");
   await rotField.press("Enter");
   await expect.poll(async () => (await sceneOf(page)).nodes[0].rotation).toBeCloseTo(45, 5);
@@ -2574,4 +2577,52 @@ test("a single layer aligns to its frame, and undo brings back a lost selection"
   await page.keyboard.press("ControlOrMeta+z");
   expect((await sceneOf(page)).selection).toEqual([(await child()).id]);
   expect((await child()).left).toBe(0);
+});
+
+test("finds layers by name", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("r");
+  await drag(page, 200, 200, 300, 300);
+  await page.keyboard.press("o");
+  await drag(page, 400, 200, 500, 300);
+  await page.getByTitle("Find a layer").click();
+  await page.getByLabel("Layer name").fill("rect");
+  await expect(layers(page).locator("[data-layer]")).toHaveCount(1);
+  await page.getByLabel("Layer name").press("Enter");
+  await expect(page.getByLabel("X position", { exact: true })).toBeVisible();
+  const { nodes, selection } = await sceneOf(page);
+  expect(selection).toEqual([nodes[0].id]);
+  await page.getByLabel("Layer name").press("Escape");
+  await expect(layers(page).locator("[data-layer]")).toHaveCount(2);
+});
+
+test("the panel and the canvas follow the system's dark mode", async ({ page }) => {
+  await openNewDocument(page);
+  const colors = () =>
+    page.evaluate(() => {
+      const [r, g, b] = document.querySelector("canvas")!.getContext("2d")!.getImageData(5, 5, 1, 1).data;
+      const panel = document.querySelector("[data-testid=properties]")!;
+      return { canvas: [r, g, b], panel: getComputedStyle(panel).backgroundColor };
+    });
+  await expect.poll(colors).toEqual({ canvas: CANVAS, panel: "rgb(255, 255, 255)" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(colors).toEqual({ canvas: [0x17, 0x18, 0x1a], panel: "rgb(35, 36, 40)" });
+});
+
+test("with nothing selected the panel shows what the file uses", async ({ page }) => {
+  await openNewDocument(page);
+  await page.keyboard.press("f");
+  await drag(page, 100, 100, 400, 400);
+  await page.keyboard.press("t");
+  await clickCanvas(page, 150, 150);
+  await page.keyboard.type("Hello");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await clickCanvas(page, 600, 500);
+  const panel = page.getByTestId("properties");
+  await expect(panel.getByText("Hanken Grotesk")).toBeVisible();
+  await expect(panel.getByTitle("Copy #FFFFFF")).toBeVisible();
+  const download = page.waitForEvent("download");
+  await panel.getByText("Export the frame to PDF").click();
+  expect((await download).suggestedFilename()).toBe("Untitled.pdf");
 });
