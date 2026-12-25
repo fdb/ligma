@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { AccountMenu } from "../components/AccountMenu";
-import { Icon } from "../components/Icon";
 import { PagesDialog } from "../components/PagesDialog";
+import { Thumbnail } from "../components/Thumbnail";
 import { createDocument, listDocuments, timeLeft, type DocMeta } from "../lib/documents";
 import { IMPORTABLE } from "../lib/import";
 import { openAsDocument } from "../lib/opening";
@@ -13,9 +13,10 @@ function timeAgo(sqlDate: string): string {
   const then = new Date(`${sqlDate.replace(" ", "T")}Z`).getTime();
   const mins = Math.round((Date.now() - then) / 60_000);
   if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
-  if (mins < 24 * 60) return `${Math.round(mins / 60)}h ago`;
-  return `${Math.round(mins / (24 * 60))}d ago`;
+  const ago = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (mins < 60) return ago(mins, "minute");
+  if (mins < 24 * 60) return ago(Math.round(mins / 60), "hour");
+  return ago(Math.round(mins / (24 * 60)), "day");
 }
 
 /** Whose file it is, or how long an unclaimed one has left. */
@@ -36,6 +37,8 @@ export function Home() {
     () => SIGN_IN_ERRORS[new URLSearchParams(location.search).get("signin") ?? ""] ?? "",
   );
   const [docs, setDocs] = useState<DocMeta[] | null>(null);
+  const [onlyShared, setOnlyShared] = useState(false);
+  const theirs = docs?.filter((d) => d.role !== "owner" && d.owner_name) ?? [];
   const [creating, setCreating] = useState(false);
   const navigate = useNavigate();
 
@@ -77,7 +80,7 @@ export function Home() {
 
   return (
     <div
-      className="min-h-full bg-zinc-50 font-sans text-[13px] text-zinc-800"
+      className="min-h-full bg-panel font-sans text-[12px] text-ink"
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
@@ -96,108 +99,105 @@ export function Home() {
           e.currentTarget.value = "";
         }}
       />
-      <div className="mx-auto max-w-2xl px-6 py-16">
-        <header className="mb-12 flex items-center gap-3">
-          <div className="flex size-9 items-center justify-center rounded-lg bg-sky-500 text-white shadow-sm">
-            <svg width="18" height="18" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
-              <path d="M3 1.5h2.5v8.5H11v2.5H3z" />
-            </svg>
-          </div>
-          <div className="flex-1">
-            <h1 className="text-xl font-bold tracking-tight text-zinc-900">Ligma</h1>
-            <p className="text-zinc-400">Design files, light as air.</p>
-          </div>
-          <AccountMenu />
-        </header>
+      <header className="sticky top-0 z-10 flex h-14 items-center gap-2 border-b border-line bg-panel px-6">
+        <span className="flex size-6 items-center justify-center rounded-md bg-accent text-on-accent">
+          <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
+            <path d="M3 1.5h2.5v8.5H11v2.5H3z" />
+          </svg>
+        </span>
+        <h1 className="flex-1 text-[14px] font-semibold">Ligma</h1>
+        <button
+          onClick={() => picker.current?.click()}
+          disabled={opening}
+          title="PDF, Illustrator, SVG or a picture"
+          className="h-8 rounded-md border border-line px-3 font-medium hover:bg-well disabled:opacity-60"
+        >
+          {opening ? "Opening…" : "Open a file"}
+        </button>
+        <button
+          onClick={create}
+          disabled={creating}
+          className="mr-2 h-8 rounded-md bg-accent px-3.5 font-semibold text-on-accent hover:brightness-110 disabled:opacity-60"
+        >
+          {creating ? "Creating…" : "New design file"}
+        </button>
+        <AccountMenu />
+      </header>
 
+      <main className="mx-auto max-w-[1160px] px-6 pt-8 pb-16">
         {error && (
-          <p
-            role="alert"
-            className="mb-4 rounded-lg border border-rose-200 bg-rose-50 px-4 py-2.5 text-rose-700"
-          >
+          <p role="alert" className="mb-6 rounded-lg border border-danger px-3 py-2 text-danger">
             {error}
           </p>
         )}
 
-        <button
-          onClick={create}
-          disabled={creating}
-          className="mb-3 flex w-full items-center gap-4 rounded-xl border border-zinc-200 bg-white p-5 text-left shadow-sm transition-all hover:border-sky-300 hover:shadow disabled:opacity-60"
-        >
-          <span className="flex size-10 items-center justify-center rounded-lg bg-sky-50 text-sky-500">
-            <Icon name="plus" />
-          </span>
-          <span>
-            <span className="block text-[14px] font-semibold text-zinc-900">
-              {creating ? "Creating…" : "New design file"}
-            </span>
-            <span className="text-zinc-400">
-              {session?.user
-                ? "Start from a blank canvas. Private until you share it."
-                : "Start from a blank canvas. No account needed."}
-            </span>
-          </span>
-        </button>
+        <div className="mb-5 flex h-8 items-center gap-4">
+          <h2 className="flex-1 text-[20px] font-semibold tracking-tight">Files</h2>
+          {theirs.length > 0 && (
+            <div className="flex rounded-md bg-well p-0.5">
+              {[
+                ["Recent", false] as const,
+                ["Shared with me", true] as const,
+              ].map(([label, value]) => (
+                <button
+                  key={label}
+                  aria-pressed={onlyShared === value}
+                  onClick={() => setOnlyShared(value)}
+                  className={`h-7 rounded-[5px] px-3 ${
+                    onlyShared === value
+                      ? "bg-raised font-medium shadow-[0_0_0_1px_rgb(0_0_0/0.08)]"
+                      : "text-mid hover:text-ink"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
-        <button
-          onClick={() => picker.current?.click()}
-          disabled={opening}
-          className="mb-12 flex w-full items-center gap-4 rounded-xl border border-zinc-200 bg-white p-5 text-left shadow-sm transition-all hover:border-sky-300 hover:shadow disabled:opacity-60"
-        >
-          <span className="flex size-10 items-center justify-center rounded-lg bg-sky-50 text-sky-500">
-            <Icon name="image" />
-          </span>
-          <span>
-            <span className="block text-[14px] font-semibold text-zinc-900">
-              {opening ? "Opening…" : "Open a file"}
-            </span>
-            <span className="text-zinc-400">
-              PDF, Illustrator, SVG or a picture. You can also drop it here.
-            </span>
-          </span>
-        </button>
-
-        <h2 className="mb-3 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-          Recent files
-        </h2>
         {session?.accounts && !session.user && docs !== null && docs.length > 0 && (
-          <p className="-mt-1.5 mb-3 text-zinc-400">
+          <p className="-mt-2 mb-5 max-w-[70ch] leading-5 text-mid">
             Files made without an account are deleted 30 days after their last change. Sign in from
             this browser to claim yours and keep them.
           </p>
         )}
         {docs === null ? (
-          <p className="py-2 text-zinc-400">Loading…</p>
+          <p className="text-mid">Loading…</p>
         ) : docs.length === 0 ? (
-          <p className="rounded-lg border border-dashed border-zinc-200 px-4 py-6 text-center text-zinc-400">
-            Nothing here yet — your files will show up here once you create one.
-          </p>
+          <div className="rounded-lg border border-dashed border-line px-6 py-16 text-center">
+            <p className="text-[14px] font-semibold">Nothing here yet</p>
+            <p className="mt-1 leading-5 text-mid">
+              Make a new design file, or drop a PDF, Illustrator, SVG or picture file here.
+              {!session?.user && " You don't need an account."}
+            </p>
+          </div>
         ) : (
-          <ul className="overflow-hidden rounded-xl border border-zinc-200 bg-white shadow-sm">
-            {docs.map((d) => (
-              <li key={d.id} className="border-b border-zinc-100 last:border-b-0">
-                <Link
-                  to="/d/$docId"
-                  params={{ docId: d.id }}
-                  className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-sky-50/60"
-                >
-                  <span className="text-zinc-400">
-                    <Icon name="frame" size={14} />
-                  </span>
-                  <span className="flex-1 truncate font-medium text-zinc-800">{d.name}</span>
-                  {origin(d) && (
-                    <span className="max-w-40 truncate text-zinc-400">{origin(d)}</span>
-                  )}
-                  <span className="font-mono text-[11px] text-zinc-400">
-                    {d.current_version === 0 ? "empty" : `v${d.current_version}`}
-                  </span>
-                  <span className="w-20 text-right text-zinc-400">{timeAgo(d.updated_at)}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          <>
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-6 gap-y-7">
+              {(onlyShared ? theirs : docs).map((d) => (
+                <li key={d.id}>
+                  <Link
+                    to="/d/$docId"
+                    params={{ docId: d.id }}
+                    className="group block rounded-lg outline-none"
+                  >
+                    <Thumbnail doc={d} />
+                    <span className="mt-2.5 block truncate text-[13px] font-semibold">{d.name}</span>
+                    <span className="mt-0.5 block truncate text-mid">
+                      Edited {timeAgo(d.updated_at)}
+                      {origin(d) && ` · ${origin(d)}`}
+                    </span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-10 text-mid">
+              Drop a PDF, Illustrator, SVG or picture file anywhere on this page to open it.
+            </p>
+          </>
         )}
-      </div>
+      </main>
     </div>
   );
 }

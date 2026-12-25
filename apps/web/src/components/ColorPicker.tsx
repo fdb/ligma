@@ -159,14 +159,15 @@ export function ColorPicker({
   });
 
   const width = 232;
-  const left = Math.max(8, anchor.left - width - 12);
+  // Beside the panel that the swatch is in, not over it.
+  const left = Math.max(8, Math.min(anchor.left - 12, window.innerWidth - 260 - 8) - width);
   const top = Math.min(Math.max(8, anchor.top - 60), window.innerHeight - 330);
 
   return (
     <div
       ref={ref}
       data-testid="color-picker"
-      className="fixed z-50 rounded-lg border border-zinc-200 bg-white p-3 shadow-xl"
+      className="fixed z-50 rounded-lg border border-line bg-panel p-3 shadow-xl"
       style={{ left, top, width }}
     >
       <div
@@ -189,8 +190,8 @@ export function ColorPicker({
           onClick={() => setPicking(true)}
           className={`flex size-8 shrink-0 items-center justify-center rounded-md border ${
             picking
-              ? "border-sky-400 bg-sky-50 text-sky-600"
-              : "border-zinc-200 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800"
+              ? "border-accent bg-tint text-accent"
+              : "border-line text-mid hover:bg-well hover:text-ink"
           }`}
         >
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -231,8 +232,8 @@ export function ColorPicker({
       </div>
 
       <div className="mt-3 flex items-center gap-1.5">
-        <div className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-zinc-100 px-2 focus-within:ring-1 focus-within:ring-sky-400">
-          <span className="mr-1 text-[11px] text-zinc-400">#</span>
+        <div className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-well px-2 focus-within:ring-1 focus-within:ring-accent">
+          <span className="mr-1 text-[11px] text-mid">#</span>
           <input
             key={hex}
             data-testid="picker-hex"
@@ -250,10 +251,10 @@ export function ColorPicker({
               if (e.key === "Enter") e.currentTarget.blur();
               e.stopPropagation();
             }}
-            className="w-full bg-transparent font-mono text-[11.5px] text-zinc-800 outline-none"
+            className="w-full bg-transparent text-[12px] text-ink outline-none"
           />
         </div>
-        <div className="flex h-7 w-14 shrink-0 items-center rounded-md bg-zinc-100 px-2 focus-within:ring-1 focus-within:ring-sky-400">
+        <div className="flex h-7 w-14 shrink-0 items-center rounded-md bg-well px-2 focus-within:ring-1 focus-within:ring-accent">
           <input
             key={alpha}
             defaultValue={Math.round(alpha * 100)}
@@ -270,15 +271,15 @@ export function ColorPicker({
               if (e.key === "Enter") e.currentTarget.blur();
               e.stopPropagation();
             }}
-            className="w-full bg-transparent font-mono text-[11.5px] text-zinc-800 outline-none"
+            className="w-full bg-transparent text-[12px] text-ink outline-none"
           />
-          <span className="text-[11px] text-zinc-400">%</span>
+          <span className="text-[11px] text-mid">%</span>
         </div>
       </div>
 
       {documentColors && documentColors.length > 0 && (
-        <div className="mt-3 border-t border-zinc-100 pt-2.5">
-          <div className="mb-1.5 text-[10px] font-semibold tracking-wide text-zinc-400 uppercase">
+        <div className="mt-3 border-t border-line pt-2.5">
+          <div className="mb-1.5 text-[10px] font-semibold text-ink">
             Document colors
           </div>
           <div className="flex flex-wrap gap-1.5">
@@ -291,7 +292,7 @@ export function ColorPicker({
                   setHsv(rgbToHsv(...hexToRgb(c)));
                   onSet(c, alpha);
                 }}
-                className="size-5 rounded-md border border-zinc-200 transition-transform hover:scale-110"
+                className="size-5 rounded-md border border-line transition-transform hover:scale-110"
                 style={{ background: c }}
               />
             ))}
@@ -301,11 +302,11 @@ export function ColorPicker({
 
       {picking && probe && (
         <div
-          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border border-zinc-200 bg-white py-1 pr-2 pl-1 shadow-lg"
+          className="pointer-events-none fixed z-50 flex items-center gap-1.5 rounded-md border border-line bg-panel py-1 pr-2 pl-1 shadow-lg"
           style={{ left: probe.x + 14, top: probe.y + 14 }}
         >
-          <span className="size-4 rounded-sm border border-zinc-200" style={{ background: probe.color }} />
-          <span className="font-mono text-[10.5px] text-zinc-600">{probe.color.toUpperCase()}</span>
+          <span className="size-4 rounded-sm border border-line" style={{ background: probe.color }} />
+          <span className="text-[10.5px] text-ink">{probe.color.toUpperCase()}</span>
         </div>
       )}
     </div>

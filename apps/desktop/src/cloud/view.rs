@@ -21,11 +21,11 @@ const TITLE: TextStyle = TextStyle::new(14.0, 600.0);
 const WIDTH: f32 = 460.0;
 
 fn link(key: &str, title: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    text(title.to_string()).key(key.to_string()).font(BODY).color(ui::sky_600()).keyboard_focus_only().on_press(f)
+    text(title.to_string()).key(key.to_string()).font(BODY).color(ui::accent()).keyboard_focus_only().on_press(f)
 }
 
 fn note(message: impl Into<String>) -> El {
-    text(message.into()).font(BODY).color(ui::zinc_500()).wrap()
+    text(message.into()).font(BODY).color(ui::mid()).wrap()
 }
 
 fn scrim(dismiss: fn(&mut State), card: El) -> El {
@@ -47,10 +47,10 @@ fn card(title: &str) -> El {
         .padding(20.0)
         .gap(12.0)
         .radius(12.0)
-        .fill(ui::white())
+        .fill(ui::panel())
         .shadow(12.0, 40.0, Color::BLACK.alpha(0.25))
         .hit()
-        .child(text(title.to_string()).font(TITLE).color(ui::zinc_800()))
+        .child(text(title.to_string()).font(TITLE).color(ui::ink()))
 }
 
 fn dismiss(s: &mut State) {
@@ -124,7 +124,7 @@ fn name(edit: &TextEdit, rename: bool) -> El {
         .single_line()
         .grow(1.0)
         .min_w(0.0)
-        .color(ui::zinc_800())
+        .color(ui::ink())
         .on_edit_opt(|s: &mut State| match &mut s.cloud.dialog {
             Some(Dialog::Name { edit, .. }) => Some(edit),
             _ => None,
@@ -155,7 +155,7 @@ fn files(s: &State, user: &User) -> El {
         .w_full()
         .gap(12.0)
         .center_y()
-        .child(text(user.email.clone()).font(BODY).color(ui::zinc_500()).truncate().grow(1.0).min_w(0.0))
+        .child(text(user.email.clone()).font(BODY).color(ui::mid()).truncate().grow(1.0).min_w(0.0))
         .child(link("cloud-sign-out", "Sign out", |s, _| sign_out(s)));
     let mut c = card("Cloud files").child(account);
     if s.cloud.client.is_none() {
@@ -224,20 +224,20 @@ fn file(f: &Listed, connected: bool, now: i64) -> El {
         .center_y()
         .radius(6.0)
         .label(meta.name.clone())
-        .child(icon(&icons::CLOUD, 16.0).color(if here.waiting { ui::sky_500() } else { ui::zinc_400() }))
+        .child(icon(&icons::CLOUD, 16.0).color(if here.waiting { ui::accent() } else { ui::mid() }))
         .child(
             col()
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(meta.name.clone()).font(BODY).color(if can_open { ui::zinc_800() } else { ui::zinc_400() }).truncate())
-                .child(text(about).font(SMALL).color(ui::zinc_500()).truncate()),
+                .child(text(meta.name.clone()).font(BODY).color(if can_open { ui::ink() } else { ui::mid() }).truncate())
+                .child(text(about).font(SMALL).color(ui::mid()).truncate()),
         );
     if !can_open {
         return r;
     }
     let id = meta.id.clone();
-    r.hover_fill(ui::zinc_100()).on_press(move |s: &mut State| choose(s, id.clone()))
+    r.hover_fill(ui::ground()).on_press(move |s: &mut State| choose(s, id.clone()))
 }
 
 /// How long ago the server's `2026-12-24 22:30:00` was.
@@ -295,7 +295,7 @@ fn status(o: &Open, dirty: bool, connected: bool) -> (&'static str, String) {
 pub fn status_label(s: &State) -> Option<El> {
     let o = s.cloud.open.as_ref()?;
     let (word, meaning) = status(o, s.dirty(), s.cloud.client.is_some());
-    let color = if o.trouble.is_some() { ui::sky_600() } else { ui::zinc_500() };
+    let color = if o.trouble.is_some() { ui::accent() } else { ui::mid() };
     Some(
         row()
             .key("cloud-status")
@@ -335,9 +335,9 @@ pub fn conflicts(s: &State, window: f32) -> Option<El> {
         .gap(12.0)
         .center_y()
         .justify_between()
-        .border_sides([0.0, 0.0, 1.0, 0.0], ui::zinc_100())
+        .border_sides([0.0, 0.0, 1.0, 0.0], ui::line())
         .child(
-            text(format!("Merged, {}", plural(count, "conflict", "conflicts"))).font(HEADING).color(ui::zinc_800()),
+            text(format!("Merged, {}", plural(count, "conflict", "conflicts"))).font(HEADING).color(ui::ink()),
         )
         .child(link("conflicts-keep", "Keep all as they are", |s, _| s.engine.dismiss_conflicts()));
     // As high as the list, up to a point.
@@ -349,8 +349,8 @@ pub fn conflicts(s: &State, window: f32) -> Option<El> {
             .absolute((window - 384.0) / 2.0, 56.0)
             .w(384.0)
             .radius(8.0)
-            .fill(ui::white())
-            .border(1.0, ui::zinc_200())
+            .fill(ui::panel())
+            .border(1.0, ui::line())
             .shadow(6.0, 18.0, Color::BLACK.alpha(0.15))
             .hit()
             .label("Conflicts")
@@ -374,8 +374,8 @@ fn conflict(i: usize, c: &Conflict) -> El {
         .gap(4.0)
         .center_y()
         .min_w(0.0)
-        .child(text(c.name.clone()).font(HEADING).color(ui::zinc_800()).truncate().shrink().min_w(0.0))
-        .child(text(c.what.clone()).font(BODY).color(ui::zinc_500()));
+        .child(text(c.name.clone()).font(HEADING).color(ui::ink()).truncate().shrink().min_w(0.0))
+        .child(text(c.what.clone()).font(BODY).color(ui::mid()));
     if id != 0 {
         name = name.help("Select this layer").keyboard_focus_only().on_press(move |s: &mut State| {
             s.settle();
@@ -400,17 +400,17 @@ fn conflict(i: usize, c: &Conflict) -> El {
                 s.engine.settle_conflict(i, mine);
                 s.reveal_selection();
             })
-            .child(text(label.to_string()).font(HEADING).color(ui::zinc_700()));
+            .child(text(label.to_string()).font(HEADING).color(ui::ink()));
         // Some changes can't be put in a word or two.
         let side = if value.is_empty() {
             side
         } else {
-            side.child(text(value.to_string()).font(SMALL).color(ui::zinc_500()).truncate())
+            side.child(text(value.to_string()).font(SMALL).color(ui::mid()).truncate())
         };
         if current {
-            side.border(1.0, ui::sky_400()).fill(ui::sky_50())
+            side.border(1.0, ui::accent()).fill(ui::tint())
         } else {
-            side.border(1.0, ui::zinc_200()).hover_fill(ui::zinc_50())
+            side.border(1.0, ui::line()).hover_fill(ui::ground())
         }
     };
     col()

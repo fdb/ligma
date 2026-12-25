@@ -29,9 +29,9 @@ const editorRoute = createRoute({
 const router = createRouter({
   routeTree: rootRoute.addChildren([homeRoute, editorRoute]),
   defaultNotFoundComponent: () => (
-    <div className="flex h-full flex-col items-center justify-center gap-3 bg-zinc-50 font-sans text-zinc-500">
+    <div className="flex h-full flex-col items-center justify-center gap-3 bg-well font-sans text-mid">
       <p>This page doesn't exist.</p>
-      <Link to="/" className="font-semibold text-sky-600 hover:text-sky-700">
+      <Link to="/" className="font-semibold text-accent hover:text-on-tint">
         Back to your files
       </Link>
     </div>

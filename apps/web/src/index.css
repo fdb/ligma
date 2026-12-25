@@ -1,8 +1,25 @@
 @import "tailwindcss";
+@import "../../../design/look.css";
 
-@theme {
-  --font-sans: "Hanken Grotesk", system-ui, sans-serif;
-  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+@theme inline {
+  --font-sans: "Inter", system-ui, sans-serif;
+  --color-panel: var(--panel);
+  --color-canvas: var(--canvas);
+  --color-well: var(--well);
+  --color-raised: var(--raised);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-mid: var(--mid);
+  --color-accent: var(--accent);
+  --color-on-accent: var(--on-accent);
+  --color-tint: var(--tint);
+  --color-on-tint: var(--on-tint);
+  --color-danger: var(--danger);
+  --color-select: var(--select);
+}
+
+:root {
+  color-scheme: light dark;
 }
 
 html,
@@ -13,6 +30,9 @@ body,
 }
 
 body {
+  background: var(--panel);
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
   user-select: none;
 }
@@ -22,8 +42,12 @@ textarea {
   user-select: text;
 }
 
+:focus-visible {
+  outline-color: var(--accent);
+}
+
 ::selection {
-  background: var(--color-sky-200);
+  background: var(--tint);
 }
 
 /* Slim, quiet scrollbars for the panels. */
@@ -32,7 +56,7 @@ textarea {
   height: 8px;
 }
 *::-webkit-scrollbar-thumb {
-  background: var(--color-zinc-300);
+  background: var(--line);
   border-radius: 4px;
   border: 2px solid transparent;
   background-clip: content-box;

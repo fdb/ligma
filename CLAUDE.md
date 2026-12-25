@@ -2,7 +2,7 @@
 
 A lightweight Figma. Rust core compiled to WASM (`crates/`), React
 chrome (`apps/web`), Hono on Cloudflare Workers (`apps/worker`, D1 + R2).
-Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
+Figma 1.0 feature scope only.
 
 ## Architecture rules
 
@@ -26,6 +26,12 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   next: a change is kept in `store.rs` before it is sent. Network and disk
   work runs in `job`s, never on the UI thread. Nothing here may get in the way
   of local files or of working without an account.
+- The look is "Precise": neutral grays with one blue, Inter, words for labels, a
+  strict grid (a 72 px label column, two 72 px fields, 26 px rows), light and
+  dark following the system. `design/look.css` is the only place for the app's
+  own colours: the web imports it, `ligma_editor::theme` parses it for the
+  canvas and the desktop app. The properties panel is always on the right and
+  shows what fits the selection. Paper and artwork never change with the theme.
 - The engine owns all document state, tools, camera, hit-testing, undo, and
   rendering. React forwards input events and reads scene snapshots (generation
   counter); it never mutates document data itself. React's copy is updated from

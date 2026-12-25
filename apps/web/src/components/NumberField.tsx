@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { evaluateExpression } from "../lib/expression";
-import { each, MIXED } from "./panel";
+import { each, MIXED, WELL } from "./panel";
 
 interface Props {
-  label: React.ReactNode;
-  /** Tooltip explaining a terse label (also names the scrub handle). */
+  /** What it is in words, before the value. It takes a place of its own in a
+   * `Row`. */
+  word?: string;
+  /** What it is in a letter, inside the well. */
+  label?: string;
+  /** The full name, which the label may shorten. */
   title?: string;
   suffix?: string;
   /** One display-space value per layer; the engine stores value * scale. */
@@ -16,6 +20,8 @@ interface Props {
   engine: Engine;
   ids: number[];
   field: string;
+  /** For a well with little room. */
+  tight?: boolean;
 }
 
 const fmt = (v: number) => String(Math.round(v * 100) / 100);
@@ -27,6 +33,7 @@ const fmt = (v: number) => String(Math.round(v * 100) / 100);
  * coalesces into a single undo step via the engine's edit transaction.
  */
 export function NumberField({
+  word,
   label,
   title,
   suffix,
@@ -37,6 +44,7 @@ export function NumberField({
   engine,
   ids,
   field,
+  tight = false,
 }: Props) {
   const display = values.every((v) => fmt(v) === fmt(values[0])) ? fmt(values[0]) : MIXED;
   const [draft, setDraft] = useState(display);
@@ -81,86 +89,90 @@ export function NumberField({
       );
   };
 
+  /** The word or the letter: dragging it changes the value. */
+  const handle: React.ComponentProps<"span"> & { "data-scrub": string } = {
+    "data-scrub": field,
+    title,
+    className: `cursor-ew-resize truncate text-mid select-none ${word ? "" : "w-4 shrink-0"}`,
+    // Block label activation: a click on the label would focus the
+    // input even after a scrub, stealing subsequent keyboard input.
+    onClick: (e) => e.preventDefault(),
+    onPointerDown: (e) => {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      scrub.current = { downX: e.clientX, lastX: e.clientX, acc: 0, started: false };
+    },
+    onPointerMove: (e) => {
+      const s = scrub.current;
+      if (!s) return;
+      if (!s.started) {
+        if (Math.abs(e.clientX - s.downX) < 3) return;
+        s.started = true;
+        from.current = values;
+        engine.begin_edit();
+        document.body.style.cursor = "ew-resize";
+      }
+      const dx = e.clientX - s.lastX;
+      s.lastX = e.clientX;
+      // Layers that differ keep their differences. Stopping at the last
+      // bound makes reversing direction take effect immediately.
+      const [low, high] = [Math.min(...from.current), Math.max(...from.current)];
+      s.acc = Math.min(max - low, Math.max(min - high, s.acc + dx * stepFor(e)));
+      ids.forEach((id, i) =>
+        engine.set_field_live(id, field, clamp(from.current[i] + s.acc) * scale),
+      );
+    },
+    onPointerUp: () => {
+      const s = scrub.current;
+      scrub.current = null;
+      if (s?.started) {
+        engine.commit_edit();
+        document.body.style.cursor = "";
+      } else {
+        inputRef.current?.focus();
+      }
+    },
+    onPointerCancel: () => {
+      if (scrub.current?.started) {
+        engine.commit_edit();
+        document.body.style.cursor = "";
+      }
+      scrub.current = null;
+    },
+  };
+
   return (
-    <label className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-zinc-100 px-2 focus-within:ring-1 focus-within:ring-sky-400">
-      <span
-        data-scrub={field}
-        title={title}
-        className="min-w-4 shrink-0 cursor-ew-resize text-[11px] text-zinc-400 select-none"
-        // Block label activation: a click on the label would focus the
-        // input even after a scrub, stealing subsequent keyboard input.
-        onClick={(e) => e.preventDefault()}
-        onPointerDown={(e) => {
-          e.preventDefault();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          scrub.current = { downX: e.clientX, lastX: e.clientX, acc: 0, started: false };
-        }}
-        onPointerMove={(e) => {
-          const s = scrub.current;
-          if (!s) return;
-          if (!s.started) {
-            if (Math.abs(e.clientX - s.downX) < 3) return;
-            s.started = true;
-            from.current = values;
-            engine.begin_edit();
-            document.body.style.cursor = "ew-resize";
-          }
-          const dx = e.clientX - s.lastX;
-          s.lastX = e.clientX;
-          // Layers that differ keep their differences. Stopping at the last
-          // bound makes reversing direction take effect immediately.
-          const [low, high] = [Math.min(...from.current), Math.max(...from.current)];
-          s.acc = Math.min(max - low, Math.max(min - high, s.acc + dx * stepFor(e)));
-          ids.forEach((id, i) =>
-            engine.set_field_live(id, field, clamp(from.current[i] + s.acc) * scale),
-          );
-        }}
-        onPointerUp={() => {
-          const s = scrub.current;
-          scrub.current = null;
-          if (s?.started) {
-            engine.commit_edit();
-            document.body.style.cursor = "";
-          } else {
-            inputRef.current?.focus();
-          }
-        }}
-        onPointerCancel={() => {
-          if (scrub.current?.started) {
-            engine.commit_edit();
-            document.body.style.cursor = "";
-          }
-          scrub.current = null;
-        }}
-      >
-        {label}
+    <label className="contents">
+      {word && <span {...handle}>{word}</span>}
+      <span className={`${WELL} flex items-center ${tight ? "px-1.5" : "px-2"}`}>
+        {label && <span {...handle}>{label}</span>}
+        <input
+          ref={inputRef}
+          aria-label={title}
+          value={draft}
+          onChange={(e) => {
+            typing.current = true;
+            setDraft(e.target.value);
+          }}
+          onFocus={(e) => e.currentTarget.select()}
+          onBlur={(e) => typing.current && commitTyped(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") {
+              typing.current = false;
+              setDraft(display);
+              e.currentTarget.blur();
+            }
+            if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+              e.preventDefault();
+              nudge(e, e.key === "ArrowUp" ? 1 : -1);
+            }
+            e.stopPropagation();
+          }}
+          className="w-full min-w-0 bg-transparent outline-none"
+        />
+        {suffix && <span className="text-mid">{suffix}</span>}
       </span>
-      <input
-        ref={inputRef}
-        aria-label={title}
-        value={draft}
-        onChange={(e) => {
-          typing.current = true;
-          setDraft(e.target.value);
-        }}
-        onFocus={(e) => e.currentTarget.select()}
-        onBlur={(e) => typing.current && commitTyped(e.currentTarget.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") e.currentTarget.blur();
-          if (e.key === "Escape") {
-            typing.current = false;
-            setDraft(display);
-            e.currentTarget.blur();
-          }
-          if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-            e.preventDefault();
-            nudge(e, e.key === "ArrowUp" ? 1 : -1);
-          }
-          e.stopPropagation();
-        }}
-        className="w-full bg-transparent font-mono text-[11.5px] text-zinc-800 outline-none"
-      />
-      {suffix && <span className="text-[11px] text-zinc-400">{suffix}</span>}
     </label>
   );
 }

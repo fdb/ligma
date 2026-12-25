@@ -4,7 +4,7 @@ import { charStyles, isBold, weightIn } from "../lib/spans";
 import type { SceneNode } from "../types";
 import { Icon } from "./Icon";
 import { NumberField } from "./NumberField";
-import { each, Section, shared, StyleSelect, ToggleButton } from "./panel";
+import { Buttons, each, Row, Section, shared, StyleSelect, ToggleButton, WELL } from "./panel";
 
 const FITS = [
   ["width", "fit-width", "As wide as the text"],
@@ -49,79 +49,118 @@ export function TextSection({ engine, nodes }: { engine: Engine; nodes: SceneNod
           }}
           onKeyDown={(e) => e.stopPropagation()}
           rows={2}
-          className="mb-2 w-full resize-none rounded-md bg-zinc-100 px-2 py-1.5 text-[12px] text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400"
+          className={`${WELL} h-auto w-full resize-none px-2 py-1.5 leading-4`}
         />
       )}
-      <div className="mb-2 flex">
+      <Row label="Font">
         <StyleSelect
+          wide
           testId="font-family"
           title="Font family"
           value={family}
           options={Object.fromEntries(families.map((f) => [f, f]))}
-          style={{ fontFamily: family ? `'${family}', sans-serif` : undefined }}
           onChange={(f) => {
             ensureFont(f);
             each(engine, ids, (id) => engine.set_font_family(id, f));
           }}
         />
-      </div>
-      <div className="mb-2 flex items-center gap-1">
+      </Row>
+      <Row label="Weight">
         <StyleSelect
+          wide
           testId="font-weight"
           title="Font weight"
           value={weight === null ? null : String(weight)}
           options={weights}
           onChange={(w) => each(engine, ids, (id) => engine.set_font_weight(id, Number(w)))}
         />
-        <ToggleButton
-          title="Bold all (⌘B on a selection while editing)"
-          testId="text-bold"
-          on={bold}
-          onClick={() => toggle("bold", !bold)}
-        >
-          <span className="font-bold">B</span>
-        </ToggleButton>
-        <ToggleButton
-          title="Italic all (⌘I on a selection while editing)"
-          testId="text-italic"
-          on={italic}
-          onClick={() => toggle("italic", !italic)}
-        >
-          <span className="italic">I</span>
-        </ToggleButton>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
+      </Row>
+      <Row label="Style">
+        <Buttons>
+          <ToggleButton
+            title="Bold all (⌘B on a selection while editing)"
+            testId="text-bold"
+            on={bold}
+            onClick={() => toggle("bold", !bold)}
+          >
+            <span className="font-bold">B</span>
+          </ToggleButton>
+          <ToggleButton
+            title="Italic all (⌘I on a selection while editing)"
+            testId="text-italic"
+            on={italic}
+            onClick={() => toggle("italic", !italic)}
+          >
+            <span className="font-serif text-[13px] italic">I</span>
+          </ToggleButton>
+        </Buttons>
+      </Row>
+      <Row>
         <NumberField
-          label="S"
+          word="Font size"
           title="Font size"
-          values={nodes.map((n) => n.fontSize)}
           min={1}
+          values={nodes.map((n) => n.fontSize)}
           field="fontSize"
           engine={engine}
           ids={ids}
         />
+      </Row>
+      <Row>
         <NumberField
-          label="LH"
+          word="Line height"
           title="Line height"
           suffix="%"
-          values={nodes.map((n) => (n.lineHeight ?? 1.4) * 100)}
           scale={0.01}
           min={10}
+          values={nodes.map((n) => (n.lineHeight ?? 1.4) * 100)}
           field="lineHeight"
           engine={engine}
           ids={ids}
         />
+      </Row>
+      <Row>
         <NumberField
-          label="LS"
+          word="Spacing"
           title="Letter spacing"
           suffix="%"
-          values={nodes.map((n) => (n.letterSpacing ?? 0) * 100)}
           scale={0.01}
+          values={nodes.map((n) => (n.letterSpacing ?? 0) * 100)}
           field="letterSpacing"
           engine={engine}
           ids={ids}
         />
-        <div className="flex items-center justify-end gap-0.5">
+      </Row>
+      <Row label="Paragraph">
+        <Buttons>
+          {(["left", "center", "right"] as const).map((a) => (
+            <ToggleButton
+              key={a}
+              title={`Align text ${a}`}
+              testId={`text-align-${a}`}
+              on={align === a}
+              onClick={() => each(engine, ids, (id) => engine.set_text_align(id, a))}
+            >
+              <Icon name={`text-${a}`} size={14} />
+            </ToggleButton>
+          ))}
+        </Buttons>
+        <Buttons>
+          {(["top", "middle", "bottom"] as const).map((v) => (
+            <ToggleButton
+              key={v}
+              title={`Align text ${v}`}
+              testId={`text-valign-${v}`}
+              on={valign === v}
+              onClick={() => each(engine, ids, (id) => engine.set_text_valign(id, v))}
+            >
+              <Icon name={`text-${v}`} size={14} />
+            </ToggleButton>
+          ))}
+        </Buttons>
+      </Row>
+      <Row label="Box">
+        <Buttons>
           {FITS.map(([to, icon, title]) => (
             <ToggleButton
               key={to}
@@ -133,36 +172,8 @@ export function TextSection({ engine, nodes }: { engine: Engine; nodes: SceneNod
               <Icon name={icon} size={14} />
             </ToggleButton>
           ))}
-        </div>
-      </div>
-      <div className="mt-2 flex items-center justify-between">
-        <div className="flex items-center gap-0.5">
-          {(["left", "center", "right"] as const).map((a) => (
-            <ToggleButton
-              key={a}
-              title={`Align ${a}`}
-              testId={`text-align-${a}`}
-              on={align === a}
-              onClick={() => each(engine, ids, (id) => engine.set_text_align(id, a))}
-            >
-              <Icon name={a === "center" ? "align-hcenter" : `align-${a}`} size={14} />
-            </ToggleButton>
-          ))}
-        </div>
-        <div className="flex items-center gap-0.5">
-          {(["top", "middle", "bottom"] as const).map((v) => (
-            <ToggleButton
-              key={v}
-              title={`Align ${v}`}
-              testId={`text-valign-${v}`}
-              on={valign === v}
-              onClick={() => each(engine, ids, (id) => engine.set_text_valign(id, v))}
-            >
-              <Icon name={v === "middle" ? "align-vcenter" : `align-${v}`} size={14} />
-            </ToggleButton>
-          ))}
-        </div>
-      </div>
+        </Buttons>
+      </Row>
     </Section>
   );
 }

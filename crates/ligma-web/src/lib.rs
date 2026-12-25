@@ -64,6 +64,13 @@ impl Engine {
         ctx.set_global_alpha(1.0);
     }
 
+    /// Draws all layers as large as they fit, without anything around them.
+    pub fn render_preview(&self, ctx: &CanvasRenderingContext2d, w: f64, h: f64, margin: f64, dpr: f64) {
+        let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
+        self.inner.render_preview(&mut CanvasPainter::new(ctx, &self.cache), w, h, margin);
+        ctx.set_global_alpha(1.0);
+    }
+
     /// Fonts have arrived, so texts may be wider or narrower than they were.
     pub fn fonts_changed(&mut self) {
         self.cache.widths.clear();
@@ -291,6 +298,11 @@ impl Engine {
 
     pub fn set_zoom(&mut self, zoom: f64, cx: f64, cy: f64) {
         self.inner.set_zoom(zoom, cx, cy)
+    }
+
+    /// Fits the canvas to a light or a dark app from the next time it is drawn.
+    pub fn set_dark(&self, dark: bool) {
+        self.inner.set_dark(dark)
     }
 
     pub fn zoom(&self) -> f64 {

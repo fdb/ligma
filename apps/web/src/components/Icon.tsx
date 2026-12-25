@@ -76,14 +76,78 @@ const paths: Record<string, React.ReactNode> = {
   ),
   chevron: <path d="M6 4.5L10 8l-4 3.5" />,
   download: <path d="M8 2.5V10M5 7.5L8 10.5l3-3M3 13h10" />,
-  "fit-width": <path d="M2.5 8h11M5 5.5L2.5 8 5 10.5M11 5.5L13.5 8 11 10.5" />,
-  "fit-height": <path d="M3 3h10M3 6h10M8 8.5v5M5.8 11.3L8 13.5l2.2-2.2" />,
-  "align-left": <path d="M3 2.5v11M3 6h7M3 10h4.5" />,
-  "align-hcenter": <path d="M8 2.5v11M4 6h8M5.5 10h5" />,
-  "align-right": <path d="M13 2.5v11M6 6h7M8.5 10h4.5" />,
-  "align-top": <path d="M2.5 3h11M6 3v7M10 3v4.5" />,
-  "align-vcenter": <path d="M2.5 8h11M6 4v8M10 5.5v5" />,
-  "align-bottom": <path d="M2.5 13h11M6 6v7M10 8.5v4.5" />,
+  "align-left": (
+    <>
+      <path d="M2.5 2v12" />
+      <rect x="5" y="4" width="8" height="3" />
+      <rect x="5" y="9" width="5" height="3" />
+    </>
+  ),
+  "align-hcenter": (
+    <>
+      <path d="M8 2v2M8 7v2M8 12v2" />
+      <rect x="3.5" y="4" width="9" height="3" />
+      <rect x="5" y="9" width="6" height="3" />
+    </>
+  ),
+  "align-right": (
+    <>
+      <path d="M13.5 2v12" />
+      <rect x="3" y="4" width="8" height="3" />
+      <rect x="6" y="9" width="5" height="3" />
+    </>
+  ),
+  "align-top": (
+    <>
+      <path d="M2 2.5h12" />
+      <rect x="4" y="5" width="3" height="8" />
+      <rect x="9" y="5" width="3" height="5" />
+    </>
+  ),
+  "align-vcenter": (
+    <>
+      <path d="M2 8h2M7 8h2M12 8h2" />
+      <rect x="4" y="3.5" width="3" height="9" />
+      <rect x="9" y="5" width="3" height="6" />
+    </>
+  ),
+  "align-bottom": (
+    <>
+      <path d="M2 13.5h12" />
+      <rect x="4" y="3" width="3" height="8" />
+      <rect x="9" y="6" width="3" height="5" />
+    </>
+  ),
+  "text-left": <path d="M2.5 4h11M2.5 8h7M2.5 12h9" />,
+  "text-center": <path d="M2.5 4h11M4.5 8h7M3.5 12h9" />,
+  "text-right": <path d="M2.5 4h11M6.5 8h7M4.5 12h9" />,
+  "text-top": <path d="M2.5 2.5h11M8 13.5v-8M5.5 8 8 5.5 10.5 8" />,
+  "text-middle": <path d="M2.5 8h11M8 1.5v4M6.5 4 8 5.5 9.5 4M8 14.5v-4M6.5 12 8 10.5 9.5 12" />,
+  "text-bottom": <path d="M2.5 13.5h11M8 2.5v8M5.5 8 8 10.5 10.5 8" />,
+  "fit-width": <path d="M2.5 3v10M13.5 3v10M5 8h6M6.5 6.5 5 8l1.5 1.5M9.5 6.5 11 8 9.5 9.5" />,
+  "fit-height": <path d="M3 2.5h10M3 13.5h10M8 5v6M6.5 6.5 8 5l1.5 1.5M6.5 9.5 8 11l1.5-1.5" />,
+  search: (
+    <>
+      <circle cx="7" cy="7" r="4" />
+      <path d="M10 10l3.5 3.5" />
+    </>
+  ),
+  folder: <path d="M2 12.5v-9h4l1.5 2H14v7z" />,
+  layers: <path d="M8 2.5l6 3-6 3-6-3zM2.5 8.5L8 11.3l5.5-2.8M2.5 11.2L8 14l5.5-2.8" />,
+  corners: <path d="M2.5 5.5V5A2.5 2.5 0 0 1 5 2.5h.5M13.5 5.5V5A2.5 2.5 0 0 0 11 2.5h-.5M2.5 10.5v.5A2.5 2.5 0 0 0 5 13.5h.5M13.5 10.5v.5a2.5 2.5 0 0 1-2.5 2.5h-.5" />,
+  solid: <circle cx="8" cy="8" r="4.5" fill="currentColor" />,
+  linear: (
+    <>
+      <circle cx="8" cy="8" r="4.5" />
+      <path fill="currentColor" d="M8 3.5a4.5 4.5 0 0 0 0 9z" />
+    </>
+  ),
+  radial: (
+    <>
+      <circle cx="8" cy="8" r="4.5" />
+      <circle cx="8" cy="8" r="1.5" fill="currentColor" />
+    </>
+  ),
   google: (
     <g stroke="none">
       <path fill="#4285F4" d="M15 8.17c0-.5-.04-.98-.13-1.44H8.14v2.72h3.85a3.3 3.3 0 0 1-1.43 2.16v1.8h2.31C14.23 12.17 15 10.34 15 8.17z" />

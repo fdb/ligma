@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Engine } from "../engine/pkg/ligma_core";
+import type { Engine } from "../engine/pkg/ligma_core";
 import { fetchHistory, fetchVersion, type HistoryEntry } from "../lib/content";
-import { ensureSceneFonts } from "../lib/fonts";
-import { ensureSceneImages } from "../lib/images";
-import type { Scene } from "../types";
+import { Preview } from "./Preview";
 
 interface Props {
   docId: string;
@@ -67,7 +65,7 @@ export function HistoryDialog({ docId, engine, onSave, onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-zinc-900/20 pt-16"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-16"
       onPointerDown={(e) => e.target === e.currentTarget && onClose()}
       // Canvas shortcuts listen on window; keep them out of the dialog.
       onKeyDown={(e) => e.key !== "Escape" && e.stopPropagation()}
@@ -78,21 +76,21 @@ export function HistoryDialog({ docId, engine, onSave, onClose }: Props) {
         role="dialog"
         aria-modal="true"
         aria-label="Version history"
-        className="flex h-[32rem] w-[52rem] max-w-[95vw] flex-col rounded-xl border border-zinc-200 bg-white p-4 shadow-xl outline-none"
+        className="flex h-[32rem] w-[52rem] max-w-[95vw] flex-col rounded-xl border border-line bg-panel p-4 shadow-xl outline-none"
       >
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h2 className="text-[14px] font-semibold text-zinc-900">Version history</h2>
+          <h2 className="text-[14px] font-semibold text-ink">Version history</h2>
           <button
             disabled={!json || picked === entries?.[0]?.key}
             onClick={restore}
             title="Puts this version back. You can undo it."
-            className="h-7 rounded-md bg-sky-500 px-3 text-[12px] font-semibold text-white hover:bg-sky-600 disabled:opacity-60"
+            className="h-7 rounded-md bg-accent px-3 text-[12px] font-semibold text-on-accent hover:brightness-110 disabled:opacity-60"
           >
             Restore this version
           </button>
         </div>
         <div className="flex min-h-0 flex-1 gap-3">
-          <ul className="w-60 shrink-0 overflow-y-auto border-r border-zinc-100 pr-2">
+          <ul className="w-60 shrink-0 overflow-y-auto border-r border-line pr-2">
             {entries?.map((e, i) => (
               <li key={e.key}>
                 <button
@@ -100,11 +98,11 @@ export function HistoryDialog({ docId, engine, onSave, onClose }: Props) {
                   aria-current={e.key === picked}
                   onClick={() => setPicked(e.key)}
                   className={`w-full rounded-md px-2 py-1.5 text-left ${
-                    e.key === picked ? "bg-sky-50" : "hover:bg-zinc-100"
+                    e.key === picked ? "bg-tint" : "hover:bg-well"
                   }`}
                 >
-                  <span className="block text-[12px] text-zinc-800">{when(e.saved_at)}</span>
-                  <span className="block truncate text-[11px] text-zinc-400">
+                  <span className="block text-[12px] text-ink">{when(e.saved_at)}</span>
+                  <span className="block truncate text-[11px] text-mid">
                     {e.copy
                       ? `${e.author}'s copy before merging`
                       : `${i === 0 ? "Latest, " : ""}${e.author ?? "Unknown person"}`}
@@ -113,48 +111,16 @@ export function HistoryDialog({ docId, engine, onSave, onClose }: Props) {
               </li>
             ))}
           </ul>
-          <div className="min-w-0 flex-1 rounded-md bg-zinc-100">
-            {json && <Preview json={json} />}
+          <div className="min-w-0 flex-1 rounded-md bg-canvas">
+            {json && <Preview json={json} margin={24} testId="history-preview" />}
           </div>
         </div>
         {error && (
-          <p role="alert" className="mt-2 text-[12px] text-rose-600">
+          <p role="alert" className="mt-2 text-[12px] text-danger">
             {error}
           </p>
         )}
       </div>
     </div>
   );
-}
-
-function Preview({ json }: { json: string }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current!;
-    const { clientWidth: w, clientHeight: h } = canvas;
-    const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-    const preview = new Engine();
-    if (!preview.load_json(json)) return () => preview.free();
-    const scene = JSON.parse(preview.scene()) as Scene;
-    ensureSceneImages(scene);
-    ensureSceneFonts(scene);
-    preview.zoom_to_fit(w, h);
-    const ctx = canvas.getContext("2d")!;
-    // Keeps drawing, because pictures and fonts arrive when they do.
-    let raf = 0;
-    const tick = () => {
-      preview.render(ctx, w, h, dpr);
-      raf = requestAnimationFrame(tick);
-    };
-    tick();
-    return () => {
-      cancelAnimationFrame(raf);
-      preview.free();
-    };
-  }, [json]);
-
-  return <canvas ref={canvasRef} data-testid="history-preview" className="size-full" />;
 }

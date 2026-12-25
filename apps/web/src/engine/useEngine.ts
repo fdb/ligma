@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { Engine } from "./pkg/ligma_core";
 import { fetchContent, type Saved } from "../lib/content";
+import { followDark } from "../lib/dark";
 import { ensureSceneFonts } from "../lib/fonts";
 import { ensureSceneImages } from "../lib/images";
 import type { Scene } from "../types";
@@ -71,6 +72,7 @@ export function useEngine(docId: string) {
 
   useEffect(() => {
     if (!engine) return;
+    const unfollow = followDark(engine);
     const sync = () => {
       const gen = engine.generation();
       if (gen === generation.current) return;
@@ -94,6 +96,7 @@ export function useEngine(docId: string) {
     const catchUp = () => flushSync(sync);
     ACTIONS.forEach((a) => document.addEventListener(a, catchUp, true));
     return () => {
+      unfollow();
       cancelAnimationFrame(raf);
       ACTIONS.forEach((a) => document.removeEventListener(a, catchUp, true));
     };

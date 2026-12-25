@@ -3,16 +3,15 @@
 
 use super::resize::HANDLES;
 use super::*;
+use crate::theme::{Theme, theme};
 
-const SKY: &str = "#0ea5e9";
-const SKY_LIGHT: &str = "#38bdf8";
-const CANVAS: &str = "#e9e9ec";
 const GUIDE: &str = "#f43f5e";
 
 /// Draws editor chrome in world coordinates at screen-constant sizes.
 struct Chrome<'a> {
     p: &'a mut dyn Painter,
     zoom: f64,
+    t: &'static Theme,
 }
 
 impl Chrome<'_> {
@@ -38,7 +37,7 @@ impl Chrome<'_> {
     fn square(&mut self, x: f64, y: f64, size: f64, fill: &str) {
         let s = size / self.zoom;
         self.fill_box(x - s / 2.0, y - s / 2.0, s, s, fill, 1.0);
-        self.stroke_box(x - s / 2.0, y - s / 2.0, s, s, 1.0, SKY);
+        self.stroke_box(x - s / 2.0, y - s / 2.0, s, s, 1.0, self.t.select);
     }
 
     fn circle(&mut self, x: f64, y: f64, radius: f64) -> Vec<PathEl> {
@@ -51,7 +50,7 @@ impl Chrome<'_> {
         let r = radius / self.zoom;
         let b = Bounds { x: x - r, y: y - r, w: r * 2.0, h: r * 2.0 };
         self.p.fill(Outline::Path(&path, FillRule::NonZero), &Paint::solid("#ffffff", 1.0), b, 1.0);
-        self.path(&path, 1.0, SKY);
+        self.path(&path, 1.0, self.t.select);
     }
 
     /// A line across a gap, with a tick at each end.
@@ -68,8 +67,8 @@ impl Chrome<'_> {
 
     fn marquee(&mut self, ox: f64, oy: f64, cx: f64, cy: f64) {
         let (x, y, w, h) = (ox.min(cx), oy.min(cy), (cx - ox).abs(), (cy - oy).abs());
-        self.fill_box(x, y, w, h, SKY, 0.08);
-        self.stroke_box(x, y, w, h, 1.0, SKY);
+        self.fill_box(x, y, w, h, self.t.select, 0.08);
+        self.stroke_box(x, y, w, h, 1.0, self.t.select);
     }
 }
 
@@ -78,10 +77,11 @@ impl Engine {
     /// entry is screen points with the origin at the canvas's top-left.
     pub fn render(&self, p: &mut dyn Painter, width: f64, height: f64) {
         self.shown.set(Some((width, height)));
+        let t = theme(self.dark.get());
         let screen = Bounds { x: 0.0, y: 0.0, w: width, h: height };
         p.fill(
             Outline::Rect(RoundedRect::new(0.0, 0.0, width, height, 0.0)),
-            &Paint::solid(CANVAS, 1.0),
+            &Paint::solid(t.canvas, 1.0),
             screen,
             1.0,
         );
@@ -103,13 +103,13 @@ impl Engine {
             draw_node(p, n, 1.0, &scene, 0);
         }
 
-        let mut c = Chrome { p, zoom: self.zoom };
+        let mut c = Chrome { p, zoom: self.zoom, t };
         if let Some(n) = self
             .hovered
             .filter(|id| !self.selection.contains(id))
             .and_then(|id| find_node(&self.nodes, id))
         {
-            stroke_node_outline(c.p, n, SKY_LIGHT, 1.5 / self.zoom);
+            stroke_node_outline(c.p, n, t.select_soft, 1.5 / self.zoom);
         }
         // Vector-edit mode replaces the selection chrome with anchors.
         match &self.path_edit {
@@ -136,16 +136,28 @@ impl Engine {
         p.pop();
         self.draw_frame_labels(p);
         self.draw_gap_sizes(p);
+        self.draw_selection_size(p);
+    }
+
+    /// Draws all layers as large as they fit, without anything around them.
+    pub fn render_preview(&self, p: &mut dyn Painter, width: f64, height: f64, margin: f64) {
+        let Some((zoom, e, f)) = self.fit(width, height, margin, 0.0001) else { return };
+        p.push_transform(Affine { a: zoom, d: zoom, e, f, ..Affine::IDENTITY });
+        let scene = Scene { root: &self.nodes, zoom, skip_text: None, visible: None };
+        for n in &self.nodes {
+            draw_node(p, n, 1.0, &scene, 0);
+        }
+        p.pop();
     }
 
     /// Outlines, then resize handles on the joint bounding box.
     fn draw_selection(&self, c: &mut Chrome) {
         for n in find_nodes(&self.nodes, &self.selection) {
-            stroke_node_outline(c.p, n, SKY, 1.5 / self.zoom);
+            stroke_node_outline(c.p, n, c.t.select, 1.5 / self.zoom);
         }
         let Some((b, turn)) = self.selection_box() else { return };
         if self.selection.len() > 1 {
-            c.stroke_box(b.x, b.y, b.w, b.h, 1.0, SKY);
+            c.stroke_box(b.x, b.y, b.w, b.h, 1.0, c.t.select);
         }
         c.p.push_transform(Affine::rotate_about(turn, b.x + b.w / 2.0, b.y + b.h / 2.0));
         for &(hx, hy) in &HANDLES[..4] {
@@ -156,14 +168,14 @@ impl Engine {
 
     fn draw_path_edit(&self, c: &mut Chrome, pe: &PathEdit) {
         let Some(n) = find_node(&self.nodes, pe.id) else { return };
-        c.path(&contour_path(&n.points, n.closed), 1.0, SKY);
+        c.path(&contour_path(&n.points, n.closed), 1.0, c.t.select);
         // Hovered segment: a brighter stroke plus the midpoint dot that
         // inserts a new anchor when clicked.
         if let (PathDrag::None, Some(i)) = (&pe.drag, pe.hover_seg) {
             if i < segment_count(&n.points, n.closed) {
                 let a = &n.points[i];
                 let b = &n.points[(i + 1) % n.points.len()];
-                c.path(&contour_path(&[a.clone(), b.clone()], false), 2.0, "#7dd3fc");
+                c.path(&contour_path(&[a.clone(), b.clone()], false), 2.0, c.t.select_soft);
                 let (mx, my) = segment_midpoint(&n.points, i);
                 c.dot(mx, my, 4.0);
             }
@@ -171,13 +183,13 @@ impl Engine {
         for a in pe.selected.iter().filter_map(|&i| n.points.get(i)) {
             for (hx, hy) in [(a.hx_in, a.hy_in), (a.hx_out, a.hy_out)] {
                 if hx != a.x || hy != a.y {
-                    c.line((a.x, a.y), (hx, hy), 1.0, "#a1a1aa");
+                    c.line((a.x, a.y), (hx, hy), 1.0, c.t.mid);
                     c.dot(hx, hy, 3.5);
                 }
             }
         }
         for (i, a) in n.points.iter().enumerate() {
-            c.square(a.x, a.y, 7.0, if pe.selected.contains(&i) { SKY } else { "#ffffff" });
+            c.square(a.x, a.y, 7.0, if pe.selected.contains(&i) { c.t.select } else { "#ffffff" });
         }
         if let PathDrag::Marquee { ox, oy, cx, cy } = pe.drag {
             c.marquee(ox, oy, cx, cy);
@@ -185,7 +197,7 @@ impl Engine {
         // Transform box around a multi-anchor selection: corner handles
         // scale; the ring outside them rotates.
         if let Some((bx, by, bx2, by2)) = anchors_bbox(n, &pe.selected) {
-            c.stroke_box(bx, by, bx2 - bx, by2 - by, 1.0, SKY);
+            c.stroke_box(bx, by, bx2 - bx, by2 - by, 1.0, c.t.select);
             for (x, y) in [(bx, by), (bx2, by), (bx2, by2), (bx, by2)] {
                 c.square(x, y, 7.0, "#ffffff");
             }
@@ -212,8 +224,31 @@ impl Engine {
         }
     }
 
+    /// The width and height of what is selected, in screen space under it.
+    fn draw_selection_size(&self, p: &mut dyn Painter) {
+        if self.path_edit.is_some() || self.editing.is_some() || self.pen.is_some() {
+            return;
+        }
+        let Some((b, turn)) = self.selection_box() else { return };
+        let t = theme(self.dark.get());
+        let font = Font::label(11.0);
+        let round = |v: f64| (v * 100.0).round() / 100.0;
+        let text = format!("{} × {}", round(b.w), round(b.h));
+        let (w, h) = (p.text_width(&text, &font) + 12.0, 18.0);
+        // Under the lowest corner, however the box is turned.
+        let (sin, cos) = turn.to_radians().sin_cos();
+        let reach = (b.w * sin.abs() + b.h * cos.abs()) / 2.0;
+        let x = (b.x + b.w / 2.0) * self.zoom + self.pan_x - w / 2.0;
+        let y = (b.y + b.h / 2.0 + reach) * self.zoom + self.pan_y + 8.0;
+        let pill = Outline::Rect(RoundedRect::new(x, y, w, h, 4.0));
+        p.fill(pill, &Paint::solid(t.accent, 1.0), Bounds { x, y, w, h }, 1.0);
+        let run = TextRun { text: &text, font, x: x + 6.0, y: y + 13.0, baseline: Baseline::Alphabetic };
+        p.fill_text(&run, t.on_accent, 1.0);
+    }
+
     /// Frame names, in screen space so they stay readable at any zoom.
     fn draw_frame_labels(&self, p: &mut dyn Painter) {
+        let t = theme(self.dark.get());
         let font = Font::label(11.0);
         for n in &self.nodes {
             if n.kind != NodeKind::Frame || !n.visible || self.editing == Some(n.id) {
@@ -229,7 +264,7 @@ impl Engine {
                 baseline: Baseline::Alphabetic,
             };
             let selected = self.selection.contains(&n.id);
-            p.fill_text(&run, if selected { "#0284c7" } else { "#71717a" }, 1.0);
+            p.fill_text(&run, if selected { t.accent } else { t.mid }, 1.0);
         }
     }
 }
@@ -243,12 +278,12 @@ fn draw_pen(c: &mut Chrome, pen: &PenState) {
         let (x, y) = pen.cur;
         path.push(PathEl::Cubic(last.hx_out, last.hy_out, x, y, x, y));
     }
-    c.path(&path, 1.5, SKY);
+    c.path(&path, 1.5, c.t.select);
     for (i, a) in pen.anchors.iter().enumerate() {
         c.square(a.x, a.y, 6.0, "#ffffff");
         if i == 0 && pen.anchors.len() >= 2 {
             let ring = c.circle(a.x, a.y, 6.0);
-            c.path(&ring, 1.5, SKY);
+            c.path(&ring, 1.5, c.t.select);
         }
     }
 }

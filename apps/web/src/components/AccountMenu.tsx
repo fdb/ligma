@@ -16,7 +16,7 @@ export function Avatar({ user, size = 28 }: { user: User; size?: number }) {
     />
   ) : (
     <span
-      className="flex items-center justify-center rounded-full bg-sky-500 text-[12px] font-bold text-white"
+      className="flex items-center justify-center rounded-full bg-accent text-[12px] font-bold text-on-accent"
       style={style}
     >
       {user.name.charAt(0).toUpperCase()}
@@ -28,7 +28,7 @@ export function SignInButton({ label = "Sign in with Google" }: { label?: string
   return (
     <button
       onClick={signIn}
-      className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-zinc-200 bg-white px-2.5 text-[12px] font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
+      className="flex h-7 shrink-0 items-center gap-2 rounded-md border border-line bg-panel px-2.5 text-[12px] font-semibold text-ink transition-colors hover:bg-well"
     >
       <Icon name="google" size={14} />
       {label}
@@ -66,14 +66,14 @@ export function AccountMenu({ signInLabel }: { signInLabel?: string }) {
           <Avatar user={user} />
         </button>
         {open && (
-          <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-lg border border-zinc-200 bg-white p-1 shadow-xl">
-            <div className="border-b border-zinc-100 px-2.5 pt-1.5 pb-2">
-              <div className="truncate font-semibold text-zinc-800">{user.name}</div>
-              <div className="truncate text-[11px] text-zinc-400">{user.email}</div>
+          <div className="absolute top-full right-0 z-40 mt-1.5 w-56 rounded-lg border border-line bg-panel p-1 shadow-xl">
+            <div className="border-b border-line px-2.5 pt-1.5 pb-2">
+              <div className="truncate font-semibold text-ink">{user.name}</div>
+              <div className="truncate text-[11px] text-mid">{user.email}</div>
             </div>
             <button
               onClick={signOut}
-              className="mt-1 w-full rounded-md px-2.5 py-1.5 text-left text-zinc-700 hover:bg-zinc-100"
+              className="mt-1 w-full rounded-md px-2.5 py-1.5 text-left text-ink hover:bg-well"
             >
               Sign out
             </button>

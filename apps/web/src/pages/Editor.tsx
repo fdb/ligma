@@ -73,7 +73,7 @@ export function Editor() {
     <Message>
       {access.state === "missing" && (
         <p>
-          No document at <span className="font-mono text-[12px]">{docId}</span>.
+          No document at <span className="text-[12px]">{docId}</span>.
         </p>
       )}
       {access.state === "signin" && (
@@ -95,9 +95,9 @@ export function Editor() {
 
 function Message({ children }: { children: React.ReactNode }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-3 bg-zinc-50 font-sans text-[13px] text-zinc-500">
+    <div className="flex h-full flex-col items-center justify-center gap-3 bg-canvas font-sans text-[12px] text-mid">
       {children}
-      <Link to="/" className="font-semibold text-sky-600 hover:text-sky-700">
+      <Link to="/" className="font-semibold text-accent hover:text-on-tint">
         Back to your files
       </Link>
     </div>
@@ -110,7 +110,7 @@ function LoadError() {
       <p>This file couldn't be loaded. Nothing in it was changed.</p>
       <button
         onClick={() => location.reload()}
-        className="font-semibold text-sky-600 hover:text-sky-700"
+        className="font-semibold text-accent hover:text-on-tint"
       >
         Try again
       </button>
@@ -120,9 +120,9 @@ function LoadError() {
 
 function Loading() {
   return (
-    <div className="flex h-full items-center justify-center bg-zinc-50 font-sans text-zinc-400">
+    <div className="flex h-full items-center justify-center bg-canvas font-sans text-mid">
       <div className="flex items-center gap-3">
-        <div className="size-2 animate-pulse rounded-full bg-sky-500" />
+        <div className="size-2 animate-pulse rounded-full bg-accent" />
         Loading Ligma…
       </div>
     </div>
@@ -217,7 +217,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
   });
 
   return (
-    <div className="relative flex h-full flex-col bg-white font-sans text-[13px] text-zinc-800">
+    <div className="relative flex h-full flex-col bg-panel font-sans text-[12px] text-ink">
       <TopBar
         engine={engine}
         scene={scene}
@@ -230,14 +230,22 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
         onToggleCommentMode={toggleCommentMode}
         docName={docName}
         onRename={onRename}
-        saveState={saveState}
-        dirty={dirty}
         onSave={onSave}
         onNotice={setNotice}
         viewport={viewport}
       />
       <div className="flex min-h-0 flex-1">
-        {!readOnly && <LayersPanel engine={engine} scene={scene} />}
+        {!readOnly && (
+          <LayersPanel
+            engine={engine}
+            scene={scene}
+            docName={docName}
+            onRename={onRename}
+            saveState={saveState}
+            dirty={dirty}
+            onSave={onSave}
+          />
+        )}
         <CanvasView
           engine={engine}
           scene={scene}
@@ -258,6 +266,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
           <PropertiesPanel
             engine={engine}
             scene={scene}
+            docName={docName}
             viewport={viewport}
             onNotice={setNotice}
           />
@@ -266,20 +275,20 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
       {notice && (
         <div
           role="status"
-          className="absolute bottom-4 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-start gap-3 rounded-lg border border-zinc-200 bg-white px-3 py-2 text-[12px] leading-5 text-zinc-700 shadow-lg"
+          className="absolute bottom-4 left-1/2 z-50 flex max-w-lg -translate-x-1/2 items-start gap-3 rounded-lg border border-line bg-panel px-3 py-2 text-[12px] leading-5 text-ink shadow-lg"
         >
           <span>{notice}</span>
           <button
             title="Dismiss"
             onClick={() => setNotice(null)}
-            className="shrink-0 font-medium text-sky-600 hover:text-sky-700"
+            className="shrink-0 font-medium text-accent hover:text-on-tint"
           >
             OK
           </button>
         </div>
       )}
       {!readOnly && <ConflictList engine={engine} scene={scene} />}
-      <ChatPanel chat={chat} onSend={sendChat} />
+      <ChatPanel chat={chat} onSend={sendChat} right={readOnly ? 0 : 260} />
       <PagesDialog />
       {sharing && <ShareDialog doc={{ ...doc, name: docName }} onClose={closeSharing} />}
       {history && (

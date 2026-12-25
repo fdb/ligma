@@ -693,16 +693,16 @@ export function CanvasView({
         return (
           <>
             <svg className="pointer-events-none absolute inset-0 size-full">
-              <line x1={cx} y1={cy} x2={hx} y2={hy} stroke="#0ea5e9" strokeWidth="1.5" />
+              <line x1={cx} y1={cy} x2={hx} y2={hy} stroke="var(--color-select)" strokeWidth="1.5" />
             </svg>
             <span
-              className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-sky-500 shadow"
+              className="pointer-events-none absolute size-2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-white bg-accent shadow"
               style={{ left: cx, top: cy }}
             />
             <span
               data-testid="gradient-handle"
               title="Drag to aim the gradient"
-              className="absolute size-3.5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-2 border-white bg-sky-500 shadow active:cursor-grabbing"
+              className="absolute size-3.5 -translate-x-1/2 -translate-y-1/2 cursor-grab rounded-full border-2 border-white bg-accent shadow active:cursor-grabbing"
               style={{ left: hx, top: hy }}
               onPointerDown={(e) => {
                 e.stopPropagation();
@@ -779,7 +779,7 @@ export function CanvasView({
             if (e.key === "Escape") closeOverlay();
             e.stopPropagation();
           }}
-          className="absolute rounded-sm bg-white px-1 text-[11px] text-zinc-700 ring-1 ring-sky-400 outline-none"
+          className="absolute rounded-sm bg-panel px-1 text-[11px] text-ink ring-1 ring-accent outline-none"
           style={{
             left: overlayNode.x * scene.zoom + scene.panX - 4,
             top: overlayNode.y * scene.zoom + scene.panY - 20,

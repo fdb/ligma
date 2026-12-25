@@ -55,7 +55,7 @@ function Chooser({ name, reader, sizes, answer }: PagesQuestion) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-900/20 p-6 font-sans text-[12px] text-zinc-700"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-6 font-sans text-[12px] text-ink"
       onPointerDown={(e) => e.target === e.currentTarget && answer(null)}
       // Canvas shortcuts listen on window; keep them out of the dialog.
       onKeyDown={(e) => {
@@ -67,14 +67,14 @@ function Chooser({ name, reader, sizes, answer }: PagesQuestion) {
         role="dialog"
         aria-modal="true"
         aria-label={`Choose pages of ${name}`}
-        className="flex max-h-full w-[42rem] flex-col rounded-xl border border-zinc-200 bg-white shadow-xl"
+        className="flex max-h-full w-[42rem] flex-col rounded-xl border border-line bg-panel shadow-xl"
         onSubmit={(e) => {
           e.preventDefault();
           if (!problem) answer(pages);
         }}
       >
-        <div className="border-b border-zinc-100 p-4">
-          <h2 className="truncate text-[14px] font-semibold text-zinc-900">Choose pages of “{name}”</h2>
+        <div className="border-b border-line p-4">
+          <h2 className="truncate text-[14px] font-semibold text-ink">Choose pages of “{name}”</h2>
           <div className="mt-3 flex items-center gap-2">
             <label className="flex items-center gap-2">
               Pages
@@ -84,14 +84,14 @@ function Chooser({ name, reader, sizes, answer }: PagesQuestion) {
                 onChange={(e) => setTyped(e.currentTarget.value)}
                 placeholder="1-10, 12"
                 aria-invalid={problem !== ""}
-                className="h-7 w-44 rounded-md bg-zinc-100 px-2 text-zinc-800 outline-none focus:ring-1 focus:ring-sky-400 aria-invalid:ring-1 aria-invalid:ring-rose-400"
+                className="h-7 w-44 rounded-md bg-well px-2 text-ink outline-none focus:ring-1 focus:ring-accent aria-invalid:ring-1 aria-invalid:ring-danger"
               />
             </label>
-            <span className="text-zinc-400">of {sizes.length}</span>
+            <span className="text-mid">of {sizes.length}</span>
             <button
               type="button"
               onClick={() => setTyped(all)}
-              className="ml-auto h-7 rounded-md px-2 font-semibold text-sky-600 hover:bg-sky-50"
+              className="ml-auto h-7 rounded-md px-2 font-semibold text-accent hover:bg-tint"
             >
               {sizes.length > max_pages() ? `First ${max_pages()} pages` : "All pages"}
             </button>
@@ -99,7 +99,7 @@ function Chooser({ name, reader, sizes, answer }: PagesQuestion) {
         </div>
         <div
           ref={previews.list}
-          className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-2 overflow-y-auto bg-zinc-50 p-3"
+          className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-2 overflow-y-auto bg-well p-3"
         >
           {sizes.map((size, page) => (
             <PageTile
@@ -113,20 +113,20 @@ function Chooser({ name, reader, sizes, answer }: PagesQuestion) {
             />
           ))}
         </div>
-        <div className="flex items-center gap-2 border-t border-zinc-100 p-4">
-          <p className={`flex-1 ${problem ? "text-rose-600" : "text-zinc-400"}`} role={problem ? "alert" : undefined}>
+        <div className="flex items-center gap-2 border-t border-line p-4">
+          <p className={`flex-1 ${problem ? "text-danger" : "text-mid"}`} role={problem ? "alert" : undefined}>
             {problem || "Every page becomes a frame. Click for one page, Shift-click for a range."}
           </p>
           <button
             type="button"
             onClick={() => answer(null)}
-            className="h-7 rounded-md px-3 font-semibold text-zinc-600 hover:bg-zinc-100"
+            className="h-7 rounded-md px-3 font-semibold text-ink hover:bg-well"
           >
             Cancel
           </button>
           <button
             disabled={problem !== ""}
-            className="h-7 rounded-md bg-sky-500 px-3 font-semibold text-white hover:bg-sky-600 disabled:opacity-50"
+            className="h-7 rounded-md bg-accent px-3 font-semibold text-on-accent hover:brightness-110 disabled:opacity-50"
           >
             {pages.length === 1 ? "Open 1 page" : `Open ${pages.length} pages`}
           </button>
@@ -167,13 +167,13 @@ function PageTile({
       aria-pressed={chosen}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
-      className="flex flex-col items-center gap-1 rounded-lg p-2 text-zinc-500 outline-none hover:bg-zinc-100 focus-visible:ring-1 focus-visible:ring-sky-400 aria-pressed:bg-sky-100 aria-pressed:text-sky-700"
+      className="flex flex-col items-center gap-1 rounded-lg p-2 text-mid outline-none hover:bg-well focus-visible:ring-1 focus-visible:ring-accent aria-pressed:bg-tint aria-pressed:text-on-tint"
     >
       <span className="flex items-center justify-center" style={{ width: SIDE, height: SIDE }}>
         <canvas
           ref={canvas}
           data-drawn={drawing ? true : undefined}
-          className="bg-white shadow ring-1 ring-zinc-200"
+          className="bg-white shadow ring-1 ring-line"
           style={{ width: Math.max(1, size.w * k), height: Math.max(1, size.h * k) }}
         />
       </span>

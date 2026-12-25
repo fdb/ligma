@@ -5,10 +5,10 @@ import { copyLayers } from "../lib/clipboard";
 import { copyPng, exportPdf } from "../lib/exporter";
 import { IMPORTABLE, middleOf, placeFiles } from "../lib/import";
 import { standaloneSvg } from "../lib/svg";
-import type { SaveState } from "../lib/useSync";
 import type { Scene, Tool } from "../types";
 import { createDocument } from "../lib/documents";
 import { AccountMenu } from "./AccountMenu";
+import { DocName } from "./DocName";
 import { Icon } from "./Icon";
 import { MenuBar, type Menu } from "./MenuBar";
 
@@ -34,8 +34,6 @@ interface Props {
   unclaimed: boolean;
   docName: string;
   onRename: (name: string) => void;
-  saveState: SaveState;
-  dirty: boolean;
   onSave: () => void;
   onNotice: (message: string | null) => void;
   commentMode: boolean;
@@ -53,8 +51,6 @@ export function TopBar({
   unclaimed,
   docName,
   onRename,
-  saveState,
-  dirty,
   onSave,
   onNotice,
   commentMode,
@@ -83,6 +79,33 @@ export function TopBar({
     disabled: !engine.can_align(),
     action: () => engine.align_selection(mode),
   });
+
+  const zooms: Menu["items"] = [
+    { label: "Zoom in", action: () => zoomAroundCenter(scene.zoom * 1.25) },
+    { label: "Zoom out", action: () => zoomAroundCenter(scene.zoom / 1.25) },
+    {
+      label: "Zoom to 100%",
+      shortcut: "⌘0",
+      action: () => zoomAroundCenter(1),
+    },
+    {
+      label: "Zoom to fit",
+      shortcut: "⇧1",
+      action: () => {
+        const { w, h } = viewport();
+        engine.zoom_to_fit(w, h);
+      },
+    },
+    {
+      label: "Zoom to selection",
+      shortcut: "⇧2",
+      disabled: scene.selection.length === 0,
+      action: () => {
+        const { w, h } = viewport();
+        engine.zoom_to_selection(w, h);
+      },
+    },
+  ];
 
   const menus: Menu[] = [
     {
@@ -181,35 +204,7 @@ export function TopBar({
         },
       ],
     },
-    {
-      title: "View",
-      items: [
-        { label: "Zoom in", action: () => zoomAroundCenter(scene.zoom * 1.25) },
-        { label: "Zoom out", action: () => zoomAroundCenter(scene.zoom / 1.25) },
-        {
-          label: "Zoom to 100%",
-          shortcut: "⌘0",
-          action: () => zoomAroundCenter(1),
-        },
-        {
-          label: "Zoom to fit",
-          shortcut: "⇧1",
-          action: () => {
-            const { w, h } = viewport();
-            engine.zoom_to_fit(w, h);
-          },
-        },
-        {
-          label: "Zoom to selection",
-          shortcut: "⇧2",
-          disabled: scene.selection.length === 0,
-          action: () => {
-            const { w, h } = viewport();
-            engine.zoom_to_selection(w, h);
-          },
-        },
-      ],
-    },
+    { title: "View", items: zooms },
     {
       title: "Object",
       items: [
@@ -331,7 +326,7 @@ export function TopBar({
   ];
 
   return (
-    <header className="relative z-10 flex h-12 shrink-0 items-center justify-between border-b border-zinc-200 bg-white px-3">
+    <header className="relative z-10 grid h-11 shrink-0 grid-cols-[1fr_auto_1fr] items-center border-b border-line bg-panel px-3">
       <input
         ref={fileInput}
         type="file"
@@ -350,144 +345,91 @@ export function TopBar({
         data-testid="artwork-input"
         onChange={place}
       />
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-1">
         <Link
           to="/"
           title="Back to your files"
-          className="flex size-7 items-center justify-center rounded-md bg-sky-500 text-white shadow-sm transition-colors hover:bg-sky-600"
+          className="mr-1.5 flex size-5.5 items-center justify-center rounded-[5px] bg-accent text-on-accent hover:brightness-110"
         >
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
+          <svg width="12" height="12" viewBox="0 0 14 14" fill="currentColor" aria-hidden>
             <path d="M3 1.5h2.5v8.5H11v2.5H3z" />
           </svg>
         </Link>
-        <div className="leading-tight">
-          <div className="font-semibold tracking-tight text-zinc-900">Ligma</div>
-          <input
-            key={docName}
-            data-testid="doc-name"
-            defaultValue={docName}
-            readOnly={readOnly}
-            placeholder="Untitled"
-            onFocus={(e) => e.currentTarget.select()}
-            onBlur={(e) => {
-              const name = e.currentTarget.value.trim();
-              if (name && name !== docName) onRename(name);
-              else e.currentTarget.value = docName;
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-              if (e.key === "Escape") {
-                e.currentTarget.value = docName;
-                e.currentTarget.blur();
-              }
-              e.stopPropagation();
-            }}
-            className="-mx-1 w-36 truncate rounded-sm px-1 text-[11px] text-zinc-400 outline-none hover:bg-zinc-100 focus:bg-white focus:text-zinc-700 focus:ring-1 focus:ring-sky-400"
-          />
-        </div>
-        {!readOnly && (
-          <div className="ml-2 border-l border-zinc-200 pl-2">
-            <MenuBar menus={menus} />
-          </div>
+        {readOnly ? (
+          <DocName name={docName} readOnly onRename={onRename} />
+        ) : (
+          <MenuBar menus={menus} />
         )}
       </div>
 
-      <div className="absolute left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-lg border border-zinc-200 bg-white p-0.5 shadow-sm">
-        {canComment && (
-          <button
-            title="Comment (C)"
-            data-testid="comment-tool"
-            onClick={onToggleCommentMode}
-            className={`flex size-8 items-center justify-center rounded-md transition-colors ${
-              commentMode
-                ? "bg-sky-500 text-white"
-                : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
-            }`}
-          >
-            <Icon name="comment" />
-          </button>
-        )}
-        {readOnly && <span className="px-2 text-[12px] text-zinc-500">View only</span>}
-        {!readOnly && <div className="mx-0.5 h-5 border-l border-zinc-200" />}
+      <div className="flex items-center gap-0.5">
+        {readOnly && <span className="px-2 text-mid">View only</span>}
         {!readOnly &&
           tools.map((t) => (
-            <button
+            <Tool
               key={t.id}
+              icon={t.icon}
               title={`${t.label} (${t.key})`}
-              onClick={() => engine.set_tool(t.id)}
-              className={`flex size-8 items-center justify-center rounded-md transition-colors ${
-                scene.tool === t.id
-                  ? "bg-sky-500 text-white"
-                  : "text-zinc-600 hover:bg-zinc-100 hover:text-zinc-900"
-              }`}
-            >
-              <Icon name={t.icon} />
-            </button>
+              on={!commentMode && scene.tool === t.id}
+              onClick={() => {
+                if (commentMode) onToggleCommentMode();
+                engine.set_tool(t.id);
+              }}
+            />
           ))}
       </div>
 
-      <div className="flex items-center gap-2">
-        <div className="flex items-center rounded-md border border-zinc-200">
-          <button
-            title="Zoom out"
-            onClick={() => zoomAroundCenter(scene.zoom / 1.25)}
-            className="flex size-7 items-center justify-center rounded-l-md text-zinc-500 hover:bg-zinc-100"
-          >
-            <Icon name="minus" size={14} />
-          </button>
-          <span className="w-12 text-center font-mono text-[11px] text-zinc-600">
-            {Math.round(scene.zoom * 100)}%
-          </span>
-          <button
-            title="Zoom in"
-            onClick={() => zoomAroundCenter(scene.zoom * 1.25)}
-            className="flex size-7 items-center justify-center text-zinc-500 hover:bg-zinc-100"
-          >
-            <Icon name="plus" size={14} />
-          </button>
-          <button
-            title="Zoom to fit (Shift+1)"
-            onClick={() => {
-              const { w, h } = viewport();
-              engine.zoom_to_fit(w, h);
-            }}
-            className="flex size-7 items-center justify-center rounded-r-md border-l border-zinc-200 text-zinc-500 hover:bg-zinc-100"
-          >
-            <Icon name="fit" size={14} />
-          </button>
-        </div>
+      <div className="flex items-center justify-end gap-1">
+        {canComment && (
+          <Tool
+            icon="comment"
+            title="Comment (C)"
+            testId="comment-tool"
+            on={commentMode}
+            onClick={onToggleCommentMode}
+          />
+        )}
+        <MenuBar
+          end
+          menus={[{ title: `${Math.round(scene.zoom * 100)}%`, hint: "Zoom", items: zooms }]}
+        />
         <button
           onClick={onShare}
-          className="h-7 rounded-md border border-zinc-200 px-3 text-[12px] font-semibold text-zinc-700 transition-colors hover:bg-zinc-100"
+          className="mx-1.5 h-7 rounded-md bg-accent px-3.5 font-semibold text-on-accent hover:brightness-110"
         >
           Share
         </button>
-        {!readOnly && (
-          <button
-            onClick={onSave}
-            disabled={saveState === "saving"}
-            title={
-              saveState === "offline"
-                ? "No connection. Your changes are kept in this browser and saved when you're back online."
-                : undefined
-            }
-            className="h-7 rounded-md bg-sky-500 px-3 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-sky-600 disabled:opacity-60"
-          >
-            {saveState === "saving"
-              ? "Saving…"
-              : saveState === "saved"
-                ? "Saved ✓"
-                : saveState === "error"
-                  ? "Retry save"
-                  : saveState === "offline"
-                    ? "Offline"
-                  : dirty
-                    ? "Save"
-                    : "Saved"}
-          </button>
-        )}
         <AccountMenu signInLabel={unclaimed ? "Sign in to keep this" : undefined} />
       </div>
     </header>
+  );
+}
+
+function Tool({
+  icon,
+  title,
+  on,
+  testId,
+  onClick,
+}: {
+  icon: string;
+  title: string;
+  on: boolean;
+  testId?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      title={title}
+      aria-label={title}
+      aria-pressed={on}
+      data-testid={testId}
+      onClick={onClick}
+      className={`flex h-7.5 w-8 items-center justify-center rounded-md ${
+        on ? "bg-tint text-on-tint" : "hover:bg-well"
+      }`}
+    >
+      <Icon name={icon} />
+    </button>
   );
 }

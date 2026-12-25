@@ -87,7 +87,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     if let Some((c, h)) = aim_handle(s) {
         let dot = |(x, y): (f64, f64), r: f32| {
-            el().absolute(x as f32 - r, y as f32 - r).size(r * 2.0, r * 2.0).radius(r).fill(ui::sky_500()).border(1.5, ui::white())
+            el().absolute(x as f32 - r, y as f32 - r).size(r * 2.0, r * 2.0).radius(r).fill(ui::select_color()).border(1.5, Color::WHITE)
         };
         stage = stage.child(dot(c, 4.0)).child(dot(h, 7.0).key("gradient-handle"));
     }
@@ -111,8 +111,8 @@ fn frame_name(s: &State) -> Option<El> {
             .px(4.0)
             .center_y()
             .radius(3.0)
-            .fill(ui::white())
-            .border(1.0, ui::sky_400())
+            .fill(ui::panel())
+            .border(1.0, ui::accent())
             .child(input),
     )
 }

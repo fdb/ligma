@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
+import type { SaveState } from "../lib/useSync";
 import type { Scene, SceneNode } from "../types";
+import { DocName } from "./DocName";
 import { Icon } from "./Icon";
-
-const kindIcon = (kind: SceneNode["kind"]) =>
-  kind === "frame" ? "frame" : kind === "group" ? "group" : kind;
+import { WELL } from "./panel";
+import { SaveStatus } from "./SaveStatus";
 
 type Zone = "above" | "below" | "into";
 
@@ -84,11 +85,11 @@ function LayerRow({
   // z-order list; the drop handler does that mapping.
   const hintClass =
     hint === "above"
-      ? "shadow-[inset_0_2px_0_0_#0ea5e9]"
+      ? "shadow-[inset_0_2px_0_0_var(--color-select)]"
       : hint === "below"
-        ? "shadow-[inset_0_-2px_0_0_#0ea5e9]"
+        ? "shadow-[inset_0_-2px_0_0_var(--color-select)]"
         : hint === "into"
-          ? "ring-1 ring-sky-400 ring-inset bg-sky-50"
+          ? "ring-1 ring-accent ring-inset bg-tint"
           : "";
 
   return (
@@ -136,14 +137,14 @@ function LayerRow({
         if (!e.shiftKey && !e.metaKey && !e.ctrlKey) engine.select(node.id, false);
       }}
       onDoubleClick={() => setEditing(node.id)}
-      className={`group/row flex h-7 cursor-default items-center gap-1.5 rounded-md pr-1 ${
+      className={`group/row flex h-6.5 cursor-default items-center gap-1.5 pr-2 ${
         selected
-          ? "bg-sky-50 text-sky-800"
+          ? "bg-tint text-on-tint"
           : hovered
-            ? "bg-zinc-50 text-zinc-700"
-            : "text-zinc-600 hover:bg-zinc-50"
+            ? "bg-well text-ink"
+            : "text-ink hover:bg-well"
       } ${!node.visible ? "opacity-45" : ""} ${hintClass}`}
-      style={{ paddingLeft: 8 + depth * 14 }}
+      style={{ paddingLeft: 8 + depth * 16 }}
     >
       {isGroup ? (
         <button
@@ -153,15 +154,15 @@ function LayerRow({
             e.stopPropagation();
             onToggleExpand(node.id);
           }}
-          className={`flex size-4 shrink-0 items-center justify-center text-zinc-400 transition-transform ${open ? "rotate-90" : ""}`}
+          className={`flex size-4 shrink-0 items-center justify-center text-mid transition-transform ${open ? "rotate-90" : ""}`}
         >
-          <Icon name="chevron" size={10} />
+          <Icon name="chevron" size={12} />
         </button>
       ) : (
         <span className="size-4 shrink-0" />
       )}
-      <span className={selected ? "text-sky-500" : "text-zinc-400"}>
-        <Icon name={kindIcon(node.kind)} size={12} />
+      <span className={selected ? "" : "text-mid"}>
+        <Icon name={node.kind} size={13} />
       </span>
       {editing === node.id ? (
         <input
@@ -177,10 +178,10 @@ function LayerRow({
             if (e.key === "Escape") setEditing(null);
             e.stopPropagation();
           }}
-          className="w-full rounded-sm bg-white px-1 text-[12px] ring-1 ring-sky-400 outline-none"
+          className="w-full min-w-0 rounded-[4px] bg-panel px-1 text-ink ring-1 ring-accent outline-none"
         />
       ) : (
-        <span className="flex-1 truncate text-[12px]">{node.name}</span>
+        <span className={`flex-1 truncate ${depth === 0 ? "font-semibold" : ""}`}>{node.name}</span>
       )}
       <button
         title={node.locked ? "Unlock" : "Lock"}
@@ -189,11 +190,11 @@ function LayerRow({
           e.stopPropagation();
           engine.set_locked(node.id, !node.locked);
         }}
-        className={`flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 ${
+        className={`flex h-5 w-4 shrink-0 items-center justify-center text-mid hover:text-ink ${
           node.locked ? "" : "opacity-0 group-hover/row:opacity-100"
         }`}
       >
-        <Icon name={node.locked ? "lock" : "unlock"} size={11} />
+        <Icon name={node.locked ? "lock" : "unlock"} size={13} />
       </button>
       <button
         title={node.visible ? "Hide" : "Show"}
@@ -202,18 +203,31 @@ function LayerRow({
           e.stopPropagation();
           engine.set_visible(node.id, !node.visible);
         }}
-        className={`flex size-5 shrink-0 items-center justify-center rounded text-zinc-400 hover:text-zinc-700 ${
+        className={`flex h-5 w-4 shrink-0 items-center justify-center text-mid hover:text-ink ${
           node.visible ? "opacity-0 group-hover/row:opacity-100" : ""
         }`}
       >
-        <Icon name={node.visible ? "eye" : "eye-off"} size={11} />
+        <Icon name={node.visible ? "eye" : "eye-off"} size={13} />
       </button>
     </div>
   );
 }
 
-/** The height of a row in pixels (h-7). */
-const ROW = 28;
+/** The height of a row in pixels (h-6.5). */
+const ROW = 26;
+
+/** Every layer with `words` in its name, topmost first. */
+function findRows(nodes: SceneNode[], words: string) {
+  const rows: { node: SceneNode; depth: number }[] = [];
+  const walk = (list: SceneNode[]) => {
+    for (const node of [...list].reverse()) {
+      if (node.name.toLowerCase().includes(words)) rows.push({ node, depth: 0 });
+      walk(node.children);
+    }
+  };
+  walk(nodes);
+  return rows;
+}
 
 /** The rows as they are listed: topmost layer first, matching Figma's
  * convention, and what is in closed containers left out. */
@@ -230,7 +244,28 @@ function listRows(nodes: SceneNode[], expanded: Set<number>) {
   return rows;
 }
 
-export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene }) {
+interface Props {
+  engine: Engine;
+  scene: Scene;
+  docName: string;
+  onRename: (name: string) => void;
+  saveState: SaveState;
+  dirty: boolean;
+  onSave: () => void;
+}
+
+export function LayersPanel({
+  engine,
+  scene,
+  docName,
+  onRename,
+  saveState,
+  dirty,
+  onSave,
+}: Props) {
+  /** What is searched for, or null while there is no search. */
+  const [search, setSearch] = useState<string | null>(null);
+  const words = search?.trim().toLowerCase() ?? "";
   const [editing, setEditing] = useState<number | null>(null);
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
   const [dropHint, setDropHint] = useState<{ id: number; zone: Zone } | null>(null);
@@ -267,7 +302,10 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
     });
   }, [scene.selection, scene.nodes]);
 
-  const rows = useMemo(() => listRows(scene.nodes, expanded), [scene.nodes, expanded]);
+  const rows = useMemo(
+    () => (words ? findRows(scene.nodes, words) : listRows(scene.nodes, expanded)),
+    [scene.nodes, expanded, words],
+  );
 
   // Only the rows in sight are drawn: a document can have thousands.
   const list = useRef<HTMLDivElement>(null);
@@ -358,20 +396,52 @@ export function LayersPanel({ engine, scene }: { engine: Engine; scene: Scene })
   return (
     <aside
       data-testid="layers"
-      className="flex w-60 shrink-0 flex-col border-r border-zinc-200 bg-white"
+      className="flex w-58 shrink-0 flex-col border-r border-line bg-panel"
     >
-      <div className="px-4 pt-4 pb-2 text-[11px] font-semibold tracking-wide text-zinc-400 uppercase">
-        Layers
+      <div className="flex h-11 shrink-0 items-center gap-1 px-3.5">
+        <DocName name={docName} readOnly={false} onRename={onRename} />
+        <SaveStatus state={saveState} dirty={dirty} onSave={onSave} />
+        <span className="flex-1" />
+        <button
+          title="Find a layer"
+          aria-pressed={search !== null}
+          onClick={() => setSearch(search === null ? "" : null)}
+          className={`-mr-1.5 flex size-6.5 shrink-0 items-center justify-center rounded-[5px] ${
+            search === null ? "text-mid hover:bg-well hover:text-ink" : "bg-tint text-on-tint"
+          }`}
+        >
+          <Icon name="search" size={14} />
+        </button>
       </div>
+      {search !== null && (
+        <div className="px-3.5 pb-2">
+          <input
+            autoFocus
+            aria-label="Layer name"
+            placeholder="Layer name"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setSearch(null);
+              if (e.key === "Enter" && rows.length > 0)
+                engine.set_selection(Uint32Array.from(rows.map((r) => r.node.id)));
+              e.stopPropagation();
+            }}
+            className={`${WELL} w-full px-2 placeholder:text-mid`}
+          />
+        </div>
+      )}
       <div
         ref={list}
-        className="min-h-0 flex-1 overflow-y-auto px-2 pb-2"
+        className="min-h-0 flex-1 overflow-y-auto pb-2"
         onScroll={look}
         onDragLeave={() => setDropHint(null)}
       >
         {rows.length === 0 && (
-          <p className="px-2 py-1 text-[12px] leading-5 text-zinc-400">
-            Nothing here yet. Draw a frame (F) or rectangle (R) to get started.
+          <p className="px-3.5 py-1 leading-5 text-mid">
+            {words
+              ? "No layer has that in its name."
+              : "Nothing here yet. Draw a frame (F) or rectangle (R) to get started."}
           </p>
         )}
         <div style={{ height: first * ROW }} />

@@ -10,7 +10,7 @@ on:
   push:
     tags: ["v*"]
     branches: [main]
-    paths: [apps/desktop/**, crates/**] # tags are not held to this
+    paths: [apps/desktop/**, crates/**, design/**] # tags are not held to this
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
