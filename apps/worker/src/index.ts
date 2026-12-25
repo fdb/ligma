@@ -12,6 +12,7 @@ import { accountsEnabled, auth, session } from "./auth";
 import { deleteExpired } from "./cleanup";
 import { sha256 } from "./crypto";
 import type { AppEnv, Bindings } from "./env";
+import { keepCopy, listHistory, readHistory } from "./history";
 
 export { DocumentObject } from "./document";
 
@@ -332,12 +333,50 @@ app.put("/api/documents/:id", async (c) => {
   const saved = await docStub(c, id).save(
     id,
     body,
+    currentUser(c)?.name ?? null,
     c.req.query("session"),
     expected === undefined ? undefined : Number(expected),
   );
   if (!saved) return c.text("not found", 404);
   c.header("ETag", etag(saved.version));
   return saved.ok ? c.body(null, 204) : c.text("a newer version exists", 412);
+});
+
+// ----- history -----
+
+app.get("/api/documents/:id/versions", async (c) => {
+  // Not for viewers: it also holds what was taken out before sharing.
+  const doc = await requireDocument(c, "edit");
+  if (doc instanceof Response) return doc;
+  c.header("Cache-Control", "no-store");
+  return c.json(await listHistory(c.env.DOCS, doc.id, doc.current_version));
+});
+
+app.get("/api/documents/:id/versions/:key", async (c) => {
+  const doc = await requireDocument(c, "edit");
+  if (doc instanceof Response) return doc;
+  const content = await readHistory(c.env.DOCS, doc.id, c.req.param("key"));
+  if (!content) return c.text("not found", 404);
+  return c.body(content.body, 200, {
+    "Content-Type": "application/json",
+    "Cache-Control": "private, no-cache",
+  });
+});
+
+/** Keeps what someone had before a merge, without making it current. */
+app.post("/api/documents/:id/copies", async (c) => {
+  const body = await c.req.text();
+  if (body.length > MAX_DOC_BYTES) return c.text("document too large", 413);
+  try {
+    JSON.parse(body);
+  } catch {
+    return c.text("document must be valid JSON", 400);
+  }
+  const doc = await requireDocument(c, "edit");
+  if (doc instanceof Response) return doc;
+  const guest = c.req.query("name")?.slice(0, 40) || "Guest";
+  await keepCopy(c.env.DOCS, doc.id, body, currentUser(c)?.name ?? guest);
+  return c.body(null, 201);
 });
 
 export default {

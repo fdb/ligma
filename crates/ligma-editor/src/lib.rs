@@ -20,14 +20,19 @@ use ligma_render::tree::*;
 
 mod access;
 mod import;
+mod merge;
 mod overlay;
+mod sync;
 
 pub use import::Imported;
+pub use sync::Update;
 
 // v3 adds `rotation`; v4 adds stroke caps, joins, dashes, fill rules, open
 // inner contours and gradient placement. Older documents load through the
-// same serde path, with defaults that draw them exactly as before.
-const DOC_VERSION: u32 = 4;
+// same serde path, with defaults that draw them exactly as before. v5 adds
+// `uid`, which `give_uids` fills in for older documents.
+const DOC_VERSION: u32 = 5;
+
 // ----- tools & interaction -----
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -278,14 +283,46 @@ fn parse_deep(json: &str) -> Option<serde_json::Value> {
     Some(value)
 }
 
-/// Reads a document, migrating older formats forward as needed.
+/// Reads a document, migrating older formats forward as needed. Refuses
+/// formats newer than this build, which it would save without the parts it
+/// doesn't know.
 fn read_document(json: &str) -> Option<Document> {
     let value = parse_deep(json)?;
     let version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1);
-    if version >= 2 {
-        serde_json::from_value(value).ok()
+    if version > DOC_VERSION as u64 {
+        return None;
+    }
+    let mut doc = if version >= 2 {
+        serde_json::from_value(value).ok()?
     } else {
-        serde_json::from_value(value).ok().map(migrate_v1)
+        migrate_v1(serde_json::from_value(value).ok()?)
+    };
+    if version < 5 {
+        clear_uids(&mut doc.nodes);
+    }
+    give_uids(&mut doc.nodes, &mut Default::default());
+    Some(doc)
+}
+
+fn clear_uids(nodes: &mut [Node]) {
+    for n in nodes {
+        n.uid = Uid::default();
+        clear_uids(&mut n.children);
+    }
+}
+
+/// Fills in missing layer identities, and replaces repeated ones. The result
+/// depends only on the document, so that everyone who opens the same old
+/// file gives its layers the same identities.
+fn give_uids(nodes: &mut [Node], seen: &mut std::collections::HashSet<Uid>) {
+    for n in nodes {
+        if n.uid.is_missing() {
+            n.uid = Uid(n.id as u64);
+        }
+        while n.uid.is_missing() || !seen.insert(n.uid) {
+            n.uid = Uid((n.uid.0 ^ n.id as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1));
+        }
+        give_uids(&mut n.children, seen);
     }
 }
 
@@ -349,6 +386,8 @@ struct Step {
     /// The document to go back to, or `None` if only the selection changed.
     nodes: Option<Vec<Node>>,
     selection: Vec<u32>,
+    /// How many merges the document had been through; see `Engine::merges`.
+    merges: usize,
 }
 
 impl Step {
@@ -412,6 +451,13 @@ pub struct Engine {
     /// An edit was recorded since; the selection it left belongs to it.
     edited: bool,
     clipboard: Vec<Node>,
+    /// What the last merges could not combine, until someone decides.
+    conflicts: Vec<merge::Conflict>,
+    /// The document before and after each merge that some undo step
+    /// predates. Going back to such a step repeats the merges on it.
+    merges: Vec<sync::MergeRecord>,
+    /// Merges whose record is gone, because no step needs them.
+    forgotten_merges: usize,
     generation: u32,
     doc_generation: u32,
 }
@@ -438,6 +484,9 @@ impl Engine {
             settled: Vec::new(),
             edited: false,
             clipboard: Vec::new(),
+            conflicts: Vec::new(),
+            merges: Vec::new(),
+            forgotten_merges: 0,
             generation: 0,
             doc_generation: 0,
         }
@@ -493,6 +542,9 @@ impl Engine {
         self.redo.clear();
         self.settled.clear();
         self.edited = false;
+        self.conflicts.clear();
+        self.forgotten_merges += self.merges.len();
+        self.merges.clear();
         self.touch();
         true
     }
@@ -3300,6 +3352,7 @@ impl Engine {
 
     /// Goes to a step of the history, and returns the step that leads back.
     fn restore(&mut self, step: Step) -> Step {
+        let step = self.catch_up(step);
         let selection = std::mem::replace(&mut self.selection, step.selection);
         let nodes = step.nodes.map(|nodes| {
             self.touch_doc();
@@ -3310,7 +3363,7 @@ impl Engine {
         self.settled = self.selection.clone();
         self.edited = false;
         self.touch();
-        Step { nodes, selection }
+        Step { nodes, selection, merges: self.merge_count() }
     }
 
     /// Records a changed selection as an undo step of its own, so that undo
@@ -3322,7 +3375,7 @@ impl Engine {
             self.settled = self.selection.clone();
         } else if self.settled != self.selection {
             let selection = std::mem::replace(&mut self.settled, self.selection.clone());
-            self.undo.push(Step { nodes: None, selection });
+            self.undo.push(Step { nodes: None, selection, merges: self.merge_count() });
         }
     }
 
@@ -3652,7 +3705,11 @@ impl Engine {
     /// the oldest ones go once the history holds too much; the most recent
     /// steps always stay.
     fn push_undo(&mut self, snap: Vec<Node>) {
-        self.undo.push(Step { nodes: Some(snap), selection: self.settled.clone() });
+        self.undo.push(Step {
+            nodes: Some(snap),
+            selection: self.settled.clone(),
+            merges: self.merge_count(),
+        });
         self.edited = true;
         self.redo.clear();
         let mut weight = 0;
@@ -3668,6 +3725,7 @@ impl Engine {
             })
             .count();
         self.undo.drain(..self.undo.len() - keep);
+        self.forget_merges();
     }
 
     fn touch(&mut self) {

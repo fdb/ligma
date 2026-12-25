@@ -28,6 +28,11 @@ Figma 1.0 feature scope only. Zinc grays + sky accent, early-web-tool feel.
   contract for native apps: keep it current.
 - `schema.sql` is re-run on the live database, so only add to it with
   `CREATE … IF NOT EXISTS`.
+- A layer's `uid` identifies it across copies of a document, and merging relies
+  on it: copies of a layer get a new one, moving or editing keeps it. `id` is
+  only a short handle inside one engine. Saves send `If-Match`, and a refused
+  one goes through `Engine::update` (`crates/ligma-editor/src/merge.rs`). A new
+  `Node` property merges by itself; give it a label in `merge.rs`.
 - After changing anything in `crates/`, rebuild WASM: `cd apps/web && npm run wasm`.
 - Documents are versioned (`version` field); changing the format means
   bumping DOC_VERSION and adding a migration in `load_json` (see `mod v1`).

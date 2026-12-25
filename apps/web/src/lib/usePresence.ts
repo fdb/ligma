@@ -52,7 +52,7 @@ function guestIdentity(): { name: string; color: string } {
 /**
  * Joins the document's presence session (a WebSocket on its Durable
  * Object). Streams this editor's cursor out, collects remote cursors,
- * and invokes onRemoteVersion when another editor saves a new version and
+ * and invokes onRemoteVersion when another editor may have saved a version and
  * onAccessChanged when the file's sharing was changed.
  */
 export function usePresence(
@@ -99,6 +99,7 @@ export function usePresence(
         }
         if (msg.t === "hello") {
           sessionId.current = msg.id;
+          versionCb.current(); // may have missed one while not connected
         } else if (msg.t === "cursor") {
           setPeers((p) => ({
             ...p,

@@ -4,7 +4,7 @@
 use crate::geometry::{bool_rings, sync_path_bounds};
 use crate::model::rotate_point;
 use crate::painter::{Affine, Bounds};
-use crate::{Node, NodeKind};
+use crate::{Node, NodeKind, Uid};
 
 pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
     for n in nodes {
@@ -176,7 +176,9 @@ pub fn round_subtree(n: &mut Node) {
     }
 }
 
+/// Makes a copied subtree into new layers of its own.
 pub fn assign_fresh_ids(n: &mut Node, next_id: &mut u32) {
+    n.uid = Uid::random();
     n.id = *next_id;
     *next_id += 1;
     for c in &mut n.children {

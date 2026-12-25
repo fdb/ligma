@@ -35,12 +35,19 @@ The app needs no Google client id of its own.
 | `PATCH /api/documents/:id` | Rename: `{name}` |
 | `GET /api/documents/:id` | Content. The `ETag` header names its version |
 | `PUT /api/documents/:id` | Save. Creates the file if the id is free. Returns the new `ETag` |
+| `GET /api/documents/:id/versions` | Editors only: the history, newest first: `[{key, saved_at, author, size, copy}]` |
+| `GET /api/documents/:id/versions/:key` | Content of one entry. `v12` is version 12 |
+| `POST /api/documents/:id/copies` | Adds a document to the history without making it current |
 | `GET` / `PUT /api/documents/:id/sharing` | Owner only: `{link_role, members}` / `{link_role: none\|view\|edit}` |
 | `PUT` / `DELETE /api/documents/:id/members/:email` | Owner only: `{role: view\|edit}` / remove |
 
 Send `If-Match: ETAG` with every save, using the ETag you last loaded or
 saved. If someone saved in between, the answer is 412 and nothing is
-overwritten: load the new version and decide what to do. Without `If-Match`
-the last writer wins, which is what the web editor does.
+overwritten. Load the new version, call `Engine::update(base, theirs)` with the
+content you last loaded or saved as `base`, and save the result with the new
+ETag. `update` merges both sets of changes; what it can't combine is in
+`Engine::conflicts`. If there are conflicts, or the changes were made offline,
+first post what you had to `copies`, so that nobody's work is lost. Without
+`If-Match` the last writer wins.
 
 401 means signing in could help. 403 means this account has no access.

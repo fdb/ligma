@@ -172,6 +172,10 @@ test("invite an editor and a viewer, then revoke live", async ({ person }) => {
   expect(await nodeCount(carol)).toBe(2);
   const put = await carol.request.put(`${APP}/api/documents/${id}`, { data: { nodes: [] } });
   expect(put.status()).toBe(403);
+  const history = await carol.request.get(`${APP}/api/documents/${id}/versions`);
+  expect(history.status()).toBe(403);
+  const copy = await carol.request.post(`${APP}/api/documents/${id}/copies`, { data: {} });
+  expect(copy.status()).toBe(403);
   await carol.keyboard.press("c");
   await carol.getByTestId("comment-catcher").click({ position: { x: 100, y: 100 } });
   await carol.getByTestId("comment-input").fill("Looks good");

@@ -3,12 +3,14 @@
 - work more on refining the design: tighten up in some spaces, where you can, make the UI feel nice and usable
 
 - SVG import, what is still reported as left out: clips that aren't a rectangle or circle, masks, filters, patterns, arrowheads (markers), text on a path
+- Opening a file without a connection: the web editor keeps working when the connection drops, but a page that isn't open yet can't load. The desktop app has no cloud files yet; `Engine::update` is ready for it
 - Import by pasting SVG code on the web (desktop does)
 - The desktop canvas draws elliptical gradients as circles and gradient strokes in one color (its exports are exact)
 - Group opacity and blend modes apply to each child separately instead of to the group as a whole
 
 # DONE (things are moved here once they are done)
 
+- Offline edits merge: per layer and per property, text word by word, undo only takes back your own changes; real conflicts are listed with "Keep mine" / "Keep theirs" and never block; unsaved work survives closing the tab; File > Version history (doc v4→v5, unique layer ids)
 - SVG import: File > Import SVG… or drop a file on the canvas; shapes, paths, text, gradients, CSS styles, symbols and embedded bitmaps become editable layers in one undo step, and anything Ligma can't hold is named in a notice. Artwork arrives as a group so it scales with its contents, or as a frame when the page cuts something off
 - Stroke ends, corners and dashes, the non-zero fill rule, gradient placement and per-stop opacity (doc v3→v4); SVG export writes all of them, and embeds bitmaps; SVG and PNG exports leave room for strokes
 

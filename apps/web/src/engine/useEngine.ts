@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import init, { Engine } from "./pkg/ligma_core";
+import { fetchContent, type Saved } from "../lib/content";
 import { ensureSceneFonts } from "../lib/fonts";
 import { ensureSceneImages } from "../lib/images";
 import type { Scene } from "../types";
@@ -14,12 +15,13 @@ let wasmReady: Promise<unknown> | undefined;
  * Boots the WASM engine, loads the document, and keeps a React snapshot of
  * the scene in sync. The engine is the source of truth; `scene` is a
  * read-only mirror refreshed whenever the engine's generation counter
- * changes. `failed` is set when the content could not be loaded: opening an
+ * changes. `loaded` is what the server had. `failed` is set when the content could not be loaded: opening an
  * empty canvas instead would let autosave overwrite the real file.
  */
 export function useEngine(docId: string) {
   const [engine, setEngine] = useState<Engine | null>(null);
   const [scene, setScene] = useState<Scene | null>(null);
+  const [loaded, setLoaded] = useState<Saved | null>(null);
   const [failed, setFailed] = useState(false);
   const generation = useRef(-1);
 
@@ -27,21 +29,25 @@ export function useEngine(docId: string) {
     let cancelled = false;
     setEngine(null);
     setScene(null);
+    setLoaded(null);
     setFailed(false);
     generation.current = -1;
     (async () => {
       await (wasmReady ??= init());
       const e = new Engine();
+      let saved: Saved;
       try {
-        const res = await fetch(`/api/documents/${docId}`);
-        if (!res.ok || !e.load_json(await res.text())) throw new Error(`load: ${res.status}`);
+        saved = await fetchContent(docId);
+        if (!e.load_json(saved.json)) throw new Error("unreadable document");
       } catch {
         if (!cancelled) setFailed(true);
         return;
       }
+      if (cancelled) return;
       // Ground-truth access for E2E tests and console debugging.
       if (import.meta.env.DEV) (window as unknown as { __engine?: Engine }).__engine = e;
-      if (!cancelled) setEngine(e);
+      setEngine(e);
+      setLoaded(saved);
     })();
     return () => {
       cancelled = true;
@@ -66,5 +72,5 @@ export function useEngine(docId: string) {
     return () => cancelAnimationFrame(raf);
   }, [engine]);
 
-  return { engine, scene, failed };
+  return { engine, scene, loaded, failed };
 }

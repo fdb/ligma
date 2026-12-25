@@ -1,10 +1,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { EXPIRED } from "./access";
 import type { Bindings } from "./env";
+import { authorMetadata, versionKey } from "./history";
 
 const EMPTY_DOC = '{"nodes":[],"next_id":1}';
-
-const docKey = (id: string, version: number) => `docs/${id}/v${version}.json`;
 
 /** WebSocket close code telling clients to look up their access again. */
 const ACCESS_CHANGED = 4001;
@@ -113,7 +112,7 @@ export class DocumentObject extends DurableObject<Bindings> {
     const version = await this.currentVersion(id);
     if (version === null) return null;
     if (version === 0) return { version, body: EMPTY_DOC };
-    const obj = await this.env.DOCS.get(docKey(id, version));
+    const obj = await this.env.DOCS.get(versionKey(id, version));
     return obj && { version, body: await obj.text() };
   }
 
@@ -126,10 +125,11 @@ export class DocumentObject extends DurableObject<Bindings> {
   save(
     id: string,
     body: string,
+    author: string | null,
     session?: string,
     expected?: number,
   ): Promise<{ ok: boolean; version: number } | null> {
-    return this.enqueue(() => this.saveNow(id, body, session, expected));
+    return this.enqueue(() => this.saveNow(id, body, author, session, expected));
   }
 
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
@@ -164,15 +164,32 @@ export class DocumentObject extends DurableObject<Bindings> {
     });
   }
 
-  private async saveNow(id: string, body: string, session?: string, expected?: number) {
+  private async saveNow(
+    id: string,
+    body: string,
+    user: string | null,
+    session?: string,
+    expected?: number,
+  ) {
     const current = await this.currentVersion(id);
     if (current === null) return null;
     if (expected !== undefined && expected !== current) return { ok: false, version: current };
     const version = current + 1;
 
+    // The presence session of the saver, who doesn't need to hear about it.
+    const saver = session
+      ? this.ctx
+          .getWebSockets()
+          .find((s) => (s.deserializeAttachment() as PeerMeta | null)?.id === session)
+      : undefined;
+    const guest = (saver?.deserializeAttachment() as PeerMeta | null | undefined)?.name;
+    const author = user ?? guest ?? "Guest";
+
     // Blob first, then metadata: if the metadata write fails, the previous
     // version stays current and the orphaned blob is harmless.
-    await this.env.DOCS.put(docKey(id, version), body);
+    await this.env.DOCS.put(versionKey(id, version), body, {
+      customMetadata: authorMetadata(author),
+    });
     await this.env.DB.prepare(
       `UPDATE documents SET updated_at = datetime('now'), current_version = ?2, size = ?3
        WHERE id = ?1`,
@@ -180,13 +197,7 @@ export class DocumentObject extends DurableObject<Bindings> {
       .bind(id, version, body.length)
       .run();
 
-    // Tell the other live editors a new version exists (the saver is
-    // excluded via its presence session id).
-    const saver = session
-      ? this.ctx
-          .getWebSockets()
-          .find((s) => (s.deserializeAttachment() as PeerMeta | null)?.id === session)
-      : undefined;
+    // Tell the other live editors a new version exists.
     this.broadcast({ t: "version", v: version }, saver);
     return { ok: true, version };
   }

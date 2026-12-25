@@ -25,12 +25,19 @@ row. All content reads/writes route through a **Durable Object per document**
 — the single-writer authority that serializes version bumps and hosts the
 document's presence room: WebSocket sessions carrying live named cursors and
 "new version saved" notifications, so other editors see your cursor and pick
-up your saves in real time (local unsaved changes are never clobbered; last
-writer wins). Content lives in R2 as versioned, immutable JSON blobs
+up your saves in real time. Content lives in R2 as versioned, immutable JSON blobs
 (`docs/{id}/v{n}.json`); D1 holds metadata and the `current_version` pointer. Locally, wrangler emulates D1/R2/DOs via Miniflare
 — no Cloudflare account needed for development. (If `database_id` in
 wrangler.toml ever changes, re-run `npm run db:local`: local D1 state is keyed
 by that id.)
+
+A save names the version it builds on. When someone else saved first, the
+engine merges both sets of changes (`Engine::update` in `ligma-editor`), per
+layer and per property, and the result is saved instead. What can't be combined
+keeps the server's side and is listed, with the other side one click away. Work
+that couldn't be saved stays in the browser (IndexedDB) and is merged when the
+connection is back or the file is opened again. File > Version history lists
+earlier versions, and what people had before a merge.
 
 Documents carry a `version` field; `load_json` migrates older formats forward
 (v1 flat `fill` strings → v2 paint lists) so the format can keep evolving.

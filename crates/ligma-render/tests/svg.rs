@@ -53,6 +53,7 @@ fn assert_same(a: &Node, b: &Node) {
             serde_json::Value::Array(a) => a.iter_mut().for_each(clean),
             serde_json::Value::Object(o) => {
                 o.remove("id");
+                o.remove("uid");
                 o.values_mut().for_each(clean);
             }
             _ => {}

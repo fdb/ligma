@@ -11,6 +11,8 @@ typeset = ["dep:harfrust", "dep:unicode-bidi", "dep:unicode-script"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+# Random layer identities.
+getrandom = "0.2"
 # Reading SVG: XML, style sheets, SVG's own value syntax, and embedded images.
 roxmltree = "0.21"
 simplecss = "0.2"
