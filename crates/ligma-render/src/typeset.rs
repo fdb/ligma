@@ -93,8 +93,21 @@ pub struct ShapedRun {
     pub ascent: f64,
 }
 
+/// Where a face comes from, for writing it into another file.
+pub struct FaceFile {
+    pub bytes: FontBytes,
+    pub index: u32,
+    /// The `wght` a variable font is set to.
+    pub weight: f64,
+    /// How far upright glyphs lean to stand in for a missing italic.
+    pub slant: f64,
+}
+
 struct Face {
     font: ShapeFont,
+    bytes: FontBytes,
+    index: u32,
+    weight: f64,
     slant: f64,
     outlines: HashMap<u32, Rc<[PathEl]>>,
 }
@@ -261,15 +274,21 @@ impl Typesetter {
         if let Some(&id) = self.by_file.get(&key) {
             return Some(id);
         }
-        let font = ShapeFont::new(data.bytes, data.index)?;
+        let font = ShapeFont::new(data.bytes.clone(), data.index)?;
         // Static faces ignore this; variable ones move to the right weight.
         let font = font.instance_builder().variations([("wght", f32::from(weight))]).build();
         let slant = if italic && !data.italic { SYNTHETIC_SLANT } else { 0.0 };
         let id = FaceId(self.faces.len() as u32);
         // The face keeps the bytes alive, so the address stays unique.
-        self.faces.push(Face { font, slant, outlines: HashMap::new() });
+        let (bytes, index) = (data.bytes, data.index);
+        self.faces.push(Face { font, bytes, index, weight: f64::from(weight), slant, outlines: HashMap::new() });
         self.by_file.insert(key, id);
         Some(id)
+    }
+
+    pub fn face_file(&self, id: FaceId) -> FaceFile {
+        let f = &self.faces[id.0 as usize];
+        FaceFile { bytes: f.bytes.clone(), index: f.index, weight: f.weight, slant: f.slant }
     }
 
     fn has_glyph(&self, face: FaceId, c: char) -> bool {
@@ -333,8 +352,11 @@ impl Typesetter {
                     // Marks, joiners and spaces stay with the text before
                     // them whenever that face can draw them.
                     let keep_script = shared || last.script == Script::Common || last.script == script;
+                    // A substitute's space can be far wider, as emoji fonts' are.
+                    let own_space = c == ' ' && last.face != primary && self.has_glyph(primary, c);
                     let sticks = is_joiner(c)
                         || (keep_script
+                            && !own_space
                             && if shared {
                                 self.has_glyph(last.face, c)
                             } else {

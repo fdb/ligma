@@ -1,13 +1,14 @@
-//! PNG export: the same drawing code on a CPU canvas, with every blend mode
-//! exact.
+//! Drawing layers into pixels on the CPU, with every blend mode exact: PNG
+//! export, and the pictures behind shadows and blur.
 
-use std::cell::RefCell;
-
-use ligma_editor::Engine;
+use image::RgbaImage;
 use ligma_render::effects::{Effect, Frame};
-use ligma_render::typeset::map_el;
+use ligma_render::geometry::export_box;
+use ligma_render::render::{draw_node, Scene};
+use ligma_render::tree::find_node;
+use ligma_render::typeset::{map_el, Typesetter};
 use ligma_render::{
-    Affine, Bounds, FillRule, Font, GradientAxis, Outline, Paint, Painter, PathEl, RoundedRect, Shadow, StrokeCap,
+    Affine, Bounds, FillRule, Font, GradientAxis, Node, Outline, Paint, Painter, PathEl, RoundedRect, Shadow, StrokeCap,
     StrokeJoin, StrokeStyle, TextMeasure, TextRun, gradient_axis,
 };
 use tiny_skia::{
@@ -16,23 +17,23 @@ use tiny_skia::{
     Transform,
 };
 
-use crate::painter::DrawCache;
-
 /// The longest side of an exported picture. A larger one would need more
 /// memory than most computers can give one image.
 const MAX_SIDE: f64 = 16_384.0;
 
 /// Draws one layer and everything in it, encoded as PNG.
-pub fn export_png(engine: &Engine, id: u32, scale: f64, cache: &RefCell<DrawCache>) -> Result<Vec<u8>, String> {
-    let (w, h) = engine.export_size(id).ok_or("This layer no longer exists.")?;
+pub fn export_png(root: &[Node], id: u32, scale: f64, assets: Assets) -> Result<Vec<u8>, String> {
+    let n = find_node(root, id).ok_or("This layer no longer exists.")?;
+    let (x0, y0, x1, y1) = export_box(n);
+    let (w, h) = (x1 - x0, y1 - y0);
     let (w, h) = ((w * scale).ceil().max(1.0), (h * scale).ceil().max(1.0));
     if w > MAX_SIDE || h > MAX_SIDE {
         return Err(format!("{w} × {h} pixels is too large to export. The limit is {MAX_SIDE} on each side."));
     }
     let page = Pixmap::new(w as u32, h as u32).ok_or("There isn't enough memory for a picture this large.")?;
-    let mut cache = cache.borrow_mut();
-    let mut p = RasterPainter { cache: &mut cache, s: Raster::on(page, Affine::IDENTITY) };
-    engine.render_export(&mut p, id, scale);
+    let m = Affine::scale(scale, scale).then_inner(Affine::translate(-x0, -y0));
+    let mut p = RasterPainter { assets, s: Raster::on(page, m) };
+    draw_node(&mut p, n, 1.0, &Scene { root, zoom: scale, skip_text: None, visible: None }, 0);
     let page = p.s.pages.swap_remove(0);
     page.encode_png().map_err(|e| format!("The PNG can't be written: {e}."))
 }
@@ -84,14 +85,31 @@ impl Developing {
     }
 }
 
+/// A picture's pixels, with the colors as they are and not multiplied by
+/// alpha.
+pub fn straight(page: &Pixmap) -> Vec<u8> {
+    let each = |p: &tiny_skia::PremultipliedColorU8| {
+        let c = p.demultiply();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    };
+    page.pixels().iter().flat_map(each).collect()
+}
+
 impl Raster {
     fn on(page: Pixmap, m: Affine) -> Self {
         Raster { m, clip: None, scopes: Vec::new(), pages: vec![page], outer: None }
     }
 }
 
+/// What drawing needs besides the layers.
+pub struct Assets<'a> {
+    pub type_: &'a mut Typesetter,
+    /// The pixels of a picture, the right way up.
+    pub image: &'a dyn Fn(&str) -> Option<RgbaImage>,
+}
+
 pub struct RasterPainter<'a> {
-    pub cache: &'a mut DrawCache,
+    pub assets: Assets<'a>,
     pub s: Raster,
 }
 
@@ -199,7 +217,7 @@ impl RasterPainter<'_> {
 
 impl TextMeasure for RasterPainter<'_> {
     fn text_width(&mut self, text: &str, font: &Font) -> f64 {
-        self.cache.type_.width(text, font)
+        self.assets.type_.width(text, font)
     }
 }
 
@@ -291,17 +309,17 @@ impl Painter for RasterPainter<'_> {
     }
 
     fn fill_text(&mut self, run: &TextRun, css: &str, alpha: f64) {
-        let path = self.cache.type_.run_path(run);
+        let path = self.assets.type_.run_path(run);
         self.fill_els(&path, FillRule::NonZero, Shader::SolidColor(sk_color(css, alpha)));
     }
 
     fn stroke_text(&mut self, run: &TextRun, css: &str, width: f64, alpha: f64) {
-        let path = self.cache.type_.run_path(run);
+        let path = self.assets.type_.run_path(run);
         self.stroke_els(&path, &StrokeStyle::plain(width), Shader::SolidColor(sk_color(css, alpha)));
     }
 
     fn image(&mut self, key: &str, r: RoundedRect, alpha: f64) -> bool {
-        let Some(img) = self.cache.images.rgba(key) else { return false };
+        let Some(img) = (self.assets.image)(key) else { return false };
         let (w, h) = img.dimensions();
         let mut data = img.into_raw();
         for px in data.chunks_exact_mut(4) {

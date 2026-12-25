@@ -9,6 +9,9 @@ use std::time::Instant;
 
 use ligma_editor::Engine;
 use ligma_render::typeset::{BundledFonts, DEFAULT_FAMILY};
+use ligma_formats::pdf_export::{Resources, export_pdf};
+use ligma_formats::raster::{Assets, export_png};
+use ligma_render::tree::artboards;
 use ligma_render::svg_import::Skipped;
 use ligma_render::{ExportFormat, NodeKind};
 use rune_kit::Hsv;
@@ -17,7 +20,6 @@ use rune::{Cursor, FileDialogOptions, PopupItem, PopupMenuRequest, TextEdit, Tx}
 use crate::clipboard;
 use crate::file::{self, Backup};
 use crate::painter::{DrawCache, EngineMeasure, Measure};
-use crate::raster;
 use crate::typing::Typing;
 
 pub struct State {
@@ -335,12 +337,8 @@ impl State {
             cache.images.insert(image.hash, image.bytes.into());
         }
         if !art.skipped.is_empty() {
-            let what = |s: &Skipped| match s.count {
-                1 => s.what.to_string(),
-                n => format!("{} ({n})", s.what),
-            };
-            let list: Vec<String> = art.skipped.iter().map(what).collect();
-            self.notice = Some(format!("“{name}” is imported. Ligma left out or simplified: {}.", list.join(", ")));
+            let list = listed(&art.skipped);
+            self.notice = Some(format!("“{name}” is imported. Ligma left out or simplified: {list}."));
         }
         Ok(())
     }
@@ -351,11 +349,28 @@ impl State {
     }
 
     /// One layer in a file format, ready to write.
-    pub fn exported(&self, id: u32, scale: f64, format: ExportFormat) -> Result<Vec<u8>, String> {
+    pub fn exported(&mut self, id: u32, scale: f64, format: ExportFormat) -> Result<Vec<u8>, String> {
         match format {
-            ExportFormat::Png => raster::export_png(&self.engine, id, scale, &self.cache),
+            ExportFormat::Pdf => self.pdf(&[id]),
+            ExportFormat::Png => {
+                let DrawCache { type_, images, .. } = &mut *self.cache.borrow_mut();
+                export_png(self.engine.nodes(), id, scale, Assets { type_, image: &|key| images.rgba(key) })
+            }
             ExportFormat::Svg => Ok(self.svg(id).into_bytes()),
         }
+    }
+
+    /// Layers as the pages of a PDF. Says what couldn't be kept.
+    pub fn pdf(&mut self, pages: &[u32]) -> Result<Vec<u8>, String> {
+        let title = self.title();
+        let DrawCache { type_, images, .. } = &mut *self.cache.borrow_mut();
+        let images = &*images;
+        let load = move |key: &str| images.bytes(key).cloned();
+        let pdf = export_pdf(self.engine.nodes(), pages, &title, Resources { type_, image: &load })?;
+        if !pdf.skipped.is_empty() {
+            self.notice = Some(format!("The PDF is saved. It couldn't keep: {}.", listed(&pdf.skipped)));
+        }
+        Ok(pdf.bytes)
     }
 
     pub fn svg(&self, id: u32) -> String {
@@ -439,7 +454,7 @@ pub enum Needs {
     Align,
     /// A layer to give the copied style.
     Style,
-    /// At least one artboard.
+    /// At least one frame at the top of the document.
     Frames,
 }
 
@@ -450,7 +465,8 @@ commands! {
     SaveAs "File" "Save As…" "mod+shift+s" File,
     PlaceImage "File" "Place Image or SVG…" "mod+shift+k" File,
     Export "File" "Export Selection…" "mod+shift+e" Some,
-    ExportAll "File" "Export All Artboards…" "" Frames,
+    ExportAll "File" "Export All Frames…" "" Frames,
+    ExportPages "File" "Export Frames to PDF…" "mod+alt+e" Frames,
     Undo "Edit" "Undo" "mod+z" Undo,
     Redo "Edit" "Redo" "mod+shift+z" Redo,
     Cut "Edit" "Cut" "mod+x" Some,
@@ -519,7 +535,7 @@ pub fn available(s: &State, cmd: Cmd) -> bool {
         Needs::Three => n >= 3,
         Needs::Align => s.engine.can_align(),
         Needs::Style => s.engine.can_paste_style(),
-        Needs::Frames => artboards(s).next().is_some(),
+        Needs::Frames => !artboards(s.engine.nodes()).is_empty(),
     }
 }
 
@@ -568,9 +584,10 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
             export_layers(s, &ids, tx);
         }
         Cmd::ExportAll => {
-            let ids: Vec<u32> = artboards(s).collect();
+            let ids: Vec<u32> = artboards(s.engine.nodes());
             export_layers(s, &ids, tx);
         }
+        Cmd::ExportPages => export_pages(s, tx),
         Cmd::Undo => {
             if e.pen_active() {
                 e.pen_commit();
@@ -641,6 +658,15 @@ pub fn run(s: &mut State, cmd: Cmd, tx: &mut Tx) {
         Cmd::SpreadV => e.distribute_selection("v"),
     }
     s.reveal_selection();
+}
+
+/// What an import or export couldn't keep, as a phrase.
+fn listed(skipped: &[Skipped]) -> String {
+    let what = |s: &Skipped| match s.count {
+        1 => s.what.to_string(),
+        n => format!("{} ({n})", s.what),
+    };
+    skipped.iter().map(what).collect::<Vec<_>>().join(", ")
 }
 
 /// Shows a failure where the user looks, instead of dropping it.
@@ -759,11 +785,6 @@ pub fn go(s: &mut State, next: Next, tx: &mut Tx) {
     }
 }
 
-/// The frames that lie directly on the canvas.
-fn artboards(s: &State) -> impl Iterator<Item = u32> + '_ {
-    s.engine.nodes().iter().filter(|n| n.kind == NodeKind::Frame && n.visible).map(|n| n.id)
-}
-
 /// One file to export.
 struct Export {
     id: u32,
@@ -798,7 +819,7 @@ fn export_layers(s: &mut State, ids: &[u32], tx: &mut Tx) {
 
 /// Writes files under the names of their layers. A name that is taken, on
 /// disk or by another layer, gets a number.
-fn write_all(s: &State, files: &[Export], dir: &Path) -> Result<usize, String> {
+fn write_all(s: &mut State, files: &[Export], dir: &Path) -> Result<usize, String> {
     let mut used = HashSet::new();
     for f in files {
         let (stem, ext) = export_name(s, f);
@@ -819,15 +840,20 @@ fn folder(s: &State) -> Option<PathBuf> {
     s.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)
 }
 
+/// A name without what file systems refuse.
+fn safe(name: &str) -> String {
+    let bad = |c: char| "/\\:*?\"<>|".contains(c) || c.is_control();
+    name.chars().map(|c| if bad(c) { '-' } else { c }).collect()
+}
+
 /// A file name for a layer, and its extension.
 fn export_name(s: &State, f: &Export) -> (String, &'static str) {
     let ext = match f.format {
         ExportFormat::Png => "png",
         ExportFormat::Svg => "svg",
+        ExportFormat::Pdf => "pdf",
     };
-    let name = s.engine.node(f.id).map_or("Layer", |n| n.name.trim());
-    let bad = |c: char| "/\\:*?\"<>|".contains(c) || c.is_control();
-    let mut stem: String = name.chars().map(|c| if bad(c) { '-' } else { c }).collect();
+    let mut stem = safe(s.engine.node(f.id).map_or("Layer", |n| n.name.trim()));
     if stem.is_empty() {
         stem = "Layer".into();
     }
@@ -839,16 +865,40 @@ fn export_name(s: &State, f: &Export) -> (String, &'static str) {
 
 pub fn export(s: &mut State, id: u32, scale: f64, format: ExportFormat, tx: &mut Tx) {
     let (stem, ext) = export_name(s, &Export { id, scale, format });
-    let kind = if ext == "svg" { "SVG drawing" } else { "PNG picture" };
+    let kind = match format {
+        ExportFormat::Png => "PNG picture",
+        ExportFormat::Svg => "SVG drawing",
+        ExportFormat::Pdf => "PDF document",
+    };
+    export_to(s, &stem, ext, kind, tx, move |s| s.exported(id, scale, format));
+}
+
+/// Writes the selected artboards, or else every one, as the pages of one PDF.
+fn export_pages(s: &mut State, tx: &mut Tx) {
+    let all = artboards(s.engine.nodes());
+    let chosen: Vec<u32> = all.iter().copied().filter(|id| s.engine.selection().contains(id)).collect();
+    let pages = if chosen.is_empty() { all } else { chosen };
+    export_to(s, &s.title(), "pdf", "PDF document", tx, move |s| s.pdf(&pages));
+}
+
+/// Asks where to put a file, and writes it there.
+fn export_to(
+    s: &State,
+    name: &str,
+    ext: &str,
+    kind: &str,
+    tx: &mut Tx,
+    contents: impl FnOnce(&mut State) -> Result<Vec<u8>, String> + 'static,
+) {
     let options = FileDialogOptions {
-        file_name: Some(format!("{stem}.{ext}")),
+        file_name: Some(format!("{}.{ext}", safe(name))),
         directory: folder(s),
         filters: vec![(kind.into(), vec![ext.into()])],
         ..FileDialogOptions::default()
     };
     tx.save_file(options, move |s: &mut State, answer, _| {
         let Some(path) = chosen(s, answer) else { return };
-        let done = s.exported(id, scale, format).and_then(|bytes| {
+        let done = contents(s).and_then(|bytes| {
             file::write(&path, &bytes).map_err(|e| format!("“{}” can't be saved: {e}.", file::name(&path)))
         });
         report(s, done);

@@ -12,7 +12,6 @@ mod images;
 mod inspector;
 mod layers;
 mod painter;
-mod raster;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -558,6 +557,13 @@ fn demo_many(s: &mut State) {
     s.engine.set_selection(&[3, 4]);
 }
 
+/// Close to the corner of a turned frame.
+fn demo_turned(s: &mut State) {
+    demo(s);
+    s.engine.clear_selection();
+    s.engine.set_zoom(6.0, 561.0, 397.0);
+}
+
 fn demo_picker(s: &mut State) {
     demo(s);
     let hsv = rune_kit::Hsv { h: 200.0, s: 0.8, v: 0.9 };
@@ -582,6 +588,7 @@ fn build() -> App<State> {
         min_size: Some((820.0, 520.0)),
         scenes: &[
             ("demo", demo), ("looks", demo_looks), ("frames", demo_frames), ("many", demo_many),
+            ("turned", demo_turned),
             ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking),
         ],
         fonts: FONTS,

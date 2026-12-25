@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use ligma_formats::raster::{Assets, Developing, Raster, RasterPainter, straight};
 use ligma_render::effects::{Effect, Pictures};
 use ligma_render::typeset::{BundledFonts, FaceId, FontSource, Typesetter, map_el};
 use ligma_render::{
@@ -22,7 +23,6 @@ use rune::shape::{
 };
 
 use crate::images::Images;
-use crate::raster::{Developing, Raster, RasterPainter};
 
 /// Glyph outlines are stored at this size and scaled to the one drawn, so a
 /// glyph is prepared once for every zoom level.
@@ -242,8 +242,26 @@ impl Layer {
 
 enum Scope {
     Transform,
-    Clip { rect: [f32; 4], radii: [f32; 4], angle: f32 },
+    /// The box is as it was before turning. `view` is the one outside it.
+    Clip { rect: [f32; 4], radii: [f32; 4], angle: f32, view: (f32, f32) },
     Blend(BlendMode),
+}
+
+/// The part two boxes share, as x, y, width and height.
+fn overlap(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x0, y0) = (a[0].max(b[0]), a[1].max(b[1]));
+    let (x1, y1) = ((a[0] + a[2]).min(b[0] + b[2]), (a[1] + a[3]).min(b[1] + b[3]));
+    [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+}
+
+/// A box around a view after `m`.
+fn bounds_of(m: Affine, view: (f32, f32)) -> [f32; 4] {
+    let (w, h) = (f64::from(view.0), f64::from(view.1));
+    let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)].map(|(x, y)| m.apply(x, y));
+    let least = |v: [f64; 4]| v.into_iter().fold(f64::INFINITY, f64::min);
+    let (x, y) = (least(corners.map(|c| c.0)), least(corners.map(|c| c.1)));
+    let (w, h) = (-least(corners.map(|c| -c.0)) - x, -least(corners.map(|c| -c.1)) - y);
+    [x as f32 - 1.0, y as f32 - 1.0, w as f32 + 2.0, h as f32 + 2.0]
 }
 
 pub struct RunePainter<'a> {
@@ -295,7 +313,8 @@ impl<'a> RunePainter<'a> {
     fn captured(&mut self, f: impl FnOnce(&mut RasterPainter)) -> bool {
         let Some(open) = &mut self.effect else { return false };
         if let Some(s) = open.drawing.take() {
-            let mut p = RasterPainter { cache: self.cache, s };
+            let DrawCache { type_, images, .. } = &mut *self.cache;
+            let mut p = RasterPainter { assets: Assets { type_, image: &|key| images.rgba(key) }, s };
             f(&mut p);
             open.drawing = Some(p.s);
         }
@@ -306,12 +325,7 @@ impl<'a> RunePainter<'a> {
         let Some(open) = self.effect.take() else { return };
         let f = open.effect.frame;
         let pixels = open.known.or_else(|| {
-            let page = open.effect.finish(open.drawing?);
-            let rgba = page.pixels().iter().flat_map(|p| {
-                let c = p.demultiply();
-                [c.red(), c.green(), c.blue(), c.alpha()]
-            });
-            let pixels = rune::Pixels::from_rgba(f.w, f.h, rgba.collect::<Vec<u8>>());
+            let pixels = rune::Pixels::from_rgba(f.w, f.h, straight(&open.effect.finish(open.drawing?)));
             if !open.incomplete {
                 self.cache.effects.put(open.key, &f, pixels.clone());
             }
@@ -480,14 +494,26 @@ impl Painter for RunePainter<'_> {
         if self.pushed(|p| p.push_clip(r)) {
             return;
         }
-        let (mut rect, radii, angle) = self.placed(r);
-        if angle == 0.0 && r.is_square() {
+        let (rect, radii, angle) = self.placed(r);
+        let (view, m) = (self.view, self.m);
+        if angle == 0.0 {
             // A frame zoomed far past the window only needs the part on it.
-            let (x0, y0) = (rect[0].max(-1.0), rect[1].max(-1.0));
-            let (x1, y1) = ((rect[0] + rect[2]).min(self.view.0 + 1.0), (rect[1] + rect[3]).min(self.view.1 + 1.0));
-            rect = [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)];
+            let rect = if r.is_square() { overlap(rect, [-1.0, -1.0, view.0 + 2.0, view.1 + 2.0]) } else { rect };
+            self.scopes.push((Scope::Clip { rect, radii, angle, view }, m));
+        } else {
+            // Rune's clips can't turn, so what is inside is drawn upright in
+            // a view of its own, and that turns as a whole.
+            let [x, y, w, h] = rect.map(f64::from);
+            let back = Affine::rotate_about(-f64::from(angle).to_degrees(), x + w / 2.0, y + h / 2.0);
+            let rect = if r.is_square() { overlap(rect, bounds_of(back, view)) } else { rect };
+            self.view = (rect[2], rect[3]);
+            self.m = Affine::translate(-f64::from(rect[0]), -f64::from(rect[1])).then_inner(back).then_inner(m);
+            // Where the part that is left has its middle once turned.
+            let (cx, cy) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
+            let (cx, cy) = back.inverse().unwrap_or(back).apply(f64::from(cx), f64::from(cy));
+            let rect = [cx as f32 - rect[2] / 2.0, cy as f32 - rect[3] / 2.0, rect[2], rect[3]];
+            self.scopes.push((Scope::Clip { rect, radii, angle, view }, m));
         }
-        self.scopes.push((Scope::Clip { rect, radii, angle }, self.m));
         self.layers.push(Layer::new());
     }
 
@@ -529,6 +555,9 @@ impl Painter for RunePainter<'_> {
             return;
         }
         self.flush();
+        if let Scope::Clip { view, .. } = scope {
+            self.view = view;
+        }
         let els = self.layers.pop().map(|l| l.els).unwrap_or_default();
         if els.is_empty() {
             return;
@@ -536,19 +565,16 @@ impl Painter for RunePainter<'_> {
         let e = match scope {
             Scope::Transform => return,
             Scope::Blend(mode) => self.sheet(0.0, 0.0).blend_mode(mode).children(els),
-            Scope::Clip { rect: [x, y, w, h], radii, angle } => {
+            Scope::Clip { rect: [x, y, w, h], radii, angle, .. } => {
                 if w <= 0.0 || h <= 0.0 {
                     return;
                 }
-                let mut inner = self.sheet(-x, -y).children(els);
-                let mut clip = el().absolute(x, y).size(w, h).clip_corners(radii);
-                if angle != 0.0 {
-                    // The clip turns with its frame; what is inside is in
-                    // screen coordinates already, so it turns back.
-                    inner = el().absolute(0.0, 0.0).size(w, h).rotate(-angle).child(inner);
-                    clip = clip.rotate(angle);
+                let clip = el().absolute(x, y).size(w, h).clip_corners(radii);
+                if angle == 0.0 {
+                    clip.child(self.sheet(-x, -y).children(els))
+                } else {
+                    clip.rotate(angle).children(els)
                 }
-                clip.child(inner)
             }
         };
         self.push_el(e);

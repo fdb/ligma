@@ -23,6 +23,9 @@ export const FONT_FAMILIES = [
   "Space Mono",
 ];
 
+/** Google leaves out the weights that a family doesn't have. */
+const WEIGHTS = "100;200;300;400;500;600;700;800;900";
+
 const requested = new Set<string>(["Hanken Grotesk"]); // shipped with the app shell
 
 /** Injects the Google Fonts stylesheet for a family (once). The canvas
@@ -33,7 +36,7 @@ export function ensureFont(family: string) {
   requested.add(family);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@400;600&display=swap`;
+  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@${WEIGHTS}&display=swap`;
   document.head.appendChild(link);
 }
 
