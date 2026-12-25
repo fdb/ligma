@@ -13,6 +13,7 @@ mod images;
 mod inspector;
 mod layers;
 mod menus;
+mod pages;
 mod painter;
 mod stage;
 #[cfg(test)]
@@ -87,6 +88,9 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         root = root.children(layer);
     }
     if let Some(dialog) = cloud::dialog(s) {
+        root = root.child(dialog);
+    }
+    if let Some(dialog) = pages::dialog(s, cx.window_size()) {
         root = root.child(dialog);
     }
     // On top, as it may say why the dialog didn't do what it was asked.
@@ -510,6 +514,25 @@ fn demo_signin(s: &mut State) {
     cloud::demo(s, "signin");
 }
 
+/// Pages of four shapes, some of them chosen.
+fn demo_pages(s: &mut State) {
+    demo(s);
+    let mut other = State::new();
+    let colors = ["#0ea5e9", "#f59e0b", "#10b981", "#ef4444", "#a1a1aa"];
+    let sizes = [(400.0, 300.0), (300.0, 400.0), (600.0, 200.0), (300.0, 300.0)];
+    let frames: Vec<u32> = (0..10).map(|i| {
+        let (w, h) = sizes[i % 4];
+        let id = other.engine.add_frame("Page", w, h, 800.0, 600.0);
+        other.engine.update_paint(id, "fills", 0, colors[i % 5], 1.0);
+        id
+    }).collect();
+    let file = other.pdf(&frames).and_then(pages::read).unwrap();
+    let mut question = pages::Question::new(file, "Brand book", None);
+    question.edit = rune::TextEdit::new("2-4, 6");
+    question.draw_now();
+    s.pages.push_back(question);
+}
+
 fn demo_conflicts(s: &mut State) {
     demo(s);
     cloud::demo(s, "conflicts");
@@ -528,6 +551,7 @@ fn build() -> App<State> {
             ("turned", demo_turned),
             ("typing", demo_typing), ("picker", demo_picker), ("asking", demo_asking),
             ("cloud", demo_cloud), ("signin", demo_signin), ("conflicts", demo_conflicts),
+            ("pages", demo_pages),
         ],
         fonts: FONTS,
         families: (DEFAULT_FAMILY, "monospace"),
