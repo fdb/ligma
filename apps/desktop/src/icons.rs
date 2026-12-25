@@ -42,6 +42,9 @@ icons! {
     DOWNLOAD r#"<path d="M8 2.5V10M5 7.5L8 10.5l3-3M3 13h10"/>"#
     GRADIENT r#"<rect x="2.5" y="2.5" width="11" height="11" rx="1.5"/><path d="M5 5v6M7.3 5v6M9.4 7v2"/>"#
     RADIAL r#"<circle cx="8" cy="8" r="5.5"/><circle cx="8" cy="8" r="2" fill="currentColor"/>"#
+    CORNERS r#"<path d="M2.5 6V4.5a2 2 0 0 1 2-2H6M10 2.5h1.5a2 2 0 0 1 2 2V6M13.5 10v1.5a2 2 0 0 1-2 2H10M6 13.5H4.5a2 2 0 0 1-2-2V10"/>"#
+    FIT_WIDTH r#"<path d="M2.5 8h11M5 5.5L2.5 8 5 10.5M11 5.5L13.5 8 11 10.5"/>"#
+    FIT_HEIGHT r#"<path d="M3 3h10M3 5.8h10M8 8v5.5M6 11.5l2 2 2-2"/>"#
     BOLD r#"<path stroke-width="1.8" d="M5 3h3.6a2.4 2.4 0 0 1 0 4.9H5zM5 7.9h4.2a2.55 2.55 0 0 1 0 5.1H5z"/>"#
     ITALIC r#"<path d="M7 3h4M5 13h4M9.2 3L6.8 13"/>"#
     ALIGN_LEFT r#"<path d="M3 2.5v11M3 6h7M3 10h4.5"/>"#

@@ -438,9 +438,11 @@ dependencies = [
 name = "ligma-formats"
 version = "0.1.0"
 dependencies = [
+ "image",
  "imagesize",
  "krilla",
  "ligma-render",
+ "tiny-skia",
 ]
 
 [[package]]

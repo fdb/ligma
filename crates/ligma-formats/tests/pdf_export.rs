@@ -171,6 +171,26 @@ fn pages_stay_within_what_acrobat_opens() {
 }
 
 #[test]
+fn shadows_and_blur_become_pictures_around_the_shapes() {
+    let shadow = |inner| ligma_render::Shadow { inner, x: 10.0, y: 20.0, blur: 0.0, spread: 0.0, color: "#000000".into(), opacity: 0.5 };
+    let mut title = text(2, [10.0, 10.0, 100.0, 30.0], "Lifted");
+    title.shadows = vec![shadow(false)];
+    let mut soft = node(3, NodeKind::Rect, [50.0, 50.0, 40.0, 40.0]);
+    soft.shadows = vec![shadow(false), shadow(true)];
+    soft.blur = 8.0;
+    let mut frame = node(1, NodeKind::Frame, [0.0, 0.0, 200.0, 200.0]);
+    frame.children = vec![title, soft];
+    let out = export(&[frame], &[1]);
+    assert!(out.skipped.is_empty());
+    let seen = &read(&out.bytes)[0].1;
+    assert_eq!(seen.text, "Lifted", "what casts a shadow stays as it is");
+    assert_eq!((seen.pictures.len(), seen.paths), (4, 1), "the blurred layer is a picture too");
+    // The shadow lies where the layer is, moved.
+    let [(x0, y0), (x1, y1)] = seen.pictures[1];
+    assert!((58..=60).contains(&x0) && (68..=70).contains(&y0) && (100..=102).contains(&x1), "{x0} {y0} {x1} {y1}");
+}
+
+#[test]
 fn nothing_to_export_is_an_error() {
     let mut type_ = Typesetter::new(Box::new(BundledFonts));
     assert!(export_pdf(&[], &[7], "Test", Resources { type_: &mut type_, image: &|_| None }).is_err());

@@ -199,6 +199,11 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
   }
   if (!engine || !scene) return <Loading />;
 
+  const viewport = () => ({
+    w: canvasWrapRef.current?.clientWidth ?? 0,
+    h: canvasWrapRef.current?.clientHeight ?? 0,
+  });
+
   return (
     <div className="relative flex h-full flex-col bg-white font-sans text-[13px] text-zinc-800">
       <TopBar
@@ -217,10 +222,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
         dirty={dirty}
         onSave={onSave}
         onNotice={setNotice}
-        viewport={() => ({
-          w: canvasWrapRef.current?.clientWidth ?? 0,
-          h: canvasWrapRef.current?.clientHeight ?? 0,
-        })}
+        viewport={viewport}
       />
       <div className="flex min-h-0 flex-1">
         {!readOnly && <LayersPanel engine={engine} scene={scene} />}
@@ -240,7 +242,14 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
           onAddComment={addComment}
           onResolveComment={readOnly ? undefined : resolveComment}
         />
-        {!readOnly && <PropertiesPanel engine={engine} scene={scene} onNotice={setNotice} />}
+        {!readOnly && (
+          <PropertiesPanel
+            engine={engine}
+            scene={scene}
+            viewport={viewport}
+            onNotice={setNotice}
+          />
+        )}
       </div>
       {notice && (
         <div

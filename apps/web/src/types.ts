@@ -42,6 +42,40 @@ export interface Paint {
   transform?: number[];
 }
 
+export interface Shadow {
+  /** Falls inside the layer's edge. */
+  inner: boolean;
+  x: number;
+  y: number;
+  blur: number;
+  spread: number;
+  color: string;
+  opacity: number;
+}
+
+/** A styled run of a text. Offsets count characters. */
+export interface Span {
+  start: number;
+  len: number;
+  bold: boolean;
+  italic: boolean;
+  color: string;
+  /** Font size override; 0 = the node's own size. */
+  size: number;
+  /** Font family override; "" = the node's own family. */
+  family: string;
+  /** Font weight override; left out or 0 = the node's own, or bold. */
+  weight?: number;
+}
+
+/** A size to start a frame with. */
+export interface FrameSize {
+  group: string;
+  name: string;
+  w: number;
+  h: number;
+}
+
 export type ExportFormat = "png" | "svg" | "pdf";
 
 export interface ExportPreset {
@@ -75,9 +109,22 @@ export interface SceneNode {
   opacity: number;
   blendMode: string;
   cornerRadius: number;
+  /** Clockwise from the top left, if they aren't all the same. The engine
+   * leaves this and the other optional properties out at their defaults. */
+  cornerRadii?: [number, number, number, number];
+  shadows?: Shadow[];
+  blur?: number;
   text: string;
   fontSize: number;
   fontFamily: string;
+  /** 400 when left out. */
+  fontWeight?: number;
+  /** A multiple of the font size; 1.4 when left out. */
+  lineHeight?: number;
+  /** A multiple of the font size. */
+  letterSpacing?: number;
+  /** How the box follows the text; "fixed" when left out. */
+  textFit?: "fixed" | "height" | "width";
   textAlign: "left" | "center" | "right";
   textValign: "top" | "middle" | "bottom";
   image: string;
@@ -88,18 +135,7 @@ export interface SceneNode {
   /** Indices into `inner` of the contours that aren't closed. */
   openInner: number[];
   fillRule: "nonzero" | "evenodd";
-  /** Styled runs in `text` (char offsets; text nodes only). */
-  spans: {
-    start: number;
-    len: number;
-    bold: boolean;
-    italic: boolean;
-    color: string;
-    /** Font size override; 0 = the node's own size. */
-    size: number;
-    /** Font family override; "" = the node's own family. */
-    family: string;
-  }[];
+  spans: Span[];
   /** Master component id (instance nodes only). */
   component: number;
   /** Boolean operation (bool nodes only): "union" | "subtract" | "intersect". */

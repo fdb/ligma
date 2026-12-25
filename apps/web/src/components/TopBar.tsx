@@ -147,6 +147,12 @@ export function TopBar({
           },
         },
         {
+          label: "Paste in place",
+          shortcut: "⇧⌘V",
+          disabled: engine.clipboard_len() === 0,
+          action: () => engine.paste_in_place(),
+        },
+        {
           label: "Duplicate",
           shortcut: "⌘D",
           disabled: scene.selection.length === 0,
@@ -159,6 +165,19 @@ export function TopBar({
           action: () => engine.delete_selection(),
         },
         "---",
+        { label: "Select all", shortcut: "⌘A", action: () => engine.select_all() },
+        {
+          label: "Copy style",
+          shortcut: "⌥⌘C",
+          disabled: scene.selection.length === 0,
+          action: () => engine.copy_style(),
+        },
+        {
+          label: "Paste style",
+          shortcut: "⌥⌘V",
+          disabled: scene.selection.length === 0 || !engine.can_paste_style(),
+          action: () => engine.paste_style(),
+        },
         {
           label: "Copy as SVG",
           disabled: !single,
@@ -185,22 +204,56 @@ export function TopBar({
             engine.zoom_to_fit(w, h);
           },
         },
+        {
+          label: "Zoom to selection",
+          shortcut: "⇧2",
+          disabled: scene.selection.length === 0,
+          action: () => {
+            const { w, h } = viewport();
+            engine.zoom_to_selection(w, h);
+          },
+        },
       ],
     },
     {
       title: "Object",
       items: [
         {
-          label: "Bring to front",
+          label: "Bring forward",
           shortcut: "⌘]",
+          disabled: scene.selection.length === 0,
+          action: () => engine.bring_forward(),
+        },
+        {
+          label: "Send backward",
+          shortcut: "⌘[",
+          disabled: scene.selection.length === 0,
+          action: () => engine.send_backward(),
+        },
+        {
+          label: "Bring to front",
+          shortcut: "]",
           disabled: scene.selection.length === 0,
           action: () => engine.bring_to_front(),
         },
         {
           label: "Send to back",
-          shortcut: "⌘[",
+          shortcut: "[",
           disabled: scene.selection.length === 0,
           action: () => engine.send_to_back(),
+        },
+        "---",
+        {
+          label: "Flip horizontal",
+          shortcut: "⇧H",
+          disabled: scene.selection.length === 0,
+          action: () => engine.flip_selection(true),
+        },
+        {
+          label: "Flip vertical",
+          shortcut: "⇧V",
+          disabled: scene.selection.length === 0,
+          action: () => engine.flip_selection(false),
         },
         "---",
         {

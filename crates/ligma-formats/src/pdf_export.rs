@@ -19,17 +19,22 @@ use krilla::surface::Surface;
 use krilla::text::{Font as PdfFont, GlyphId, KrillaGlyph, Tag};
 use krilla::{Document, SerializeSettings};
 
-use ligma_render::geometry::{export_box, rect_contour};
-use ligma_render::render::{contour_path, draw_node, Scene};
+use ligma_render::effects::Effect;
+use ligma_render::geometry::export_box;
+use ligma_render::render::{draw_node, Scene};
 use ligma_render::svg_import::Skipped;
 use ligma_render::tree::find_node;
 use ligma_render::typeset::{map_el, FaceId, Glyph, Typesetter};
 use ligma_render::*;
 
 use crate::orientation::{exif_orientation, upright};
+use crate::pictures::decode;
+use crate::raster::{self, Developing, Raster, RasterPainter};
 
 /// Acrobat refuses pages longer than this, 200 inches.
 const MAX_PAGE: f64 = 14_400.0;
+/// Pixels per point for shadows and blur, which PDF doesn't have: 300 per inch.
+const EFFECT_SCALE: f64 = 300.0 / 72.0;
 
 /// What a PDF needs from the app besides the layers.
 pub struct Resources<'a> {
@@ -98,6 +103,7 @@ fn write(root: &[Node], nodes: &[&Node], title: &str, assets: &mut Assets) -> Re
             assets,
             m: Affine::scale(scale, scale).then_inner(Affine::translate(-x0, -y0)),
             scopes: Vec::new(),
+            effect: None,
         };
         draw_node(&mut p, n, 1.0, &Scene { root, zoom: scale, skip_text: None, visible: None }, 0);
         drop(p);
@@ -178,6 +184,17 @@ struct PdfPainter<'s, 'a, 'b> {
     m: Affine,
     /// The transform to go back to, and how many surface layers to close.
     scopes: Vec<(Affine, u8)>,
+    effect: Option<OpenEffect>,
+}
+
+/// A layer on its way to becoming a shadow or a blurred picture.
+struct OpenEffect {
+    /// `None` when there isn't enough memory, or while it is lent out.
+    drawing: Option<Raster>,
+    effect: Developing,
+    alpha: f64,
+    /// Pushes since it began.
+    depth: usize,
 }
 
 fn unit(v: f64) -> NormalizedF32 {
@@ -211,11 +228,41 @@ fn pdf_path(els: impl IntoIterator<Item = PathEl>) -> Option<Path> {
     b.finish()
 }
 
-fn rounded(r: RoundedRect) -> Vec<PathEl> {
-    contour_path(&rect_contour(r.x, r.y, r.w, r.h, r.radius), true)
-}
-
 impl PdfPainter<'_, '_, '_> {
+    /// Hands a call to the picture being drawn, if there is one.
+    fn captured(&mut self, f: impl FnOnce(&mut RasterPainter)) -> bool {
+        let Some(open) = &mut self.effect else { return false };
+        if let Some(s) = open.drawing.take() {
+            let load = self.assets.load;
+            let image = |key: &str| decode(&load(key)?).ok().map(|i| i.to_rgba8());
+            let mut p = RasterPainter { assets: raster::Assets { type_: self.assets.type_, image: &image }, s };
+            f(&mut p);
+            open.drawing = Some(p.s);
+        }
+        true
+    }
+
+    fn pushed(&mut self, f: impl FnOnce(&mut RasterPainter)) -> bool {
+        if let Some(open) = &mut self.effect {
+            open.depth += 1;
+        }
+        self.captured(f)
+    }
+
+    fn close_effect(&mut self) {
+        let Some(OpenEffect { drawing, effect, alpha, .. }) = self.effect.take() else { return };
+        let Some(drawing) = drawing else { return self.assets.skip("shadows and blur of very large layers") };
+        let f = effect.frame;
+        let image = Image::from_rgba8(raster::straight(&effect.finish(drawing)), f.w, f.h);
+        let Some(size) = Size::from_wh(f.at.w as f32, f.at.h as f32) else { return };
+        let m = self.m.then_inner(Affine::translate(f.at.x + f.shift.0, f.at.y + f.shift.1));
+        self.surface.push_opacity(unit(alpha));
+        self.surface.push_transform(&transform(m));
+        self.surface.draw_image(image, size);
+        self.surface.pop();
+        self.surface.pop();
+    }
+
     /// Gets the surface ready to draw something near (x, y). Returns the map
     /// to apply to its points first, and whether to `pop` afterwards.
     fn place(&mut self, x: f64, y: f64) -> (Affine, bool) {
@@ -287,7 +334,7 @@ impl PdfPainter<'_, '_, '_> {
     fn draw(&mut self, o: Outline, b: Bounds, ink: impl FnOnce(&mut Self, Affine)) {
         let (at, pushed) = self.place(b.x, b.y);
         let path = match o {
-            Outline::Rect(r) => pdf_path(rounded(r).into_iter().map(|e| map_el(e, |x, y| at.apply(x, y)))),
+            Outline::Rect(r) => pdf_path(r.path().into_iter().map(|e| map_el(e, |x, y| at.apply(x, y)))),
             Outline::Path(els, _) => pdf_path(els.iter().map(|e| map_el(*e, |x, y| at.apply(x, y)))),
         };
         if let Some(path) = path {
@@ -368,13 +415,19 @@ impl TextMeasure for PdfPainter<'_, '_, '_> {
 
 impl Painter for PdfPainter<'_, '_, '_> {
     fn push_transform(&mut self, m: Affine) {
+        if self.pushed(|p| p.push_transform(m)) {
+            return;
+        }
         self.scopes.push((self.m, 0));
         self.m = self.m.then_inner(m);
     }
 
     fn push_clip(&mut self, r: RoundedRect) {
+        if self.pushed(|p| p.push_clip(r)) {
+            return;
+        }
         let m = self.m;
-        let path = pdf_path(rounded(r).into_iter().map(|e| map_el(e, |x, y| m.apply(x, y))));
+        let path = pdf_path(r.path().into_iter().map(|e| map_el(e, |x, y| m.apply(x, y))));
         match path {
             Some(path) => {
                 self.surface.push_clip_path(&path, &paint::FillRule::NonZero);
@@ -385,12 +438,31 @@ impl Painter for PdfPainter<'_, '_, '_> {
     }
 
     fn push_blend(&mut self, mode: &str) {
+        if self.pushed(|p| p.push_blend(mode)) {
+            return;
+        }
         self.surface.push_blend_mode(blend(mode));
         self.surface.push_isolated();
         self.scopes.push((self.m, 2));
     }
 
+    fn push_effect(&mut self, look: u64, effect: Effect, ink: Bounds, alpha: f64) {
+        if self.pushed(|p| p.push_effect(look, effect, ink, alpha)) {
+            return;
+        }
+        let effect = Developing::new(effect, effect.frame(ink, self.m.mean_scale().max(1e-3) * EFFECT_SCALE));
+        self.effect = Some(OpenEffect { drawing: effect.begin(), effect, alpha, depth: 0 });
+    }
+
     fn pop(&mut self) {
+        if let Some(open) = &mut self.effect {
+            if open.depth == 0 {
+                return self.close_effect();
+            }
+            open.depth -= 1;
+            self.captured(|p| p.pop());
+            return;
+        }
         let Some((m, layers)) = self.scopes.pop() else { return };
         self.m = m;
         for _ in 0..layers {
@@ -399,6 +471,9 @@ impl Painter for PdfPainter<'_, '_, '_> {
     }
 
     fn fill(&mut self, o: Outline, paint: &Paint, bounds: Bounds, alpha: f64) {
+        if self.captured(|p| p.fill(o, paint, bounds, alpha)) {
+            return;
+        }
         let rule = match o {
             Outline::Path(_, FillRule::EvenOdd) => paint::FillRule::EvenOdd,
             _ => paint::FillRule::NonZero,
@@ -411,6 +486,9 @@ impl Painter for PdfPainter<'_, '_, '_> {
     }
 
     fn stroke(&mut self, o: Outline, css: &str, width: f64, alpha: f64) {
+        if self.captured(|p| p.stroke(o, css, width, alpha)) {
+            return;
+        }
         let flat = Paint::solid(css, 1.0);
         let b = match o {
             Outline::Rect(r) => Bounds { x: r.x, y: r.y, w: r.w, h: r.h },
@@ -423,6 +501,9 @@ impl Painter for PdfPainter<'_, '_, '_> {
     }
 
     fn stroke_styled(&mut self, o: Outline, paint: &Paint, bounds: Bounds, style: &StrokeStyle, alpha: f64) {
+        if self.captured(|p| p.stroke_styled(o, paint, bounds, style, alpha)) {
+            return;
+        }
         if style.width <= 0.0 {
             return; // PDF would draw the thinnest line it can
         }
@@ -439,17 +520,27 @@ impl Painter for PdfPainter<'_, '_, '_> {
     }
 
     fn fill_text(&mut self, run: &TextRun, css: &str, alpha: f64) {
+        if self.captured(|p| p.fill_text(run, css, alpha)) {
+            return;
+        }
         let (ink, own) = color(css);
         let fill = Fill { paint: ink.into(), opacity: unit(alpha * own), rule: paint::FillRule::NonZero };
         self.text(run, Some(fill), None);
     }
 
     fn stroke_text(&mut self, run: &TextRun, css: &str, width: f64, alpha: f64) {
+        if self.captured(|p| p.stroke_text(run, css, width, alpha)) {
+            return;
+        }
         let (ink, own) = color(css);
         self.text(run, None, Some(Self::stroke_of(&StrokeStyle::plain(width), ink.into(), alpha * own)));
     }
 
     fn image(&mut self, key: &str, r: RoundedRect, alpha: f64) -> bool {
+        let mut drawn = true;
+        if self.captured(|p| drawn = p.image(key, r, alpha)) {
+            return drawn;
+        }
         let Some(Picture { image, orientation }) = self.assets.picture(key) else {
             self.assets.skip("pictures that can't be read");
             return false;

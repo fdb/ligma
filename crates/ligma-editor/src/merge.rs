@@ -153,9 +153,16 @@ fn bare(n: &Node) -> Node {
         opacity: n.opacity,
         blend_mode: n.blend_mode.clone(),
         corner_radius: n.corner_radius,
+        corner_radii: n.corner_radii,
+        shadows: n.shadows.clone(),
+        blur: n.blur,
         text: n.text.clone(),
         font_size: n.font_size,
         font_family: n.font_family.clone(),
+        font_weight: n.font_weight,
+        line_height: n.line_height,
+        letter_spacing: n.letter_spacing,
+        text_fit: n.text_fit,
         text_align: n.text_align.clone(),
         text_valign: n.text_valign.clone(),
         image: n.image.clone(),
@@ -199,9 +206,16 @@ fn same_props(a: &Node, b: &Node) -> bool {
         opacity,
         blend_mode,
         corner_radius,
+        corner_radii,
+        shadows,
+        blur,
         text: _,
         font_size,
         font_family,
+        font_weight,
+        line_height,
+        letter_spacing,
+        text_fit,
         text_align,
         text_valign,
         image,
@@ -230,8 +244,15 @@ fn same_props(a: &Node, b: &Node) -> bool {
         && *opacity == b.opacity
         && *blend_mode == b.blend_mode
         && *corner_radius == b.corner_radius
+        && *corner_radii == b.corner_radii
+        && *shadows == b.shadows
+        && *blur == b.blur
         && *font_size == b.font_size
         && *font_family == b.font_family
+        && *font_weight == b.font_weight
+        && *line_height == b.line_height
+        && *letter_spacing == b.letter_spacing
+        && *text_fit == b.text_fit
         && *text_align == b.text_align
         && *text_valign == b.text_valign
         && *image == b.image
@@ -277,9 +298,15 @@ fn prop_label(key: &str) -> &'static str {
         "strokeCap" | "strokeJoin" | "miterLimit" | "dashes" | "dashOffset" => "Stroke style",
         "opacity" => "Opacity",
         "blendMode" => "Blend mode",
-        "cornerRadius" => "Corner radius",
+        "cornerRadius" | "cornerRadii" => "Corner radius",
+        "shadows" => "Shadow",
+        "blur" => "Blur",
         "fontSize" => "Font size",
         "fontFamily" => "Font",
+        "fontWeight" => "Font weight",
+        "lineHeight" => "Line height",
+        "letterSpacing" => "Letter spacing",
+        "textFit" => "Text box",
         "textAlign" | "textValign" => "Text alignment",
         "image" => "Image",
         "fillRule" => "Fill rule",

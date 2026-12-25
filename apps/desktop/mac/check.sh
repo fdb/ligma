@@ -65,7 +65,9 @@ screencapture -x save.png
 name_and_confirm Saved
 wait_for Saved.ligma
 
+# One layer: several would be exported to a folder.
 keys 'keystroke "a" using command down'
+keys 'key code 48'
 keys 'keystroke "e" using {command down, shift down}'
 wait_for_dialog Export
 name_and_confirm Exported

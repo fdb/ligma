@@ -174,7 +174,7 @@ fn layer(s: &State, list: &Rc<[Row]>, i: usize) -> El {
 
 fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, list: &[Row], i: usize) {
     let id = list[i].id;
-    let extend = tx.mods().shift || tx.mods().cmd;
+    let (range, extend) = (tx.mods().shift, tx.mods().shift || tx.mods().cmd);
     match d.phase {
         Phase::Down => {
             if s.renaming == Some(id) {
@@ -189,8 +189,16 @@ fn drag(s: &mut State, d: &mut Drag, tx: &mut Tx, list: &[Row], i: usize) {
             }
             // Pressing a selected row keeps the selection, so that a drag
             // moves all of it.
-            if extend || !s.engine.selection().contains(&id) {
-                s.engine.select(id, extend);
+            let from = s.range_from.filter(|f| s.engine.selection().contains(f));
+            let from = from.and_then(|f| list.iter().position(|r| r.id == f));
+            if let Some(from) = from.filter(|_| range) {
+                let rows = &list[from.min(i)..=from.max(i)];
+                s.engine.set_selection(&rows.iter().map(|r| r.id).collect::<Vec<_>>());
+            } else {
+                if extend || !s.engine.selection().contains(&id) {
+                    s.engine.select(id, extend);
+                }
+                s.range_from = Some(id);
             }
             let ids = topmost(s.engine.nodes(), s.engine.selection());
             s.layer_drag = Some(LayerDrag { ids, moved: false, over: None });

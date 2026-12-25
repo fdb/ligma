@@ -129,7 +129,9 @@ impl State {
                 return true;
             }
             Key::Command(c @ ('b' | 'i')) if !ev.mods.alt && !ev.mods.shift => {
-                self.toggle_style(if c == 'b' { "bold" } else { "italic" });
+                if let Some(id) = self.typing.as_ref().map(|t| t.id) {
+                    self.toggle_style(&[id], if c == 'b' { "bold" } else { "italic" });
+                }
                 return true;
             }
             Key::Up => true,
@@ -203,25 +205,43 @@ impl State {
     pub fn is_styled(&self, id: u32, style: &str) -> bool {
         let (Some(n), Some((start, len))) = (self.engine.node(id), self.styled_range(id)) else { return false };
         let styles = ligma_render::text::char_styles(n);
-        len > 0 && styles.iter().skip(start).take(len).all(|c| if style == "bold" { c.bold } else { c.italic })
+        len > 0 && styles.iter().skip(start).take(len).all(|c| if style == "bold" { c.weight_in(n) >= 600 } else { c.italic })
     }
 
-    /// Bold or italic, on the selected characters or the whole text.
-    pub fn toggle_style(&mut self, style: &str) {
-        let Some(id) = self.engine.selected().map(|n| n.id) else { return };
-        let on = !self.is_styled(id, style);
-        self.restyle(id, |e, start, len| e.set_span_style(id, start, len, style, on));
+    /// The characters selected while typing, if only some are. As start and
+    /// length.
+    pub fn selected_characters(&self) -> Option<(usize, usize)> {
+        let t = self.typing.as_ref()?;
+        let (a, b) = t.edit.range();
+        if a == b { None } else { self.styled_range(t.id) }
+    }
+
+    /// Bold or italic, on the selected characters or whole texts.
+    pub fn toggle_style(&mut self, ids: &[u32], style: &str) {
+        let on = !ids.iter().all(|&id| self.is_styled(id, style));
+        self.keep_typed();
+        let ranges: Vec<_> = ids.iter().filter_map(|&id| Some((id, self.styled_range(id)?))).collect();
+        self.engine.together(|e| {
+            for (id, (start, len)) in ranges {
+                e.set_span_style(id, start, len, style, on);
+            }
+        });
+    }
+
+    /// Makes what was typed so far an undo step of its own.
+    pub fn keep_typed(&mut self) {
+        if let Some(t) = &mut self.typing
+            && std::mem::take(&mut t.changed)
+        {
+            self.engine.commit_edit();
+        }
     }
 
     /// Runs a style change as an undo step of its own, between the typing
     /// before and after it.
     pub fn restyle(&mut self, id: u32, f: impl FnOnce(&mut ligma_editor::Engine, usize, usize)) {
         let Some((start, len)) = self.styled_range(id) else { return };
-        if let Some(t) = &mut self.typing
-            && std::mem::take(&mut t.changed)
-        {
-            self.engine.commit_edit();
-        }
+        self.keep_typed();
         f(&mut self.engine, start, len);
     }
 

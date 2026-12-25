@@ -1,0 +1,210 @@
+{
+ "version": 6,
+ "next_id": 20,
+ "nodes": [
+  {
+   "id": 1,
+   "name": "Card screen",
+   "kind": "frame",
+   "x": 0,
+   "y": 0,
+   "w": 402,
+   "h": 600,
+   "fills": [
+    {
+     "color": "#e0f2fe",
+     "opacity": 1,
+     "kind": "solid"
+    }
+   ],
+   "opacity": 1,
+   "cornerRadius": 32,
+   "text": "",
+   "fontSize": 16,
+   "children": [
+    {
+     "id": 2,
+     "name": "Card",
+     "kind": "rect",
+     "x": 40,
+     "y": 60,
+     "w": 322,
+     "h": 200,
+     "fills": [
+      {
+       "color": "#ffffff",
+       "opacity": 1,
+       "kind": "solid"
+      }
+     ],
+     "opacity": 1,
+     "cornerRadius": 0,
+     "cornerRadii": [
+      40,
+      8,
+      40,
+      8
+     ],
+     "text": "",
+     "fontSize": 16,
+     "shadows": [
+      {
+       "inner": false,
+       "x": 0,
+       "y": 16,
+       "blur": 40,
+       "spread": -4,
+       "color": "#0c4a6e",
+       "opacity": 0.4
+      }
+     ]
+    },
+    {
+     "id": 3,
+     "name": "Title",
+     "kind": "text",
+     "x": 64,
+     "y": 84,
+     "w": 250,
+     "h": 40,
+     "fills": [
+      {
+       "color": "#0c4a6e",
+       "opacity": 1,
+       "kind": "solid"
+      }
+     ],
+     "opacity": 1,
+     "cornerRadius": 0,
+     "text": "Thin to black",
+     "fontSize": 36,
+     "fontWeight": 200,
+     "letterSpacing": -0.03,
+     "textFit": "width",
+     "textValign": "top",
+     "spans": [
+      {
+       "start": 8,
+       "len": 5,
+       "bold": false,
+       "italic": false,
+       "color": "#0284c7",
+       "size": 0,
+       "family": "",
+       "weight": 900
+      }
+     ]
+    },
+    {
+     "id": 4,
+     "name": "Body",
+     "kind": "text",
+     "x": 64,
+     "y": 150,
+     "w": 270,
+     "h": 80,
+     "fills": [
+      {
+       "color": "#334155",
+       "opacity": 1,
+       "kind": "solid"
+      }
+     ],
+     "opacity": 1,
+     "cornerRadius": 0,
+     "text": "Line height at 180% and wide tracking, wrapped in a box.",
+     "fontSize": 15,
+     "lineHeight": 1.8,
+     "letterSpacing": 0.05,
+     "textFit": "height",
+     "textValign": "top"
+    },
+    {
+     "id": 5,
+     "name": "Well",
+     "kind": "ellipse",
+     "x": 60,
+     "y": 320,
+     "w": 120,
+     "h": 120,
+     "fills": [
+      {
+       "color": "#f1f5f9",
+       "opacity": 1,
+       "kind": "solid"
+      }
+     ],
+     "opacity": 1,
+     "cornerRadius": 0,
+     "text": "",
+     "fontSize": 16,
+     "shadows": [
+      {
+       "inner": true,
+       "x": 0,
+       "y": 8,
+       "blur": 16,
+       "spread": 0,
+       "color": "#000000",
+       "opacity": 0.45
+      }
+     ]
+    },
+    {
+     "id": 6,
+     "name": "Blurred",
+     "kind": "rect",
+     "x": 220,
+     "y": 320,
+     "w": 120,
+     "h": 120,
+     "rotation": 30,
+     "fills": [
+      {
+       "color": "#f43f5e",
+       "opacity": 1,
+       "kind": "solid"
+      }
+     ],
+     "opacity": 1,
+     "cornerRadius": 20,
+     "text": "",
+     "fontSize": 16,
+     "blur": 16
+    },
+    {
+     "id": 7,
+     "name": "Text shadow",
+     "kind": "text",
+     "x": 60,
+     "y": 480,
+     "w": 280,
+     "h": 60,
+     "fills": [
+      {
+       "color": "#ffffff",
+       "opacity": 1,
+       "kind": "solid"
+      }
+     ],
+     "opacity": 1,
+     "cornerRadius": 0,
+     "text": "Shadowed",
+     "fontSize": 52,
+     "fontWeight": 800,
+     "shadows": [
+      {
+       "inner": false,
+       "x": 4,
+       "y": 4,
+       "blur": 0,
+       "spread": 2,
+       "color": "#0ea5e9",
+       "opacity": 1
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

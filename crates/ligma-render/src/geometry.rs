@@ -2,7 +2,7 @@
 //! shape outline contours, and the live boolean-group result.
 
 use crate::clip::{region_clip, signed_area};
-use crate::{Anchor, FillRule, Node, NodeKind, StrokeCap, StrokeJoin};
+use crate::{fit_radii, Anchor, FillRule, Node, NodeKind, StrokeCap, StrokeJoin};
 
 /// Samples per bezier segment when flattening (bounds, hit-testing).
 pub const FLATTEN_STEPS: usize = 16;
@@ -86,9 +86,25 @@ pub fn export_box(n: &Node) -> (f64, f64, f64, f64) {
     ink_bounds(n).unwrap_or_else(|| n.world_aabb())
 }
 
-/// The box around everything a node paints, strokes included, as
-/// `(x0, y0, x1, y1)`. `None` when it paints nothing.
+/// The box around everything a node paints, with strokes, shadows and blur,
+/// as `(x0, y0, x1, y1)`. `None` when it paints nothing.
 pub fn ink_bounds(n: &Node) -> Option<(f64, f64, f64, f64)> {
+    let (x0, y0, x1, y1) = plain_ink(n)?;
+    // Three standard deviations hold all that can be seen of a blur.
+    let soft = n.blur.max(0.0) * 1.5;
+    let mut out = (x0 - soft, y0 - soft, x1 + soft, y1 + soft);
+    for s in n.shadows.iter().filter(|s| !s.inner) {
+        let reach = s.spread + s.blur.max(0.0) * 1.5;
+        out.0 = out.0.min(x0 + s.x - reach);
+        out.1 = out.1.min(y0 + s.y - reach);
+        out.2 = out.2.max(x1 + s.x + reach);
+        out.3 = out.3.max(y1 + s.y + reach);
+    }
+    Some(out)
+}
+
+/// The box around what a node paints before its own effects.
+pub fn plain_ink(n: &Node) -> Option<(f64, f64, f64, f64)> {
     if !n.visible {
         return None;
     }
@@ -339,30 +355,35 @@ pub fn corner_anchor(x: f64, y: f64) -> Anchor {
     Anchor { x, y, hx_in: x, hy_in: y, hx_out: x, hy_out: y }
 }
 
-/// A rectangle as a closed contour; corner radius becomes bezier arcs.
-pub fn rect_contour(x: f64, y: f64, w: f64, h: f64, radius: f64) -> Vec<Anchor> {
-    let r = radius.min(w / 2.0).min(h / 2.0);
-    if r <= 0.0 {
-        return vec![
-            corner_anchor(x, y),
-            corner_anchor(x + w, y),
-            corner_anchor(x + w, y + h),
-            corner_anchor(x, y + h),
-        ];
+/// A rectangle as a closed contour, clockwise from the top left; corner
+/// radii in the same order become bezier arcs.
+pub fn rect_contour(x: f64, y: f64, w: f64, h: f64, radii: [f64; 4]) -> Vec<Anchor> {
+    let radii = fit_radii(radii, w, h);
+    // Each corner, with the directions its sides arrive from and leave to.
+    let corners = [
+        ((x, y), (0.0, 1.0), (1.0, 0.0)),
+        ((x + w, y), (-1.0, 0.0), (0.0, 1.0)),
+        ((x + w, y + h), (0.0, -1.0), (-1.0, 0.0)),
+        ((x, y + h), (1.0, 0.0), (0.0, -1.0)),
+    ];
+    let mut out = Vec::with_capacity(8);
+    for ((cx, cy), from, to) in corners.into_iter().zip(radii).map(|((c, from, to), r)| {
+        (c, (from.0 * r, from.1 * r), (to.0 * r, to.1 * r))
+    }) {
+        if from == to {
+            out.push(corner_anchor(cx, cy));
+            continue;
+        }
+        let (a, b) = ((cx + from.0, cy + from.1), (cx + to.0, cy + to.1));
+        let bend = 1.0 - KAPPA;
+        out.push(Anchor { hx_out: cx + from.0 * bend, hy_out: cy + from.1 * bend, ..corner_anchor(a.0, a.1) });
+        out.push(Anchor { hx_in: cx + to.0 * bend, hy_in: cy + to.1 * bend, ..corner_anchor(b.0, b.1) });
     }
-    let k = r * KAPPA;
-    let mut a = Vec::with_capacity(8);
-    // Clockwise from the top-left arc end; each corner contributes the
-    // two arc endpoints with one handle each.
-    a.push(Anchor { x: x + r, y, hx_in: x + r - k, hy_in: y, hx_out: x + r, hy_out: y });
-    a.push(Anchor { x: x + w - r, y, hx_in: x + w - r, hy_in: y, hx_out: x + w - r + k, hy_out: y });
-    a.push(Anchor { x: x + w, y: y + r, hx_in: x + w, hy_in: y + r - k, hx_out: x + w, hy_out: y + r });
-    a.push(Anchor { x: x + w, y: y + h - r, hx_in: x + w, hy_in: y + h - r, hx_out: x + w, hy_out: y + h - r + k });
-    a.push(Anchor { x: x + w - r, y: y + h, hx_in: x + w - r + k, hy_in: y + h, hx_out: x + w - r, hy_out: y + h });
-    a.push(Anchor { x: x + r, y: y + h, hx_in: x + r, hy_in: y + h, hx_out: x + r - k, hy_out: y + h });
-    a.push(Anchor { x, y: y + h - r, hx_in: x, hy_in: y + h - r + k, hx_out: x, hy_out: y + h - r });
-    a.push(Anchor { x, y: y + r, hx_in: x, hy_in: y + r, hx_out: x, hy_out: y + r - k });
-    a
+    // The contour begins on the top side.
+    if out.len() > 4 && radii[0] > 0.0 {
+        out.rotate_left(1);
+    }
+    out
 }
 
 /// An ellipse as four smooth anchors with kappa handles.
@@ -397,7 +418,7 @@ fn rotate_contour(mut c: Vec<Anchor>, n: &Node) -> Vec<Anchor> {
 pub fn collect_contours(n: &Node, out: &mut Vec<Vec<Anchor>>) {
     match n.kind {
         NodeKind::Rect | NodeKind::Frame | NodeKind::Component | NodeKind::Instance => {
-            out.push(rotate_contour(rect_contour(n.x, n.y, n.w, n.h, n.corner_radius), n))
+            out.push(rotate_contour(rect_contour(n.x, n.y, n.w, n.h, n.radii()), n))
         }
         NodeKind::Ellipse => out.push(rotate_contour(ellipse_contour(n.x, n.y, n.w, n.h), n)),
         NodeKind::Path => {

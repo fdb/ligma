@@ -5,6 +5,7 @@ use crate::geometry::{bool_rings, sync_path_bounds};
 use crate::model::rotate_point;
 use crate::painter::{Affine, Bounds};
 use crate::{Node, NodeKind, Uid};
+use std::collections::{HashMap, HashSet};
 
 pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
     for n in nodes {
@@ -16,6 +17,55 @@ pub fn find_node(nodes: &[Node], id: u32) -> Option<&Node> {
         }
     }
     None
+}
+
+/// Several layers, in the order of `ids`. Ids without a layer are left out.
+pub fn find_nodes<'a>(nodes: &'a [Node], ids: &[u32]) -> Vec<&'a Node> {
+    fn walk<'a>(nodes: &'a [Node], places: &HashMap<u32, usize>, found: &mut Vec<Option<&'a Node>>) {
+        for n in nodes {
+            if let Some(&i) = places.get(&n.id) {
+                found[i] = Some(n);
+            }
+            walk(&n.children, places, found);
+        }
+    }
+    if let [id] = ids {
+        return find_node(nodes, *id).into_iter().collect();
+    }
+    let places = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    let mut found = vec![None; ids.len()];
+    walk(nodes, &places, &mut found);
+    found.into_iter().flatten().collect()
+}
+
+/// Changes several layers. None of them may lie inside another, because what
+/// is in a changed layer isn't visited.
+pub fn change_nodes(nodes: &mut [Node], ids: &[u32], mut change: impl FnMut(&mut Node)) {
+    fn walk(nodes: &mut [Node], ids: &HashSet<u32>, change: &mut impl FnMut(&mut Node)) {
+        for n in nodes {
+            if ids.contains(&n.id) {
+                change(n);
+            } else {
+                walk(&mut n.children, ids, change);
+            }
+        }
+    }
+    walk(nodes, &ids.iter().copied().collect(), &mut change);
+}
+
+/// Takes the layers at some places out of a list, keeping their order.
+pub fn take_at(list: &mut Vec<Node>, places: &[usize]) -> Vec<Node> {
+    let places: HashSet<usize> = places.iter().copied().collect();
+    let (taken, rest): (Vec<_>, Vec<_>) =
+        std::mem::take(list).into_iter().enumerate().partition(|(i, _)| places.contains(i));
+    *list = rest.into_iter().map(|(_, n)| n).collect();
+    taken.into_iter().map(|(_, n)| n).collect()
+}
+
+/// Removes layers, wherever they are.
+pub fn remove_nodes(nodes: &mut Vec<Node>, ids: &HashSet<u32>) {
+    nodes.retain(|n| !ids.contains(&n.id));
+    nodes.iter_mut().for_each(|n| remove_nodes(&mut n.children, ids));
 }
 
 pub fn find_node_mut(nodes: &mut [Node], id: u32) -> Option<&mut Node> {
@@ -104,6 +154,35 @@ pub fn shift_subtree(n: &mut Node, dx: f64, dy: f64) {
     }
     for c in &mut n.children {
         shift_subtree(c, dx, dy);
+    }
+}
+
+/// Mirrors a subtree across a vertical line at x, or a horizontal one at y.
+/// Writing and pictures move along but still read the right way around.
+pub fn mirror_subtree(n: &mut Node, x: Option<f64>, y: Option<f64>) {
+    let over = |line: Option<f64>, v: &mut f64, size: f64| {
+        if let Some(line) = line {
+            *v = 2.0 * line - *v - size;
+        }
+    };
+    over(x, &mut n.x, n.w);
+    over(y, &mut n.y, n.h);
+    for a in n.points.iter_mut().chain(n.inner.iter_mut().flatten()) {
+        [&mut a.x, &mut a.hx_in, &mut a.hx_out].into_iter().for_each(|v| over(x, v, 0.0));
+        [&mut a.y, &mut a.hy_in, &mut a.hy_out].into_iter().for_each(|v| over(y, v, 0.0));
+    }
+    for sideways in [x.map(|_| true), y.map(|_| false)].into_iter().flatten() {
+        n.rotation = -n.rotation;
+        n.corner_radii = n.corner_radii.map(|[a, b, c, d]| if sideways { [b, a, d, c] } else { [d, c, b, a] });
+        for p in n.fills.iter_mut().chain(&mut n.strokes) {
+            p.angle = if sideways { 180.0 - p.angle } else { -p.angle }.rem_euclid(360.0);
+            p.transform = p.transform.map(|[a, b, c, d, e, f]| {
+                if sideways { [-a, b, -c, d, 1.0 - e, f] } else { [a, -b, c, -d, e, 1.0 - f] }
+            });
+        }
+    }
+    for c in &mut n.children {
+        mirror_subtree(c, x, y);
     }
 }
 

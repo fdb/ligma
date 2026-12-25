@@ -2,7 +2,7 @@ import type { Engine } from "../engine/pkg/ligma_core";
 import type { Skipped } from "./svg";
 
 interface Report {
-  needs: { fonts: [string, boolean, boolean][]; images: string[]; characters: string[] };
+  needs: { fonts: [string, number, boolean][]; images: string[]; characters: string[] };
   skipped: Skipped[];
 }
 
@@ -33,12 +33,12 @@ export async function writePdf(engine: Engine, pages: number[], title: string) {
       const jobs = [
         ...needs.fonts
           .filter((font) => fresh(`font ${font}`))
-          .map(async ([family, bold, italic]) => {
-            const query = `bold=${bold ? 1 : 0}&italic=${italic ? 1 : 0}`;
+          .map(async ([family, weight, italic]) => {
+            const query = `weight=${weight}&italic=${italic ? 1 : 0}`;
             const file = await fetchBytes(`/api/fonts/${encodeURIComponent(family)}?${query}`);
             if (file) {
               const slanted = file.headers.get("X-Font-Italic") === "1";
-              pdf.add_font(family, bold, italic, slanted, file.bytes);
+              pdf.add_font(family, weight, italic, slanted, file.bytes);
             } else lostFonts.add(family);
           }),
         ...needs.images

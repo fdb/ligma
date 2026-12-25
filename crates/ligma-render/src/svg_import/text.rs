@@ -139,8 +139,9 @@ impl<'a, 'i> Importer<'a, 'i> {
                 let font = Font {
                     family: &family,
                     size: r.style.size,
-                    bold: is_bold(&r.style),
+                    weight: weight(&r.style),
                     italic: r.style.italic,
+                    spacing: r.style.tracking / r.style.size,
                 };
                 self.measure.text_width(&r.text, &font)
             })
@@ -166,17 +167,16 @@ impl<'a, 'i> Importer<'a, 'i> {
         if uneven || m.a * m.d - m.b * m.c < 0.0 {
             self.skip("mirrored or stretched text");
         }
-        for r in &chunk.runs {
-            if ![400, 700].contains(&r.style.weight) {
-                self.skip("font weights other than regular and bold");
-                break;
-            }
+        if chunk.runs.iter().any(|r| (r.style.tracking / r.style.size - base.tracking / base.size).abs() > 1e-6) {
+            self.skip("letter spacing that changes within a line");
         }
 
         let mut n = Node::new(0, String::new(), NodeKind::Text);
         n.text = chunk.runs.iter().map(|r| r.text.as_str()).collect();
         n.font_size = base.size * scale;
         n.font_family = family(&base);
+        n.font_weight = weight(&base);
+        n.letter_spacing = base.tracking / base.size;
         n.text_valign = "top".to_string();
         let mut start = 0;
         let mut tallest = n.font_size;
@@ -185,12 +185,18 @@ impl<'a, 'i> Importer<'a, 'i> {
             let mut span = Span {
                 start,
                 len,
-                bold: is_bold(&r.style),
+                bold: false,
                 italic: r.style.italic,
                 color: String::new(),
                 size: 0.0,
                 family: String::new(),
+                weight: 0,
             };
+            match weight(&r.style) {
+                w if w == n.font_weight => {}
+                BOLD if n.font_weight < BOLD => span.bold = true,
+                w => span.weight = w,
+            }
             if r.style.size != base.size {
                 span.size = r.style.size * scale;
                 tallest = tallest.max(span.size);
@@ -205,7 +211,8 @@ impl<'a, 'i> Importer<'a, 'i> {
                     Ink::None => self.skip("outlined words within filled text"),
                 }
             }
-            let plain = !span.bold
+            let plain = span.weight == 0
+                && !span.bold
                 && !span.italic
                 && span.color.is_empty()
                 && span.size == 0.0
@@ -218,10 +225,10 @@ impl<'a, 'i> Importer<'a, 'i> {
 
         // The box hangs from the baseline the way text layout fills it:
         // the line is 1.4 times its tallest run, which sits in the middle
-        // with its baseline 0.8em down. Spare width keeps the line whole
-        // when the final font turns out wider than the measured one.
+        // with its baseline 0.8em down.
         let width = self.advance(&chunk.runs) * scale;
-        n.w = (width * 1.1).max(n.font_size * 0.5);
+        n.w = width.max(1.0);
+        n.text_fit = TextFit::Width;
         n.h = tallest * LINE_HEIGHT;
         let (px, py) = m.apply(chunk.x, chunk.y + base.baseline * base.size);
         n.x = match base.anchor {
@@ -261,8 +268,8 @@ impl<'a, 'i> Importer<'a, 'i> {
     }
 }
 
-fn is_bold(s: &Style) -> bool {
-    s.weight >= 600
+fn weight(s: &Style) -> u16 {
+    s.weight.clamp(1, 1000) as u16
 }
 
 /// The font Ligma should ask for. Generic names stand for fonts the app

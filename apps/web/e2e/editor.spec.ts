@@ -462,7 +462,7 @@ test("marquee select, zoom, and pan survive a workout", async ({ page }) => {
 
   // Marquee across both rectangles.
   await drag(page, 200, 150, 550, 330);
-  await expect(page.getByText("2 layers selected")).toBeVisible();
+  await expect(page.getByText("2 layers", { exact: true })).toBeVisible();
 
   // Zoom in/out around the cursor (pinch arrives as ctrl+wheel), then pan.
   const box = await canvasBox(page);
@@ -624,7 +624,7 @@ test("right-click context menu: z-order, copy and paste", async ({ page }) => {
   await page.mouse.click(box.x + 210, box.y + 210, { button: "right" });
   await menu.getByText("Copy", { exact: true }).click();
   await page.mouse.click(box.x + 550, box.y + 200, { button: "right" });
-  await menu.getByText("Paste").click();
+  await menu.getByText("Paste", { exact: true }).click();
   await expect.poll(async () => (await sceneOf(page)).nodes.length).toBe(3);
 });
 
@@ -931,7 +931,8 @@ test("images: corner drag keeps aspect ratio by default, shift unlocks", async (
 test("text wraps to its box and honors alignment", async ({ page }) => {
   await openNewDocument(page);
   await page.keyboard.press("t");
-  await clickCanvas(page, 300, 250); // 160×24 default text box
+  await drag(page, 300, 250, 460, 290); // a dragged box wraps its text
+  await page.keyboard.press("Escape"); // done writing; the text stays selected
   await page
     .locator("textarea")
     .fill("the quick brown fox jumps over the lazy dog repeatedly");
@@ -1399,6 +1400,7 @@ test("rich text: ⌘B styles the selection; panel buttons style all", async ({ p
   await openNewDocument(page);
   await page.keyboard.press("t");
   await clickCanvas(page, 300, 300);
+  await expect(page.getByTestId("text-editor")).toBeVisible();
   await page.keyboard.press("Escape"); // commit the default "Text"
 
   const darkPixels = () =>
@@ -1444,7 +1446,7 @@ test("rich text: ⌘B styles the selection; panel buttons style all", async ({ p
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("Saved ✓")).toBeVisible();
   await page.reload();
-  await expect(layers(page).getByText("Text 1")).toBeVisible();
+  await expect(layers(page).getByText("Text", { exact: true })).toBeVisible();
   await expect
     .poll(async () => (await sceneOf(page)).nodes[0].spans)
     .toEqual([{ start: 0, len: 4, bold: false, italic: true, color: "", size: 0, family: "" }]);
@@ -1652,6 +1654,8 @@ test("editing text hides the canvas copy, even inside a frame", async ({ page })
   await drag(page, 200, 150, 560, 420);
   await page.keyboard.press("t");
   await clickCanvas(page, 300, 250); // text node nested in the frame
+  await expect(page.getByTestId("text-editor")).toBeVisible(); // ready to write
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape"); // deselect; selection chrome away
 
   const box = await canvasBox(page);

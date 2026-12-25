@@ -4,6 +4,7 @@ import { fetchContent, type Saved } from "../lib/content";
 import { ensureSceneFonts } from "../lib/fonts";
 import { ensureSceneImages } from "../lib/images";
 import type { Scene } from "../types";
+import { readScene } from "./mirror";
 
 // init() must run exactly once per page: wasm-bindgen's loader has no
 // in-flight guard, so two concurrent calls (e.g. StrictMode's double
@@ -24,6 +25,7 @@ export function useEngine(docId: string) {
   const [loaded, setLoaded] = useState<Saved | null>(null);
   const [failed, setFailed] = useState(false);
   const generation = useRef(-1);
+  const latest = useRef<Scene | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -32,6 +34,7 @@ export function useEngine(docId: string) {
     setLoaded(null);
     setFailed(false);
     generation.current = -1;
+    latest.current = null;
     (async () => {
       await (wasmReady ??= init());
       const e = new Engine();
@@ -61,9 +64,12 @@ export function useEngine(docId: string) {
       const gen = engine.generation();
       if (gen !== generation.current) {
         generation.current = gen;
-        const next = JSON.parse(engine.scene()) as Scene;
-        ensureSceneImages(next); // start fetching any newly referenced assets
-        ensureSceneFonts(next);
+        const next = readScene(engine, latest.current);
+        if (next.nodes !== latest.current?.nodes) {
+          ensureSceneImages(next); // start fetching any newly referenced assets
+          ensureSceneFonts(next);
+        }
+        latest.current = next;
         setScene(next);
       }
       raf = requestAnimationFrame(tick);

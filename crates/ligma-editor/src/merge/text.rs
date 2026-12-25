@@ -10,6 +10,7 @@ struct Style {
     color: String,
     size: f64,
     family: String,
+    weight: u16,
 }
 
 type Styled = Vec<(char, Style)>;
@@ -103,6 +104,7 @@ fn styled(n: &Node) -> Styled {
                 color: s.color.clone(),
                 size: s.size,
                 family: s.family.clone(),
+                weight: s.weight,
             };
         }
     }
@@ -125,6 +127,7 @@ fn spans(chars: &Styled) -> Vec<Span> {
                 color: s.color.clone(),
                 size: s.size,
                 family: s.family.clone(),
+                weight: s.weight,
             });
         }
         last = s;

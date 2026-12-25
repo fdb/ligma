@@ -69,7 +69,7 @@ test("frames export as the pages of a PDF, with their fonts and pictures", async
   expect(pdf.match(/\/MediaBox ?\[0 0 200 100\]/g)).toHaveLength(2);
 
   // Only what the bundled font lacks is fetched, and each file once.
-  expect(asked.filter((a) => a.startsWith("Lora"))).toEqual(["Lora?bold=0&italic=0"]);
+  expect(asked.filter((a) => a.startsWith("Lora"))).toEqual(["Lora?weight=400&italic=0"]);
   expect(asked.some((a) => a.startsWith("Noto Sans SC?chars="))).toBe(true);
   await expect(page.getByRole("status")).toContainText("characters that none of the fonts have");
 });

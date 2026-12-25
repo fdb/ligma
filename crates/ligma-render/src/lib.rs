@@ -4,6 +4,7 @@
 //! implements [`Painter`] and the same drawing code runs on all of them.
 
 pub mod clip;
+pub mod effects;
 pub mod geometry;
 pub mod model;
 pub mod painter;

@@ -1,19 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { evaluateExpression } from "../lib/expression";
+import { each, MIXED } from "./panel";
 
 interface Props {
-  label: string;
+  label: React.ReactNode;
   /** Tooltip explaining a terse label (also names the scrub handle). */
   title?: string;
   suffix?: string;
-  /** Display-space value; the engine stores value * scale. */
-  value: number;
+  /** One display-space value per layer; the engine stores value * scale. */
+  values: number[];
   scale?: number;
   min?: number;
   max?: number;
   engine: Engine;
-  nodeId: number;
+  ids: number[];
   field: string;
 }
 
@@ -29,23 +30,27 @@ export function NumberField({
   label,
   title,
   suffix,
-  value,
+  values,
   scale = 1,
   min = -Infinity,
   max = Infinity,
   engine,
-  nodeId,
+  ids,
   field,
 }: Props) {
-  const display = fmt(value);
+  const display = values.every((v) => fmt(v) === fmt(values[0])) ? fmt(values[0]) : MIXED;
   const [draft, setDraft] = useState(display);
   useEffect(() => setDraft(display), [display]);
   const inputRef = useRef<HTMLInputElement>(null);
   const scrub = useRef<{ downX: number; lastX: number; acc: number; started: boolean } | null>(
     null,
   );
+  /** The values when a scrub began. */
+  const from = useRef(values);
 
   const clamp = (v: number) => Math.min(max, Math.max(min, v));
+  const set = (v: number) =>
+    each(engine, ids, (id) => engine.set_field(id, field, clamp(v) * scale));
   const stepFor = (e: { shiftKey: boolean; altKey: boolean }) =>
     e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
 
@@ -55,27 +60,33 @@ export function NumberField({
       setDraft(display);
       return;
     }
-    engine.set_field(nodeId, field, clamp(v) * scale);
+    set(v);
   };
 
   const nudge = (e: React.KeyboardEvent, dir: 1 | -1) => {
-    const base = evaluateExpression(draft) ?? value;
-    engine.set_field(nodeId, field, clamp(base + dir * stepFor(e)) * scale);
+    const by = dir * stepFor(e);
+    const typed = evaluateExpression(draft);
+    if (typed !== null) set(typed + by);
+    // Layers that differ keep their differences.
+    else
+      each(engine, ids, (id) =>
+        engine.set_field(id, field, clamp(values[ids.indexOf(id)] + by) * scale),
+      );
   };
 
   return (
-    <label className="flex h-7 items-center rounded-md bg-zinc-100 px-2 focus-within:ring-1 focus-within:ring-sky-400">
+    <label className="flex h-7 min-w-0 flex-1 items-center rounded-md bg-zinc-100 px-2 focus-within:ring-1 focus-within:ring-sky-400">
       <span
         data-scrub={field}
         title={title}
-        className="w-4 shrink-0 cursor-ew-resize text-[11px] text-zinc-400 select-none"
+        className="min-w-4 shrink-0 cursor-ew-resize text-[11px] text-zinc-400 select-none"
         // Block label activation: a click on the label would focus the
         // input even after a scrub, stealing subsequent keyboard input.
         onClick={(e) => e.preventDefault()}
         onPointerDown={(e) => {
           e.preventDefault();
           e.currentTarget.setPointerCapture(e.pointerId);
-          scrub.current = { downX: e.clientX, lastX: e.clientX, acc: value, started: false };
+          scrub.current = { downX: e.clientX, lastX: e.clientX, acc: 0, started: false };
         }}
         onPointerMove={(e) => {
           const s = scrub.current;
@@ -83,15 +94,19 @@ export function NumberField({
           if (!s.started) {
             if (Math.abs(e.clientX - s.downX) < 3) return;
             s.started = true;
+            from.current = values;
             engine.begin_edit();
             document.body.style.cursor = "ew-resize";
           }
           const dx = e.clientX - s.lastX;
           s.lastX = e.clientX;
-          // Clamp the accumulator itself so reversing direction takes
-          // effect immediately after hitting a bound.
-          s.acc = clamp(s.acc + dx * stepFor(e));
-          engine.set_field_live(nodeId, field, s.acc * scale);
+          // Layers that differ keep their differences. Stopping at the last
+          // bound makes reversing direction take effect immediately.
+          const [low, high] = [Math.min(...from.current), Math.max(...from.current)];
+          s.acc = Math.min(max - low, Math.max(min - high, s.acc + dx * stepFor(e)));
+          ids.forEach((id, i) =>
+            engine.set_field_live(id, field, clamp(from.current[i] + s.acc) * scale),
+          );
         }}
         onPointerUp={() => {
           const s = scrub.current;
@@ -115,6 +130,7 @@ export function NumberField({
       </span>
       <input
         ref={inputRef}
+        aria-label={title}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onFocus={(e) => e.currentTarget.select()}

@@ -18,7 +18,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     const r = ref.current!.getBoundingClientRect();
     setPos({
       x: Math.min(x, window.innerWidth - r.width - 4),
-      y: Math.min(y, window.innerHeight - r.height - 4),
+      y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
     });
   }, [x, y]);
 
@@ -41,7 +41,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     <div
       ref={ref}
       data-testid="context-menu"
-      className="fixed z-50 min-w-52 rounded-lg border border-zinc-200 bg-white py-1.5 shadow-lg"
+      className="fixed z-50 max-h-[calc(100vh-8px)] min-w-52 overflow-y-auto rounded-lg border border-zinc-200 bg-white py-1.5 shadow-lg"
       style={{ left: pos.x, top: pos.y }}
       onContextMenu={(e) => e.preventDefault()}
     >

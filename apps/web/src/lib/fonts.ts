@@ -23,17 +23,31 @@ export const FONT_FAMILIES = [
   "Space Mono",
 ];
 
+export const FONT_WEIGHTS = {
+  100: "Thin",
+  200: "Extra light",
+  300: "Light",
+  400: "Regular",
+  500: "Medium",
+  600: "Semibold",
+  700: "Bold",
+  800: "Extra bold",
+  900: "Black",
+};
+
+/** Google leaves out the weights that a family doesn't have. */
+const WEIGHTS = Object.keys(FONT_WEIGHTS).join(";");
+
 const requested = new Set<string>(["Hanken Grotesk"]); // shipped with the app shell
 
 /** Injects the Google Fonts stylesheet for a family (once). The canvas
- * re-renders every frame, so text snaps to the real font as soon as it
- * decodes — no engine notification needed. */
+ * is drawn again when the font arrives, see CanvasView. */
 export function ensureFont(family: string) {
   if (!family || requested.has(family)) return;
   requested.add(family);
   const link = document.createElement("link");
   link.rel = "stylesheet";
-  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@400;700&display=swap`;
+  link.href = `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}:wght@${WEIGHTS}&display=swap`;
   document.head.appendChild(link);
 }
 

@@ -4,8 +4,9 @@
 
 mod canvas;
 
-use canvas::CanvasPainter;
-use ligma_editor::Update;
+use canvas::{Cache, CanvasMeasure, CanvasPainter};
+use ligma_editor::{Mirror, Mods, Update, FRAME_SIZES};
+use ligma_render::text::text_size;
 use ligma_render::{Affine, Painter};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -16,6 +17,9 @@ pub struct Engine {
     inner: ligma_editor::Engine,
     /// The last canvas drawn to, kept for measuring text during SVG export.
     ctx: RefCell<Option<CanvasRenderingContext2d>>,
+    cache: Cache,
+    /// The layers that React has.
+    mirror: Mirror,
 }
 
 #[wasm_bindgen]
@@ -24,7 +28,12 @@ impl Engine {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Engine {
         console_error_panic_hook::set_once();
-        Engine { inner: ligma_editor::Engine::new(), ctx: RefCell::new(None) }
+        let mut inner = ligma_editor::Engine::new();
+        let cache = Cache::default();
+        if let Some(measure) = CanvasMeasure::new(&cache.widths) {
+            inner.set_measure(Box::new(measure));
+        }
+        Engine { inner, ctx: RefCell::new(None), cache, mirror: Mirror::default() }
     }
 
     pub fn render(&self, ctx: &CanvasRenderingContext2d, width: f64, height: f64, dpr: f64) {
@@ -32,8 +41,14 @@ impl Engine {
             *self.ctx.borrow_mut() = Some(ctx.clone());
         }
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        self.inner.render(&mut CanvasPainter { ctx }, width, height);
+        self.inner.render(&mut CanvasPainter::new(ctx, &self.cache), width, height);
         ctx.set_global_alpha(1.0);
+    }
+
+    /// Fonts have arrived, so texts may be wider or narrower than they were.
+    pub fn fonts_changed(&mut self) {
+        self.cache.widths.clear();
+        self.inner.fonts_changed();
     }
 
     /// Width and height of one node's export at 1×, strokes included.
@@ -45,7 +60,7 @@ impl Engine {
     /// the export's size times `scale`, rounded up. Transparent background; no
     /// selection chrome.
     pub fn render_export(&self, ctx: &CanvasRenderingContext2d, id: u32, scale: f64) {
-        let mut p = CanvasPainter { ctx };
+        let mut p = CanvasPainter::new(ctx, &self.cache);
         p.push_transform(Affine::IDENTITY);
         self.inner.render_export(&mut p, id, scale);
         p.pop();
@@ -61,7 +76,7 @@ impl Engine {
         match &*self.ctx.borrow() {
             Some(ctx) => {
                 ctx.save();
-                let svg = self.inner.export_svg(id, &mut CanvasPainter { ctx });
+                let svg = self.inner.export_svg(id, &mut CanvasPainter::new(ctx, &self.cache));
                 ctx.restore();
                 svg
             }
@@ -78,7 +93,7 @@ impl Engine {
         let imported = match &*self.ctx.borrow() {
             Some(ctx) => {
                 ctx.save();
-                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter { ctx });
+                let r = self.inner.import_svg(svg, name, x, y, &mut CanvasPainter::new(ctx, &self.cache));
                 ctx.restore();
                 r
             }
@@ -120,6 +135,23 @@ impl Engine {
 
     pub fn scene(&self) -> String {
         self.inner.scene()
+    }
+
+    /// The scene without its layers.
+    pub fn view(&self) -> String {
+        self.inner.view()
+    }
+
+    /// The layers that changed since the last call; see
+    /// [`ligma_editor::Engine::changes`].
+    pub fn changes(&mut self) -> String {
+        self.inner.changes(&mut self.mirror)
+    }
+
+    /// What kind of layer an id stands for.
+    pub fn kind(&self, id: u32) -> Option<String> {
+        let node = ligma_render::tree::find_node(self.inner.nodes(), id)?;
+        Some(serde_json::to_value(node.kind).ok()?.as_str()?.to_string())
     }
 
     pub fn to_json(&self) -> String {
@@ -206,8 +238,14 @@ impl Engine {
     }
 
     /// `ctrl` (Cmd on mac) disables snapping for pixel-perfect movement.
-    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool) {
-        self.inner.pointer_move(sx, sy, shift, ctrl)
+    /// `alt` draws and resizes from the middle, and shows distances.
+    pub fn pointer_move(&mut self, sx: f64, sy: f64, shift: bool, ctrl: bool, alt: Option<bool>) {
+        self.inner.pointer_move_with(sx, sy, Mods { shift, alt: alt.unwrap_or(false), ctrl })
+    }
+
+    /// Puts back what is being dragged. Returns whether anything was.
+    pub fn cancel_drag(&mut self) -> bool {
+        self.inner.cancel_drag()
     }
 
     pub fn pointer_up(&mut self) {
@@ -239,12 +277,49 @@ impl Engine {
         self.inner.select(id, shift)
     }
 
+    pub fn select_all(&mut self) {
+        self.inner.select_all()
+    }
+
+    /// Selects these layers, in the order they are stacked.
+    pub fn set_selection(&mut self, ids: &[u32]) {
+        self.inner.set_selection(ids)
+    }
+
+    /// Selects what the selected layers hold. Returns whether that is anything.
+    pub fn select_children(&mut self) -> bool {
+        self.inner.select_children()
+    }
+
+    /// Selects what holds the selected layers.
+    pub fn select_parent(&mut self) -> bool {
+        self.inner.select_parent()
+    }
+
+    /// Selects the next layer down or up beside the selection.
+    pub fn select_sibling(&mut self, down: bool) -> bool {
+        self.inner.select_sibling(down)
+    }
+
+    pub fn zoom_to_selection(&mut self, vw: f64, vh: f64) {
+        self.inner.zoom_to_selection(vw, vh)
+    }
+
     pub fn clear_selection(&mut self) {
         self.inner.clear_selection()
     }
 
     pub fn set_field(&mut self, id: u32, field: &str, value: f64) {
         self.inner.set_field(id, field, value)
+    }
+
+    /// Everything until `end_together` is one undo step.
+    pub fn begin_together(&mut self) {
+        self.inner.begin_together()
+    }
+
+    pub fn end_together(&mut self) {
+        self.inner.end_together()
     }
 
     pub fn begin_edit(&mut self) {
@@ -281,6 +356,69 @@ impl Engine {
     /// Turns fills[index] into a gradient ("linear" or "radial").
     /// `stops_json` is a JSON array of { position, color }; fewer than
     /// two stops are rejected.
+    /// Gives layers the first one's "fills" or "strokes".
+    pub fn share_paints(&mut self, ids: &[u32], kind: &str) {
+        self.inner.share_paints(ids, kind)
+    }
+
+    pub fn add_shadow(&mut self, id: u32, inner: bool) {
+        self.inner.add_shadow(id, inner)
+    }
+
+    pub fn remove_shadow(&mut self, id: u32, index: usize) {
+        self.inner.remove_shadow(id, index)
+    }
+
+    /// Replaces a shadow, given as JSON like in the scene. Its numbers are
+    /// also fields such as `shadow.0.blur`.
+    pub fn set_shadow(&mut self, id: u32, index: usize, json: &str) {
+        if let Ok(shadow) = serde_json::from_str(json) {
+            self.inner.set_shadow(id, index, shadow);
+        }
+    }
+
+    /// As `set_shadow`, between `begin_edit` and `commit_edit`.
+    pub fn set_shadow_live(&mut self, id: u32, index: usize, json: &str) {
+        if let Ok(shadow) = serde_json::from_str(json) {
+            self.inner.set_shadow_live(id, index, shadow);
+        }
+    }
+
+    /// The sizes `add_frame` is offered with, as JSON.
+    pub fn frame_sizes(&self) -> String {
+        serde_json::to_string(FRAME_SIZES).unwrap_or_default()
+    }
+
+    /// Adds a frame in the middle of a view of this size, or beside the last
+    /// one if that spot is taken.
+    pub fn add_frame(&mut self, name: &str, w: f64, h: f64, vw: f64, vh: f64) -> u32 {
+        self.inner.add_frame(name, w, h, vw, vh)
+    }
+
+    pub fn set_frame_size(&mut self, id: u32, w: f64, h: f64) {
+        self.inner.set_frame_size(id, w, h)
+    }
+
+    /// How a text's box follows its text: "fixed", "height" or "width".
+    pub fn set_text_fit(&mut self, id: u32, fit: &str) {
+        self.inner.set_text_fit(id, fit)
+    }
+
+    /// Gives a whole text one weight, also the words that had their own.
+    pub fn set_font_weight(&mut self, id: u32, weight: u16) {
+        let len = self.inner.node(id).map_or(0, |n| n.text.chars().count());
+        self.inner.together(|e| {
+            e.set_field(id, "fontWeight", f64::from(weight));
+            e.set_span_weight(id, 0, len, 0);
+        });
+    }
+
+    /// Width and height of a text's lines, which its box can differ from.
+    pub fn text_size(&self, id: u32) -> Vec<f64> {
+        let size = self.inner.node(id).zip(CanvasMeasure::new(&self.cache.widths)).map(|(n, mut m)| text_size(n, &mut m));
+        size.map_or(Vec::new(), |(w, h)| vec![w, h])
+    }
+
     pub fn set_paint_gradient(&mut self, id: u32, index: usize, kind: &str, angle: f64, stops_json: &str) {
         self.inner.set_paint_gradient(id, index, kind, angle, stops_json)
     }
@@ -491,6 +629,35 @@ impl Engine {
 
     pub fn clipboard_len(&self) -> usize {
         self.inner.clipboard_len()
+    }
+
+    /// Pastes layers where they were copied.
+    pub fn paste_in_place(&mut self) {
+        self.inner.paste_in_place()
+    }
+
+    pub fn copy_style(&mut self) {
+        self.inner.copy_style()
+    }
+
+    pub fn can_paste_style(&self) -> bool {
+        self.inner.can_paste_style()
+    }
+
+    pub fn paste_style(&mut self) {
+        self.inner.paste_style()
+    }
+
+    pub fn flip_selection(&mut self, sideways: bool) {
+        self.inner.flip_selection(sideways);
+    }
+
+    pub fn bring_forward(&mut self) {
+        self.inner.bring_forward()
+    }
+
+    pub fn send_backward(&mut self) {
+        self.inner.send_backward()
     }
 
     pub fn bring_to_front(&mut self) {

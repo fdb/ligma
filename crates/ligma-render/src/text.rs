@@ -1,7 +1,7 @@
 //! Rich-text span helpers: per-character style maps, run-length
 //! span rebuilding, line segmentation, and canvas font specs.
 
-use crate::model::LINE_HEIGHT;
+use crate::model::{BOLD, TextFit};
 use crate::painter::{Font, TextMeasure};
 use crate::{Node, Span};
 
@@ -14,6 +14,7 @@ pub struct CharStyle {
     pub color: String,
     pub size: f64,
     pub family: String,
+    pub weight: u16,
 }
 
 impl CharStyle {
@@ -23,6 +24,16 @@ impl CharStyle {
             && self.color.is_empty()
             && self.size == 0.0
             && self.family.is_empty()
+            && self.weight == 0
+    }
+
+    /// The actual font weight for this run inside `n`.
+    pub fn weight_in(&self, n: &Node) -> u16 {
+        match self.weight {
+            0 if self.bold => BOLD.max(n.font_weight),
+            0 => n.font_weight,
+            w => w,
+        }
     }
 
     /// The actual font size for this run inside `n`.
@@ -55,6 +66,7 @@ pub fn run_length_spans(styles: &[CharStyle]) -> Vec<Span> {
                 color: st.color,
                 size: st.size,
                 family: st.family,
+                weight: st.weight,
             });
         }
     }
@@ -77,6 +89,9 @@ pub fn char_styles(n: &Node) -> Vec<CharStyle> {
             }
             if !s.family.is_empty() {
                 c.family = s.family.clone();
+            }
+            if s.weight > 0 {
+                c.weight = s.weight;
             }
         }
     }
@@ -115,8 +130,9 @@ impl CharStyle {
         Font {
             family: self.family_in(n),
             size: self.size_in(n),
-            bold: self.bold,
+            weight: self.weight_in(n),
             italic: self.italic,
+            spacing: n.letter_spacing,
         }
     }
 }
@@ -139,8 +155,12 @@ pub struct Line {
     pub start: usize,
     pub y: f64,
     pub height: f64,
+    pub baseline: f64,
     pub runs: Vec<LineRun>,
 }
+
+/// Room for rounding, so that a box measured to fit its text still does.
+const SLACK: f64 = 0.01;
 
 /// Greedy word wrap measuring every run with its own span font, so size
 /// and family overrides reflow the text correctly. Explicit newlines are
@@ -163,7 +183,7 @@ pub fn wrap_text(n: &Node, styles: &[CharStyle], m: &mut (impl TextMeasure + ?Si
         for word in para.split(' ') {
             let first = word_off == line_off;
             let cand = if first { word.to_string() } else { format!("{line} {word}") };
-            if first || measure(&cand, line_off) <= n.w {
+            if first || n.text_fit == TextFit::Width || measure(&cand, line_off) <= n.w + SLACK {
                 line = cand;
             } else {
                 lines.push((std::mem::take(&mut line), line_off));
@@ -179,14 +199,14 @@ pub fn wrap_text(n: &Node, styles: &[CharStyle], m: &mut (impl TextMeasure + ?Si
 }
 
 /// Lays a text node out inside its box: wrapping, alignment and baselines.
-/// Each line's slot is 1.4× its tallest run; runs share an approximate
+/// Each line's slot is the line height times its tallest run; runs share an approximate
 /// baseline 0.8em below the tallest run's em top.
 pub fn layout_text(n: &Node, m: &mut (impl TextMeasure + ?Sized)) -> Vec<Line> {
     let styles = char_styles(n);
     let wrapped = wrap_text(n, &styles, m);
     let heights: Vec<f64> = wrapped
         .iter()
-        .map(|(line, off)| line_max_size(n, &styles, line, *off) * LINE_HEIGHT)
+        .map(|(line, off)| line_max_size(n, &styles, line, *off) * n.line_height)
         .collect();
     let block: f64 = heights.iter().sum();
     let mut y = match n.text_valign.as_str() {
@@ -196,7 +216,7 @@ pub fn layout_text(n: &Node, m: &mut (impl TextMeasure + ?Sized)) -> Vec<Line> {
     };
     let mut out = Vec::with_capacity(wrapped.len());
     for ((text, start), height) in wrapped.into_iter().zip(heights) {
-        let max_size = height / LINE_HEIGHT;
+        let max_size = line_max_size(n, &styles, &text, start);
         let segs = line_segments(&styles, &text, start);
         let widths: Vec<f64> = segs.iter().map(|(s, st)| m.text_width(s, &st.font(n))).collect();
         let total: f64 = widths.iter().sum();
@@ -212,8 +232,18 @@ pub fn layout_text(n: &Node, m: &mut (impl TextMeasure + ?Sized)) -> Vec<Line> {
             runs.push(LineRun { text, style, x, y: ry });
             x += w;
         }
-        out.push(Line { text, start, y, height, runs });
+        let baseline = y + (height - max_size) / 2.0 + 0.8 * max_size;
+        out.push(Line { text, start, y, height, baseline, runs });
         y += height;
     }
     out
+}
+
+/// The size of a text's lines: the widest one, and all of them together.
+/// Without a width to wrap at, lines break only where the text says so.
+pub fn text_size(n: &Node, m: &mut (impl TextMeasure + ?Sized)) -> (f64, f64) {
+    layout_text(n, m).iter().fold((0.0, 0.0), |(w, h): (f64, f64), line| {
+        let wide = line.runs.iter().map(|r| m.text_width(&r.text, &r.style.font(n))).sum();
+        (w.max(wide), h + line.height)
+    })
 }

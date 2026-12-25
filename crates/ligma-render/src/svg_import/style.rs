@@ -91,6 +91,8 @@ pub struct Style {
     pub size: f64,
     /// CSS weight, 100 to 900.
     pub weight: u32,
+    /// Letter spacing in user units.
+    pub tracking: f64,
     pub italic: bool,
     pub anchor: Anchoring,
     /// Baseline shift as a fraction of the font size.
@@ -130,6 +132,7 @@ impl Default for Style {
             family: String::new(),
             size: 16.0,
             weight: 400,
+            tracking: 0.0,
             italic: false,
             anchor: Anchoring::Start,
             baseline: 0.0,
@@ -375,10 +378,11 @@ pub fn compute(parent: &Style, props: &Props, diagonal: f64, unknown: &mut dyn F
             _ => 0.0,
         };
     }
-    let spaced = |v: &str| v != "normal" && length(v, 16.0, 16.0) != Some(0.0);
-    let spacing = [get("letter-spacing"), get("word-spacing")];
-    if spacing.iter().any(Option::is_some) {
-        s.spacing = spacing.into_iter().flatten().any(spaced);
+    if let Some(v) = get("letter-spacing") {
+        s.tracking = length(v, s.size, s.size).unwrap_or(0.0);
+    }
+    if let Some(v) = get("word-spacing") {
+        s.spacing = v != "normal" && length(v, 16.0, 16.0) != Some(0.0);
     }
     if let Some(v) = get("text-decoration") {
         s.decoration = !v.starts_with("none");

@@ -8,7 +8,17 @@
 - The desktop canvas draws elliptical gradients as circles and gradient strokes in one color (its exports are exact)
 - Group opacity and blend modes apply to each child separately instead of to the group as a whole
 
+- Desktop and web: resizing snaps to edges, not yet to equal gaps
+- Web: opacity typed as two digits is two undo steps (one on the desktop)
+
 # DONE (things are moved here once they are done)
+
+- Editing several layers at once, in both apps: the panel shows "Mixed" where layers differ, and an edit reaches all of them as one undo step
+- Typography: font weights 100 to 900, line height, letter spacing, and text boxes as wide or as high as their text (doc v5→v6). A click with the text tool starts writing, and a text layer is called after what it says until it is renamed. The web text editor has its own undo and treats emoji as whole characters
+- Shadows (drop and inner), layer blur and a radius per corner, on canvas and in PNG, SVG and PDF
+- Frame sizes to start from (phones, tablets, paper, social) while the frame tool is chosen; duplicating a frame puts the copy beside it, and duplicating a moved copy repeats the distance
+- Shortcuts: digits for opacity, Tab and Shift+Tab between layers, Enter and Shift+Enter in and out of containers, ⌘] and ⌘[ by one step, copy and paste style, paste in place, Shift+H and Shift+V to flip, zoom to selection, Escape to leave a drag, Alt to measure distances
+- Large documents: React gets only the layers that changed, the web layers list draws only the rows in sight, the web canvas is drawn only when something changes, and edits of many layers no longer look each one up from the top. `cargo test -p ligma-editor --release --test speed -- --ignored --nocapture` prints times
 
 - PDF export: any layer or selection from the Export panel, or File > Export Frames to PDF… for one page per frame. Shapes stay vector, text stays selectable text with its fonts embedded, pictures keep their quality, and anything that had to change is named in a notice. The web downloads the PDF writer (`ligma-formats-web`) the first time it is used
 - Offline edits merge: per layer and per property, text word by word, undo only takes back your own changes; real conflicts are listed with "Keep mine" / "Keep theirs" and never block; unsaved work survives closing the tab; File > Version history (doc v4→v5, unique layer ids)

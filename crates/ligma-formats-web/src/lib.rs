@@ -26,15 +26,15 @@ pub struct PdfExport {
 
 #[derive(Default)]
 struct Fonts {
-    /// By lower-case family, bold and italic.
-    files: HashMap<(String, bool, bool), FontData>,
+    /// By lower-case family, weight and italic.
+    files: HashMap<(String, u16, bool), FontData>,
     fallbacks: Vec<FontData>,
     needs: Needs,
 }
 
 #[derive(Default, Serialize)]
 struct Needs {
-    fonts: BTreeSet<(String, bool, bool)>,
+    fonts: BTreeSet<(String, u16, bool)>,
     images: BTreeSet<String>,
     /// Characters that no font so far can draw.
     characters: BTreeSet<char>,
@@ -49,19 +49,19 @@ struct Report<'a> {
 struct Shared(Rc<RefCell<Fonts>>);
 
 impl FontSource for Shared {
-    fn load(&mut self, family: &str, bold: bool, italic: bool) -> Option<FontData> {
+    fn load(&mut self, family: &str, weight: u16, italic: bool) -> Option<FontData> {
         if family.eq_ignore_ascii_case(DEFAULT_FAMILY) {
             return None; // bundled
         }
         let fonts = &mut *self.0.borrow_mut();
-        let found = fonts.files.get(&(family.to_lowercase(), bold, italic)).cloned();
+        let found = fonts.files.get(&(family.to_lowercase(), weight, italic)).cloned();
         if found.is_none() {
-            fonts.needs.fonts.insert((family.to_string(), bold, italic));
+            fonts.needs.fonts.insert((family.to_string(), weight, italic));
         }
         found
     }
 
-    fn fallback(&mut self, c: char, _bold: bool, _italic: bool) -> Option<FontData> {
+    fn fallback(&mut self, c: char, _weight: u16, _italic: bool) -> Option<FontData> {
         let fonts = &mut *self.0.borrow_mut();
         let found = fonts.fallbacks.iter().find(|f| covers(f, c)).cloned();
         if found.is_none() {
@@ -89,8 +89,8 @@ impl PdfExport {
     }
 
     /// Adds a family's TrueType or OpenType file for one style.
-    pub fn add_font(&mut self, family: &str, bold: bool, italic: bool, is_italic: bool, bytes: Vec<u8>) {
-        let key = (family.to_lowercase(), bold, italic);
+    pub fn add_font(&mut self, family: &str, weight: u16, italic: bool, is_italic: bool, bytes: Vec<u8>) {
+        let key = (family.to_lowercase(), weight, italic);
         self.fonts.borrow_mut().files.insert(key, font(bytes, is_italic));
     }
 
@@ -135,7 +135,7 @@ impl PdfResult {
         self.bytes.clone()
     }
 
-    /// `{ needs: { fonts: [[family, bold, italic]], images: [hash],
+    /// `{ needs: { fonts: [[family, weight, italic]], images: [hash],
     /// characters: [char] }, skipped: [{ what, count }] }` as JSON.
     pub fn report(&self) -> String {
         self.report.clone()
