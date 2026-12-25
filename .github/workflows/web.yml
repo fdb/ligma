@@ -42,9 +42,9 @@ jobs:
             ~/.cargo/registry
             target
           key: browser-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      # wasm-pack installs itself next to the first rustup on the path, which
-      # is in a folder that only root may write to.
-      - run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      # The script's own way to install wasm-pack needs a folder that only root
+      # may write to here.
+      - run: npm install -g wasm-pack@0.15.2
       # What Cloudflare runs before it deploys, so a build that breaks there
       # breaks here first.
       - run: ./scripts/cf-build.sh
