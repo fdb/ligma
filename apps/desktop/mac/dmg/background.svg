@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="420" viewBox="0 0 660 420">
+  <!-- The window of the disk image, drawn as a Ligma canvas: the app is the
+       selected layer, and a path that is being edited leads to Applications.
+       Finder puts the icons at (180, 226) and (480, 226), 128 points wide.
+       After a change, run render.mjs. -->
+  <defs>
+    <pattern id="dots" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="10" cy="10" r=".8" fill="#d4d4d8"/></pattern>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="330" cy="216" r="330"><stop offset="0" stop-color="#fafafa"/><stop offset=".45" stop-color="#fafafa" stop-opacity=".75"/><stop offset="1" stop-color="#fafafa" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="660" height="420" fill="#fafafa"/>
+  <rect width="660" height="420" fill="url(#dots)"/>
+  <rect width="660" height="420" fill="url(#light)"/>
+
+  <text x="330" y="74" text-anchor="middle" font-family="Hanken Grotesk" font-size="25" font-weight="650" letter-spacing="-.4" fill="#27272a">Drag Ligma to Applications</text>
+
+  <!-- Where to drop it -->
+  <rect x="414" y="160" width="132" height="132" rx="18" fill="#e0f2fe" fill-opacity=".55" stroke="#7dd3fc" stroke-width="1.5" stroke-dasharray="5 5"/>
+
+  <!-- The selected app -->
+  <rect x="120" y="166" width="120" height="120" fill="none" stroke="#0ea5e9" stroke-width="1.5"/>
+  <g fill="#fff" stroke="#0ea5e9" stroke-width="1.5">
+    <rect x="116" y="162" width="8" height="8" rx="1"/><rect x="236" y="162" width="8" height="8" rx="1"/>
+    <rect x="116" y="282" width="8" height="8" rx="1"/><rect x="236" y="282" width="8" height="8" rx="1"/>
+  </g>
+
+  <!-- The path to Applications, with the handles of the app icon -->
+  <path d="M254 238C276 262 298 256 322 220S368 178 392 212" fill="none" stroke="#0ea5e9" stroke-width="5" stroke-linecap="round"/>
+  <path d="M394.5 194.5L394 214.5L375 208.5" fill="none" stroke="#0ea5e9" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M298 256L346 184" stroke="#0c4a6e" stroke-width="1.5"/>
+  <g fill="#fff" stroke="#0c4a6e" stroke-width="2">
+    <circle cx="298" cy="256" r="4"/><circle cx="346" cy="184" r="4"/>
+    <rect x="316.5" y="214.5" width="11" height="11" rx="1.5"/>
+  </g>
+</svg>

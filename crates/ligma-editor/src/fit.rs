@@ -62,21 +62,29 @@ impl Engine {
     /// the size they came with.
     pub fn fonts_changed(&mut self) {
         if self.edited {
+            let mut changed = false;
             for id in self.selection.clone() {
-                self.refit(id);
+                changed |= self.refit(id);
             }
-            self.touch_doc();
+            // Otherwise a font that only had to load would count as an edit,
+            // and be saved as a version of its own.
+            if changed {
+                self.touch_doc();
+            }
         }
         self.touch();
     }
 
     /// Sizes a layer's texts by what is in them, where they ask for it.
-    pub(super) fn refit(&mut self, id: u32) {
-        let Some(m) = &mut self.measure else { return };
-        let Some(n) = find_node_mut(&mut self.nodes, id) else { return };
-        if refit_subtree(n, m.as_mut()) {
+    /// Answers whether that changed anything.
+    pub(super) fn refit(&mut self, id: u32) -> bool {
+        let Some(m) = &mut self.measure else { return false };
+        let Some(n) = find_node_mut(&mut self.nodes, id) else { return false };
+        let changed = refit_subtree(n, m.as_mut());
+        if changed {
             recompute_group_bounds(&mut self.nodes);
         }
+        changed
     }
 }
 

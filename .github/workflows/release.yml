@@ -1,11 +1,16 @@
 name: Release
 
-# A tag such as v0.2.0 becomes a release. Every night, main becomes the
-# "nightly" pre-release if the desktop app changed. A manual run on any other
-# branch signs a test build and keeps it with the run, without releasing it.
+# A tag such as v0.2.0 becomes a release. Main becomes the "nightly" pre-release
+# whenever the desktop app changes, because the web app follows main within
+# minutes and an older desktop app can't open files in a newer format. Changes
+# that arrive during a build wait and go into the next one together. The run at
+# night catches a build that failed. A manual run on any other branch signs a
+# test build and keeps it with the run, without releasing it.
 on:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths: [apps/desktop/**, crates/**] # tags are not held to this
   schedule:
     - cron: "17 2 * * *"
   workflow_dispatch:
@@ -16,9 +21,6 @@ permissions:
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
-
-env:
-  MACOSX_DEPLOYMENT_TARGET: "13.0" # keep equal to LSMinimumSystemVersion in Info.plist
 
 jobs:
   plan:
@@ -71,6 +73,15 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # What the desktop workflow built before. Only the tests use it: the app
+      # that gets signed is always built from nothing.
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/desktop/target
+          key: desktop-${{ runner.os }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/rust-toolchain.toml') }}
       - working-directory: apps/desktop
         run: cargo test --locked
 
@@ -84,6 +95,8 @@ jobs:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0" # keep equal to LSMinimumSystemVersion in Info.plist
     steps:
       - uses: actions/checkout@v7
         with:
@@ -208,7 +221,7 @@ jobs:
         if: needs.plan.outputs.channel == 'nightly'
         run: |
           title="Nightly $(date -u +%Y-%m-%d)"
-          notes="The latest state of main, build $NUMBER from $GITHUB_SHA. It is replaced every night the app changes, and may be broken."
+          notes="The latest state of main, build $NUMBER from $GITHUB_SHA. It is replaced whenever the app changes, and may be broken."
           if gh release view nightly >/dev/null 2>&1; then
             gh release upload nightly "$DMG" --clobber
             gh release edit nightly --title "$title" --notes "$notes" --prerelease

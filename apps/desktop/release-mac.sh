@@ -33,16 +33,7 @@ ditto -c -k --keepParent "$app" "$work/Ligma.zip"
 notarize "$work/Ligma.zip"
 xcrun stapler staple "$app"
 
-mkdir "$work/image"
-ditto "$app" "$work/image/Ligma.app"
-ln -s /Applications "$work/image/Applications"
-rm -f "$dmg"
-# hdiutil now and then finds its own volume busy; a second try works.
-for try in 1 2 3; do
-  hdiutil create -volname Ligma -srcfolder "$work/image" -fs HFS+ -format UDZO -ov "$dmg" && break
-  [ "$try" -lt 3 ] || exit 1
-  sleep 5
-done
+./mac/dmg/build.sh "$app" "$dmg"
 codesign --force --timestamp --sign "$SIGN_IDENTITY" "$dmg"
 notarize "$dmg"
 xcrun stapler staple "$dmg"

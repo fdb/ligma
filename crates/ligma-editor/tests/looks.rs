@@ -207,3 +207,24 @@ fn frames_of_a_known_size_line_up() {
     e.undo();
     assert_eq!(size(&e), (400.0, 800.0));
 }
+
+#[test]
+fn a_font_that_arrives_is_only_an_edit_when_a_text_changes_size() {
+    /// Letters are wider once the real font is there.
+    struct Late(std::rc::Rc<std::cell::Cell<f64>>);
+    impl TextMeasure for Late {
+        fn text_width(&mut self, text: &str, _: &Font) -> f64 {
+            text.chars().count() as f64 * self.0.get()
+        }
+    }
+    let each = std::rc::Rc::new(std::cell::Cell::new(8.0));
+    let (mut e, _) = clicked("Hello");
+    e.set_measure(Box::new(Late(each.clone())));
+    let before = e.doc_generation();
+    e.fonts_changed();
+    assert_eq!(e.doc_generation(), before);
+    each.set(10.0);
+    e.fonts_changed();
+    assert_ne!(e.doc_generation(), before);
+    assert_eq!(size(&e).0, 50.0);
+}

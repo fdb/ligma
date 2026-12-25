@@ -40,7 +40,12 @@ export function NumberField({
 }: Props) {
   const display = values.every((v) => fmt(v) === fmt(values[0])) ? fmt(values[0]) : MIXED;
   const [draft, setDraft] = useState(display);
-  useEffect(() => setDraft(display), [display]);
+  /** Someone is typing: a value that changes meanwhile, by a late frame or
+   * another person's edit, must not replace what they typed. */
+  const typing = useRef(false);
+  useEffect(() => {
+    if (!typing.current) setDraft(display);
+  }, [display]);
   const inputRef = useRef<HTMLInputElement>(null);
   const scrub = useRef<{ downX: number; lastX: number; acc: number; started: boolean } | null>(
     null,
@@ -55,6 +60,7 @@ export function NumberField({
     e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
 
   const commitTyped = (raw: string) => {
+    typing.current = false;
     const v = evaluateExpression(raw);
     if (v === null || fmt(clamp(v)) === display) {
       setDraft(display);
@@ -64,6 +70,7 @@ export function NumberField({
   };
 
   const nudge = (e: React.KeyboardEvent, dir: 1 | -1) => {
+    typing.current = false;
     const by = dir * stepFor(e);
     const typed = evaluateExpression(draft);
     if (typed !== null) set(typed + by);
@@ -132,12 +139,16 @@ export function NumberField({
         ref={inputRef}
         aria-label={title}
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => {
+          typing.current = true;
+          setDraft(e.target.value);
+        }}
         onFocus={(e) => e.currentTarget.select()}
-        onBlur={(e) => commitTyped(e.currentTarget.value)}
+        onBlur={(e) => typing.current && commitTyped(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") e.currentTarget.blur();
           if (e.key === "Escape") {
+            typing.current = false;
             setDraft(display);
             e.currentTarget.blur();
           }
