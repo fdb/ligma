@@ -72,6 +72,7 @@ Engine smoke tests (headless, no browser): `cd apps/web && node smoke.mjs`
 ./apps/desktop/bundle-mac.sh        # builds apps/desktop/target/Ligma.app
 cd apps/desktop && cargo run        # runs it without bundling
 cd apps/desktop && cargo test       # drives the whole window headlessly
+cd apps/desktop && ./e2e.sh         # cloud files against a local server
 cargo run -- --snap out.png --scene demo   # draws one frame to a picture
 ```
 
@@ -81,7 +82,16 @@ curves on the GPU, so it is sharp at every zoom level.
 
 Documents are `.ligma` files: the web app's JSON with the pictures inside.
 Unsaved work is copied to a backup every few seconds and comes back after a
-crash. The app is its own cargo workspace, so building for the web never
+crash.
+
+An account is optional. File > Open from Cloud… signs in with Google in the
+browser and lists your files and the ones shared with you. Every cloud file you
+open is also kept on your computer, so it opens and can be edited without a
+connection; changes are sent, and merged with other people's, once there is
+one. The session is kept in the system's keychain. `LIGMA_SERVER` points the
+app at another server, such as `http://localhost:8787`.
+
+The app is its own cargo workspace, so building for the web never
 fetches Rune.
 
 ### Releases
