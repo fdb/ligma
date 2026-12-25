@@ -51,6 +51,8 @@ export interface ExportPreset {
 
 export interface SceneNode {
   id: number;
+  /** Identifies the layer across copies of the file; `id` is only a handle. */
+  uid: string;
   name: string;
   kind: NodeKind;
   x: number;
@@ -118,6 +120,18 @@ export interface Scene {
   pathEdit: number | null;
   generation: number;
   docGeneration: number;
+}
+
+/** Something changed on two sides that couldn't be combined. */
+export interface Conflict {
+  /** The layer, or 0 if it no longer exists. */
+  id: number;
+  name: string;
+  what: string;
+  mine: string;
+  theirs: string;
+  /** Whether the document has our side now, rather than theirs. */
+  keptMine: boolean;
 }
 
 export function findNode(nodes: SceneNode[], id: number): SceneNode | null {

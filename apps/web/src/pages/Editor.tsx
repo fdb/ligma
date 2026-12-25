@@ -2,17 +2,20 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { getRouteApi, Link } from "@tanstack/react-router";
 import { CanvasView } from "../components/CanvasView";
 import { ChatPanel } from "../components/ChatPanel";
+import { ConflictList } from "../components/ConflictList";
+import { HistoryDialog } from "../components/HistoryDialog";
 import { LayersPanel } from "../components/LayersPanel";
 import { PropertiesPanel } from "../components/PropertiesPanel";
 import { ShareDialog } from "../components/ShareDialog";
 import { SignInButton } from "../components/AccountMenu";
-import { TopBar, type SaveState } from "../components/TopBar";
+import { TopBar } from "../components/TopBar";
 import { useEngine } from "../engine/useEngine";
 import type { DocMeta } from "../lib/documents";
 import { forgetFile, rememberFile } from "../lib/recents";
 import { loadSession, useSession } from "../lib/session";
 import { useComments } from "../lib/useComments";
 import { usePresence } from "../lib/usePresence";
+import { useSync } from "../lib/useSync";
 
 const route = getRouteApi("/d/$docId");
 
@@ -133,11 +136,12 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
   const session = useSession();
   const readOnly = doc.role === "view";
   const canComment = !readOnly || Boolean(session?.user);
-  const { engine, scene, failed } = useEngine(docId);
-  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const { engine, scene, loaded, failed } = useEngine(docId);
   const [docName, setDocName] = useState(doc.name);
   const [sharing, setSharing] = useState(false);
   const closeSharing = useCallback(() => setSharing(false), []);
+  const [history, setHistory] = useState(false);
+  const closeHistory = useCallback(() => setHistory(false), []);
   const canvasWrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => setDocName(doc.name), [doc.name]);
@@ -163,28 +167,12 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
 
   const [notice, setNotice] = useState<string | null>(null);
 
-  const savedGen = useRef<number | null>(null);
-
-  // Another editor saved a new version: refresh our copy, but never
-  // clobber unsaved local changes (last writer wins on the next save).
-  const onRemoteVersion = useCallback(async () => {
-    if (!engine) return;
-    if (savedGen.current === null || engine.doc_generation() !== savedGen.current) return;
-    try {
-      const res = await fetch(`/api/documents/${docId}`);
-      if (!res.ok) return;
-      engine.load_json(await res.text());
-      savedGen.current = engine.doc_generation();
-    } catch {
-      /* next version event retries */
-    }
-  }, [engine, docId]);
-
   const [commentMode, setCommentMode] = useState(false);
   const { comments, addComment, resolveComment, refetch } = useComments(docId);
+  const onRemoteVersion = useRef(() => {});
   const { peers, chat, sendChat, reportCursor, sessionId } = usePresence(
     docId,
-    onRemoteVersion,
+    () => onRemoteVersion.current(),
     refetch,
     onAccessChanged,
   );
@@ -194,68 +182,13 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
   );
   const exitCommentMode = useCallback(() => setCommentMode(false), []);
 
-  const onSave = useCallback(async () => {
-    if (!engine || readOnly) return;
-    const gen = engine.doc_generation();
-    // Nothing changed since the last save — don't write another version.
-    if (savedGen.current !== null && gen === savedGen.current) {
-      setSaveState("saved");
-      setTimeout(() => setSaveState("idle"), 1500);
-      return;
-    }
-    setSaveState("saving");
-    try {
-      const res = await fetch(`/api/documents/${docId}?session=${sessionId.current ?? ""}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: engine.to_json(),
-      });
-      if (res.ok) savedGen.current = gen;
-      setSaveState(res.ok ? "saved" : "error");
-    } catch {
-      setSaveState("error");
-    }
-    setTimeout(() => setSaveState("idle"), 1500);
-  }, [engine, docId, sessionId, readOnly]);
-
-  // Autosave: any document mutation (doc_generation, which ignores
-  // hover/selection/camera) schedules a debounced save.
-  const docGen = scene?.docGeneration;
-  useEffect(() => {
-    if (!engine || docGen === undefined) return;
-    if (savedGen.current === null) {
-      savedGen.current = docGen; // baseline right after load
-      return;
-    }
-    if (docGen === savedGen.current) return;
-    const t = setTimeout(onSave, 1500);
-    return () => clearTimeout(t);
-  }, [engine, docGen, onSave]);
-
-  // Flush unsaved changes when leaving — closing the tab or navigating
-  // back to the file browser (SPA unmount).
-  useEffect(() => {
-    if (!engine || readOnly) return;
-    const flush = () => {
-      if (savedGen.current !== null && engine.doc_generation() !== savedGen.current) {
-        savedGen.current = engine.doc_generation();
-        fetch(`/api/documents/${docId}?session=${sessionId.current ?? ""}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: engine.to_json(),
-          keepalive: true,
-        }).catch(() => {});
-      }
-    };
-    window.addEventListener("pagehide", flush);
-    return () => {
-      window.removeEventListener("pagehide", flush);
-      flush();
-    };
-  }, [engine, docId, readOnly]);
-
-  const dirty =
-    scene !== null && savedGen.current !== null && scene.docGeneration !== savedGen.current;
+  const {
+    saveState,
+    dirty,
+    save: onSave,
+    refresh,
+  } = useSync(engine, docId, loaded, readOnly, sessionId, scene?.docGeneration, setNotice);
+  onRemoteVersion.current = refresh;
 
   if (failed) {
     return (
@@ -274,6 +207,7 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
         readOnly={readOnly}
         canComment={canComment}
         onShare={() => setSharing(true)}
+        onHistory={() => setHistory(true)}
         unclaimed={doc.expires_at !== null}
         commentMode={commentMode}
         onToggleCommentMode={toggleCommentMode}
@@ -323,8 +257,12 @@ function Workspace({ docId, doc, onAccessChanged }: WorkspaceProps) {
           </button>
         </div>
       )}
+      {!readOnly && <ConflictList engine={engine} scene={scene} />}
       <ChatPanel chat={chat} onSend={sendChat} />
       {sharing && <ShareDialog doc={{ ...doc, name: docName }} onClose={closeSharing} />}
+      {history && (
+        <HistoryDialog docId={docId} engine={engine} onSave={onSave} onClose={closeHistory} />
+      )}
     </div>
   );
 }

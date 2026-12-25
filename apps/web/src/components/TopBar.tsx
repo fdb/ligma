@@ -3,6 +3,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import type { Engine } from "../engine/pkg/ligma_core";
 import { placementSize, uploadImage } from "../lib/images";
 import { importSvg, isSvg, standaloneSvg } from "../lib/svg";
+import type { SaveState } from "../lib/useSync";
 import type { Scene, Tool } from "../types";
 import { createDocument } from "../lib/documents";
 import { AccountMenu } from "./AccountMenu";
@@ -19,8 +20,6 @@ const tools: { id: Tool; icon: string; label: string; key: string }[] = [
   { id: "hand", icon: "hand", label: "Hand", key: "H" },
 ];
 
-export type SaveState = "idle" | "saving" | "saved" | "error";
-
 interface Props {
   engine: Engine;
   scene: Scene;
@@ -28,6 +27,7 @@ interface Props {
   /** Whether this person may add comments. */
   canComment: boolean;
   onShare: () => void;
+  onHistory: () => void;
   /** Made without an account, so it will be deleted unless claimed. */
   unclaimed: boolean;
   docName: string;
@@ -47,6 +47,7 @@ export function TopBar({
   readOnly,
   canComment,
   onShare,
+  onHistory,
   unclaimed,
   docName,
   onRename,
@@ -104,6 +105,7 @@ export function TopBar({
         { label: "Import SVG…", action: () => svgInput.current?.click() },
         { label: "Place image…", action: () => fileInput.current?.click() },
         { label: "Save", shortcut: "⌘S", action: onSave },
+        { label: "Version history…", action: onHistory },
       ],
     },
     {
@@ -411,6 +413,11 @@ export function TopBar({
           <button
             onClick={onSave}
             disabled={saveState === "saving"}
+            title={
+              saveState === "offline"
+                ? "No connection. Your changes are kept in this browser and saved when you're back online."
+                : undefined
+            }
             className="h-7 rounded-md bg-sky-500 px-3 text-[12px] font-semibold text-white shadow-sm transition-colors hover:bg-sky-600 disabled:opacity-60"
           >
             {saveState === "saving"
@@ -419,6 +426,8 @@ export function TopBar({
                 ? "Saved ✓"
                 : saveState === "error"
                   ? "Retry save"
+                  : saveState === "offline"
+                    ? "Offline"
                   : dirty
                     ? "Save"
                     : "Saved"}

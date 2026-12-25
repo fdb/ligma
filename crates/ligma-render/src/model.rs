@@ -5,7 +5,41 @@ use serde::{Deserialize, Serialize};
 
 pub const EMPTY_DOC: &str = r#"{"version":2,"nodes":[],"next_id":1}"#;
 
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// A layer's identity across copies of a file: random, so that two people
+/// who add layers while offline never pick the same one. `Node::id` is only
+/// a short handle inside one open document.
+///
+/// Stored as hexadecimal text, because JavaScript numbers can't hold 64 bits.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Uid(pub u64);
+
+impl Uid {
+    pub fn random() -> Uid {
+        let mut bytes = [0; 8];
+        getrandom::getrandom(&mut bytes).expect("the system has a source of randomness");
+        Uid(u64::from_le_bytes(bytes))
+    }
+
+    /// Whether the document came from before v5, or from an older app.
+    pub fn is_missing(self) -> bool {
+        self.0 == 0
+    }
+}
+
+impl Serialize for Uid {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&format_args!("{:x}", self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for Uid {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Uid, D::Error> {
+        let text = String::deserialize(d)?;
+        u64::from_str_radix(&text, 16).map(Uid).map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum NodeKind {
     Frame,
@@ -25,7 +59,7 @@ pub enum NodeKind {
 /// A path anchor point with its bezier control handles. Everything is in
 /// absolute world coordinates (like all node geometry); a corner anchor's
 /// handles coincide with the point, degenerating its curves to lines.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Anchor {
     pub x: f64,
@@ -38,7 +72,7 @@ pub struct Anchor {
 
 /// A styled run inside a text node, addressed by char offsets into
 /// `text`. Characters outside every span render with the base style.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Span {
     pub start: usize,
@@ -59,7 +93,7 @@ pub struct Span {
 }
 
 /// A gradient color stop at a 0..1 position along the gradient axis.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GradientStop {
     pub position: f64,
@@ -106,7 +140,7 @@ impl Paint {
 /// A single fill or stroke: a solid color, or a gradient across the
 /// node's bounding box. `color` doubles as the solid value and the
 /// swatch fallback.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Paint {
     pub color: String,
@@ -164,7 +198,7 @@ pub enum ExportFormat {
 }
 
 /// An export setting saved with the node, Figma-style (2x PNG, 1x SVG, …).
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExportPreset {
     pub scale: f64,
@@ -220,10 +254,12 @@ pub const BLEND_MODES: [&str; 16] = [
     "luminosity",
 ];
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Node {
     pub id: u32,
+    #[serde(default)]
+    pub uid: Uid,
     pub name: String,
     pub kind: NodeKind,
     pub x: f64,
@@ -315,6 +351,7 @@ impl Node {
     pub fn new(id: u32, name: String, kind: NodeKind) -> Node {
         Node {
             id,
+            uid: Uid::random(),
             name,
             kind,
             x: 0.0,

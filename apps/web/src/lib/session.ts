@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { clearDrafts, hasDrafts } from "./drafts";
 import { claimRecents, clearRecents } from "./recents";
 
 export interface User {
@@ -50,8 +51,12 @@ export function signIn() {
 }
 
 export async function signOut() {
+  const question = "Some changes aren't saved to your account yet. Sign out and lose them?";
+  if ((await hasDrafts()) && !confirm(question)) return;
   const res = await fetch("/api/auth/logout", { method: "POST" });
   if (!res.ok) return;
-  clearRecents(); // don't leave file names behind on a shared computer
+  // Don't leave files or their names behind on a shared computer.
+  clearRecents();
+  await clearDrafts();
   location.assign("/");
 }

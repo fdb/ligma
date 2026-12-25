@@ -7,4 +7,5 @@ description = "Ligma's editor state: tools, selection, undo, camera and document
 [dependencies]
 ligma-render = { path = "../ligma-render" }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["unbounded_depth"] }
+# float_roundtrip: a document has to compare equal to its saved copy.
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }

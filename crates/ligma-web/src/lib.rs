@@ -5,6 +5,7 @@
 mod canvas;
 
 use canvas::CanvasPainter;
+use ligma_editor::Update;
 use ligma_render::{Affine, Painter};
 use std::cell::RefCell;
 use wasm_bindgen::prelude::*;
@@ -123,6 +124,43 @@ impl Engine {
     /// Loads a document, migrating older formats forward as needed.
     pub fn load_json(&mut self, json: &str) -> bool {
         self.inner.load_json(json)
+    }
+
+    /// Merges a version that was saved elsewhere into the open document.
+    /// `base` is the version this document's own changes started from.
+    /// Returns "same" if the document now equals that version, "ahead" if it
+    /// has changes to save, "busy" in the middle of a drag or text edit, and
+    /// "unreadable" if a newer app saved it.
+    pub fn update(&mut self, base: &str, theirs: &str) -> String {
+        match self.inner.update(base, theirs) {
+            Update::Same => "same",
+            Update::Ahead => "ahead",
+            Update::Busy => "busy",
+            Update::Unreadable => "unreadable",
+        }
+        .to_string()
+    }
+
+    /// Replaces the contents with an earlier version, as one undo step.
+    pub fn replace_document(&mut self, json: &str) -> bool {
+        self.inner.replace_document(json)
+    }
+
+    pub fn conflict_count(&self) -> usize {
+        self.inner.conflict_count()
+    }
+
+    /// Unsettled conflicts as JSON: `[{ id, name, what, mine, theirs, keptMine }]`.
+    pub fn conflicts(&self) -> String {
+        self.inner.conflicts()
+    }
+
+    pub fn settle_conflict(&mut self, index: usize, mine: bool) {
+        self.inner.settle_conflict(index, mine)
+    }
+
+    pub fn dismiss_conflicts(&mut self) {
+        self.inner.dismiss_conflicts()
     }
 
     pub fn set_tool(&mut self, tool: &str) {
